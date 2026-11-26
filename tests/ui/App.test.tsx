@@ -818,7 +818,7 @@ describe("reference application shell", () => {
     render(<App service={service} />);
 
     expect(
-      await screen.findByRole("heading", { name: /Code when you want/i }),
+      await screen.findByRole("heading", { name: /Local workspace/i }),
     ).toBeInTheDocument();
     expect(screen.getAllByText("No project open")).toHaveLength(2);
     expect(screen.getByText("Rook not connected")).toBeInTheDocument();
@@ -831,7 +831,7 @@ describe("reference application shell", () => {
     render(<App service={service} browserPreview />);
 
     expect(
-      await screen.findByRole("heading", { name: /Code when you want/i }),
+      await screen.findByRole("heading", { name: /Local workspace/i }),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Browser preview · native actions off/i),
@@ -868,7 +868,7 @@ describe("reference application shell", () => {
         }),
     });
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.click(
       screen.getByRole("button", { name: "Open project folder" }),
     );
@@ -1030,7 +1030,7 @@ describe("reference application shell", () => {
   it("navigates to real shell views and labels unavailable capabilities honestly", async () => {
     const { service } = serviceFixture();
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
 
     fireEvent.click(screen.getByRole("button", { name: "Changes" }));
     expect(
@@ -1244,7 +1244,7 @@ describe("reference application shell", () => {
   it("opens the command palette, filters, runs a command, and returns focus", async () => {
     const { service } = serviceFixture();
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     const trigger = screen.getByRole("button", {
       name: /Search screens and commands/i,
     });
@@ -1266,7 +1266,7 @@ describe("reference application shell", () => {
 
   it("opens the palette with the platform shortcut and leaves text-entry shortcuts alone", async () => {
     render(<App service={serviceFixture().service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
 
     const dialog = screen.getByRole("dialog", { name: "Command palette" });
@@ -1282,7 +1282,7 @@ describe("reference application shell", () => {
   it("persists theme changes through the backend and applies semantic theme tokens", async () => {
     const { service } = serviceFixture();
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     fireEvent.click(screen.getByRole("radio", { name: "Light" }));
 
@@ -1302,7 +1302,7 @@ describe("reference application shell", () => {
   it("persists compact density without changing the active view", async () => {
     const { service } = serviceFixture();
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     fireEvent.click(screen.getByRole("radio", { name: "Compact" }));
 
@@ -1334,7 +1334,7 @@ describe("reference application shell", () => {
       })),
     });
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(
       await screen.findByRole("heading", { name: "Developer" }),
@@ -1348,7 +1348,7 @@ describe("reference application shell", () => {
   it("hides the developer Rook checkout setting when the backend disables it", async () => {
     const { service } = serviceFixture();
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
     expect(
@@ -1361,7 +1361,7 @@ describe("reference application shell", () => {
   it("resizes the editor inspector with keyboard and saves the layout", async () => {
     const { service } = serviceFixture();
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.click(screen.getByRole("button", { name: "Editor" }));
     const separator = screen.getByRole("separator", {
       name: "Resize editor inspector",
@@ -1380,7 +1380,7 @@ describe("reference application shell", () => {
   it("runs the native smoke test only after an explicit user action", async () => {
     const { service } = serviceFixture();
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
     expect(service.ping).not.toHaveBeenCalled();
@@ -1403,7 +1403,7 @@ describe("reference application shell", () => {
       }),
     });
     render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Code when you want/i });
+    await screen.findByRole("heading", { name: /Local workspace/i });
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Test native connection" }),

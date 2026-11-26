@@ -7,7 +7,7 @@ import type {
 export type TelemetryTone = "ok" | "warn" | "danger" | "muted";
 
 export interface HomeTelemetryCell {
-  id: "workspace" | "tree" | "verify" | "trust";
+  id: "workspace" | "git" | "checks" | "rook";
   label: string;
   value: string;
   detail: string;
@@ -25,6 +25,12 @@ export type QuickLaunchItem =
       kind: "project";
       project: ProjectSummary;
     };
+
+function capitalizeStatus(status: string): string {
+  const trimmed = status.trim();
+  if (!trimmed) return "No runs";
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1).toLowerCase();
+}
 
 function resolveVerifyTone(status: string): TelemetryTone {
   const normalized = status.trim().toLowerCase();
@@ -45,7 +51,7 @@ function resolveVerifyTone(status: string): TelemetryTone {
   return "warn";
 }
 
-/** Build the 4 tactical telemetry cells displayed on the Home launchpad. */
+/** Build the Broadcast OSD telemetry items: 2 concise items on first run, 4 live cards once open. */
 export function buildHomeTelemetryCells({
   activeProject,
   workspacePulse,
@@ -59,120 +65,110 @@ export function buildHomeTelemetryCells({
   rookConnected?: boolean;
   rookMode?: "ask" | "build";
 }): HomeTelemetryCell[] {
+  const modeLabel = rookMode === "build" ? "Build" : "Ask";
+
+  if (!activeProject) {
+    return [
+      {
+        id: "workspace",
+        label: "WORKSPACE",
+        value: "No project open",
+        detail: "Read-only · opening a folder never runs code",
+        tone: "muted",
+      },
+      {
+        id: "rook",
+        label: "ROOK",
+        value: rookConnected ? `Connected · ${modeLabel}` : "Offline",
+        detail: "Scripts and shells stay off until trusted",
+        tone: rookConnected ? "ok" : "muted",
+      },
+    ];
+  }
+
   const dirtyCount = workspacePulse?.dirtyCount ?? 0;
   const untrackedCount = workspacePulse?.untrackedCount ?? 0;
   const dirtyTotal = dirtyCount + untrackedCount;
   const isGitRepo = Boolean(
-    workspacePulse?.isGitRepository ?? activeProject?.isGitRepository,
+    workspacePulse?.isGitRepository ?? activeProject.isGitRepository,
   );
-
   const syncSuffix =
     workspacePulse && (workspacePulse.ahead > 0 || workspacePulse.behind > 0)
       ? ` · ↑${workspacePulse.ahead} ↓${workspacePulse.behind}`
       : "";
 
-  const workspaceCell: HomeTelemetryCell = activeProject
+  const workspaceCell: HomeTelemetryCell = {
+    id: "workspace",
+    label: "WORKSPACE",
+    value: activeProject.name,
+    detail: isGitRepo
+      ? `${workspacePulse?.branch ?? "Git repository"}${syncSuffix}`
+      : "Local folder",
+    tone: "ok",
+  };
+
+  const gitCell: HomeTelemetryCell = isGitRepo
     ? {
-        id: "workspace",
-        label: "SECTOR // WORKSPACE",
-        value: activeProject.name,
-        detail: isGitRepo
-          ? `${workspacePulse?.branch ?? "Git repository"}${syncSuffix}`
-          : "Local folder",
-        tone: "ok",
+        id: "git",
+        label: "GIT",
+        value: dirtyTotal > 0 ? `${dirtyTotal} modified` : "Clean",
+        detail:
+          dirtyTotal > 0
+            ? `${dirtyCount} tracked · ${untrackedCount} untracked`
+            : "Clean working tree",
+        tone: dirtyTotal > 0 ? "warn" : "ok",
       }
     : {
-        id: "workspace",
-        label: "SECTOR // WORKSPACE",
-        value: "No project open",
-        detail: "Standby · local safe mode",
+        id: "git",
+        label: "GIT",
+        value: "Not Git",
+        detail: "Local directory",
         tone: "muted",
       };
 
-  const treeCell: HomeTelemetryCell = !activeProject
+  const checksCell: HomeTelemetryCell = workspacePulse?.activeBuildRunning
     ? {
-        id: "tree",
-        label: "TREE // DIFF",
-        value: "IDLE",
-        detail: "0 files tracked",
-        tone: "muted",
+        id: "checks",
+        label: "CHECKS",
+        value: "Running",
+        detail: workspacePulse.latestExecutionCommand ?? "Verify in progress",
+        tone: "warn",
       }
-    : isGitRepo
+    : workspacePulse?.latestExecutionStatus
       ? {
-          id: "tree",
-          label: "TREE // DIFF",
-          value: dirtyTotal > 0 ? `${dirtyTotal} modified` : "Clean",
+          id: "checks",
+          label: "CHECKS",
+          value: capitalizeStatus(workspacePulse.latestExecutionStatus),
           detail:
-            dirtyTotal > 0
-              ? `${dirtyCount} tracked · ${untrackedCount} untracked`
-              : "Working tree clean",
-          tone: dirtyTotal > 0 ? "warn" : "ok",
+            workspacePulse.latestExecutionCommand ??
+            workspacePulse.latestExecutionDigest ??
+            "Latest check",
+          tone: resolveVerifyTone(workspacePulse.latestExecutionStatus),
         }
       : {
-          id: "tree",
-          label: "TREE // DIFF",
-          value: "LOCAL ONLY",
-          detail: "Not a Git repository",
+          id: "checks",
+          label: "CHECKS",
+          value: "No runs",
+          detail: "Run checks inside Workspace",
           tone: "muted",
         };
 
-  const verifyCell: HomeTelemetryCell = !activeProject
-    ? {
-        id: "verify",
-        label: "GATE // VERIFY",
-        value: "STANDBY",
-        detail: "No execution run",
-        tone: "muted",
-      }
-    : workspacePulse?.activeBuildRunning
-      ? {
-          id: "verify",
-          label: "GATE // VERIFY",
-          value: "RUNNING",
-          detail: workspacePulse.latestExecutionCommand ?? "Verify job active",
-          tone: "warn",
-        }
-      : workspacePulse?.latestExecutionStatus
-        ? {
-            id: "verify",
-            label: "GATE // VERIFY",
-            value: workspacePulse.latestExecutionStatus.toUpperCase(),
-            detail:
-              workspacePulse.latestExecutionCommand ??
-              workspacePulse.latestExecutionDigest ??
-              "Latest verify result",
-            tone: resolveVerifyTone(workspacePulse.latestExecutionStatus),
-          }
-        : {
-            id: "verify",
-            label: "GATE // VERIFY",
-            value: "STANDBY",
-            detail: "No verify runs yet",
-            tone: "muted",
-          };
-
-  const trustState =
-    activeProject && workspaceTrusted ? "TRUSTED" : "READ-ONLY";
-  const rookState = rookConnected
-    ? `ROOK:${rookMode.toUpperCase()}`
-    : "ROOK:OFFLINE";
-  const trustCell: HomeTelemetryCell = {
-    id: "trust",
-    label: "LINK // TRUST",
-    value: `${trustState} · ${rookState}`,
-    detail:
-      activeProject && workspaceTrusted
-        ? "Execution unlocked by user"
-        : "No scripts or tools auto-run",
+  const rookState = rookConnected ? modeLabel : "Offline";
+  const trustState = workspaceTrusted ? "Trusted" : "Read-only";
+  const rookCell: HomeTelemetryCell = {
+    id: "rook",
+    label: "ROOK",
+    value: `${rookState} · ${trustState}`,
+    detail: workspaceTrusted ? "Scripts unlocked" : "Scripts locked",
     tone:
-      activeProject && workspaceTrusted && rookConnected
+      workspaceTrusted && rookConnected
         ? "ok"
         : rookConnected
           ? "warn"
           : "muted",
   };
 
-  return [workspaceCell, treeCell, verifyCell, trustCell];
+  return [workspaceCell, gitCell, checksCell, rookCell];
 }
 
 /** Assign sequential 1-9 quick-launch slots across recent Rook sessions and projects. */

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
+import homeKeyvisual from "../../assets/brand/home-keyvisual.jpg";
+import laplaceLogo from "../../assets/brand/laplace-logo.png";
 import laplaceWordmark from "../../assets/brand/laplace-wordmark.png";
 import type {
   ProjectSummary,
@@ -6,7 +8,6 @@ import type {
   WorkspacePulse,
 } from "../../services/contracts";
 import type { PageId } from "../../state/app-store";
-import { HomeMiniCrest, HomeRadarEmblem } from "./HomeRadarEmblem";
 import {
   buildHomeTelemetryCells,
   buildQuickLaunchItems,
@@ -47,10 +48,9 @@ export function ProjectPulseHome({
   onNavigate: (page: PageId) => void;
   onResumeRookSession: (id: string) => void;
 }) {
-  const [sweepPaused, setSweepPaused] = useState(false);
-
   const dirtyTotal =
     (workspacePulse?.dirtyCount ?? 0) + (workspacePulse?.untrackedCount ?? 0);
+
   const telemetryCells = useMemo(
     () =>
       buildHomeTelemetryCells({
@@ -62,6 +62,7 @@ export function ProjectPulseHome({
       }),
     [activeProject, workspacePulse, workspaceTrusted, rookConnected, rookMode],
   );
+
   const quickLaunchItems = useMemo(
     () =>
       buildQuickLaunchItems({
@@ -71,15 +72,6 @@ export function ProjectPulseHome({
       }),
     [activeProject, rookSessions, recentProjects],
   );
-
-  const rookLaunchItems = quickLaunchItems.filter(
-    (item) => item.kind === "rook",
-  );
-  const projectLaunchItems = quickLaunchItems.filter(
-    (item) => item.kind === "project",
-  );
-  const hasSecondaryLists =
-    rookLaunchItems.length > 0 || recentProjects.length > 0;
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -131,256 +123,247 @@ export function ProjectPulseHome({
     onResumeRookSession,
   ]);
 
-  const lockBadge = activeProject
+  const trustPillLabel = activeProject
     ? workspaceTrusted
-      ? "TRUSTED WORKSPACE"
-      : "READ-ONLY LOCK"
-    : "SAFE STANDBY";
+      ? "Trusted"
+      : "Read-only"
+    : "Read-only";
 
   return (
-    <section
-      className={`home-page${hasSecondaryLists ? " home-page-with-lists" : ""}`}
-      aria-labelledby="screen-title"
-    >
-      <div className="home-copy">
-        <div className="home-hud-bar">
-          <span className="eyebrow">SYS-01 // LOCAL WORKSPACE</span>
-          <span
-            className={`home-hud-badge${activeProject && workspaceTrusted ? " is-trusted" : ""}`}
-          >
-            {lockBadge}
-          </span>
-        </div>
+    <section className="home-stage" aria-labelledby="screen-title">
+      <div className="home-stage-backdrop" aria-hidden="true">
+        <img
+          className="home-stage-artwork"
+          src={homeKeyvisual}
+          alt=""
+          width={1376}
+          height={768}
+          decoding="async"
+        />
+        <div className="home-stage-scrim" />
+        <div className="home-stage-grain" />
+        <svg
+          className="home-stage-reticles"
+          viewBox="0 0 1200 700"
+          preserveAspectRatio="none"
+          role="presentation"
+        >
+          <path d="M18 44 V18 H44" />
+          <path d="M1156 18 H1182 V44" />
+          <path d="M18 656 V682 H44" />
+          <path d="M1156 682 H1182 V656" />
+        </svg>
+      </div>
 
-        <div className="home-wordmark-row">
+      <header className="home-stage-top">
+        <div className="home-stage-brand">
+          <img
+            className="home-stage-crest"
+            src={laplaceLogo}
+            alt=""
+            width={28}
+            height={28}
+            decoding="async"
+          />
           <img
             className="home-brand-wordmark"
             src={laplaceWordmark}
             alt="Laplace"
-            width={144}
-            height={45}
+            width={134}
+            height={42}
             decoding="async"
           />
-          <span className="home-wordmark-ver" aria-hidden="true">
-            GLASS-BOX IDE // VER 0.1
+          <span
+            className={`home-trust-pill${activeProject && workspaceTrusted ? " is-trusted" : ""}`}
+          >
+            {trustPillLabel}
           </span>
         </div>
 
-        <h1 id="screen-title">
-          Code when you want.
-          <br />
-          Delegate when you need.
-        </h1>
-        <p className="home-intro">
-          Understand, change, and verify software in one local-first glass-box
-          workflow.
-        </p>
-
-        <div
-          className="home-telemetry-grid"
-          role="region"
-          aria-label="Workspace telemetry"
-        >
+        <dl className="home-osd" aria-label="Workspace telemetry">
           {telemetryCells.map((cell) => (
-            <div
-              key={cell.id}
-              className={`home-telemetry-cell tone-${cell.tone}`}
-            >
-              <span className="home-telemetry-label">{cell.label}</span>
-              <strong title={cell.value}>{cell.value}</strong>
-              <small title={cell.detail}>{cell.detail}</small>
+            <div key={cell.id} className={`home-osd-item tone-${cell.tone}`}>
+              <dt>{cell.label}</dt>
+              <dd title={`${cell.value} — ${cell.detail}`}>
+                <strong>{cell.value}</strong>
+                <span>{cell.detail}</span>
+              </dd>
             </div>
           ))}
-        </div>
+        </dl>
+      </header>
 
-        <p className="home-note">
-          Opening a folder never runs project code. Package scripts, shells, and
-          agent tools remain locked until you explicitly trust or invoke them.
-        </p>
+      <div className="home-stage-middle">
+        <div className="home-stage-hero">
+          <h1 id="screen-title">
+            {activeProject ? activeProject.name : "Local workspace"}
+          </h1>
+          <p
+            className={`home-stage-subtitle${activeProject ? " is-path" : ""}`}
+            title={activeProject?.path}
+          >
+            {activeProject
+              ? activeProject.path
+              : "Editor, Git diffs, checks, and Rook in one local app."}
+          </p>
 
-        <div className="home-actions">
-          {activeProject ? (
-            <>
-              <button
-                className="button button-primary home-action-chamfer"
-                type="button"
-                onClick={() => onNavigate("editor")}
-              >
-                Return to workspace
-                <kbd className="home-keycap" aria-hidden="true">
-                  W
-                </kbd>
-              </button>
+          <div className="home-actions">
+            {activeProject ? (
+              <>
+                <button
+                  className="button button-primary home-action-chamfer"
+                  type="button"
+                  onClick={() => onNavigate("editor")}
+                >
+                  Return to workspace
+                  <kbd className="home-keycap" aria-hidden="true">
+                    W
+                  </kbd>
+                </button>
+                <button
+                  className="button button-quiet"
+                  type="button"
+                  disabled={projectPending || browserPreview}
+                  onClick={() => onOpenProject()}
+                >
+                  {browserPreview
+                    ? "Open project · desktop app only"
+                    : projectPending
+                      ? "Opening…"
+                      : "Open project folder"}
+                  {!projectPending && !browserPreview && (
+                    <kbd className="home-keycap" aria-hidden="true">
+                      O
+                    </kbd>
+                  )}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  className="button button-primary home-action-chamfer"
+                  type="button"
+                  disabled={projectPending || browserPreview}
+                  onClick={() => onOpenProject()}
+                >
+                  {browserPreview
+                    ? "Open project · desktop app only"
+                    : projectPending
+                      ? "Opening…"
+                      : "Open project folder"}
+                  {!projectPending && !browserPreview && (
+                    <kbd className="home-keycap" aria-hidden="true">
+                      O
+                    </kbd>
+                  )}
+                </button>
+                <button
+                  className="button button-quiet"
+                  type="button"
+                  onClick={() => onNavigate("editor")}
+                >
+                  View workspace shell
+                  <kbd className="home-keycap" aria-hidden="true">
+                    W
+                  </kbd>
+                </button>
+              </>
+            )}
+            {activeProject?.isGitRepository && (
               <button
                 className="button button-quiet"
                 type="button"
-                disabled={projectPending || browserPreview}
-                onClick={() => onOpenProject()}
+                onClick={() => onNavigate("changes")}
               >
-                {browserPreview
-                  ? "Open project · desktop app only"
-                  : projectPending
-                    ? "Opening…"
-                    : "Open project folder"}
-                {!projectPending && !browserPreview && (
-                  <kbd className="home-keycap" aria-hidden="true">
-                    O
-                  </kbd>
-                )}
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                className="button button-primary home-action-chamfer"
-                type="button"
-                disabled={projectPending || browserPreview}
-                onClick={() => onOpenProject()}
-              >
-                {browserPreview
-                  ? "Open project · desktop app only"
-                  : projectPending
-                    ? "Opening…"
-                    : "Open project folder"}
-                {!projectPending && !browserPreview && (
-                  <kbd className="home-keycap" aria-hidden="true">
-                    O
-                  </kbd>
-                )}
-              </button>
-              <button
-                className="button button-quiet"
-                type="button"
-                onClick={() => onNavigate("editor")}
-              >
-                View workspace shell
+                Review changes{dirtyTotal > 0 ? ` (${dirtyTotal})` : ""}
                 <kbd className="home-keycap" aria-hidden="true">
-                  W
+                  C
                 </kbd>
               </button>
-            </>
-          )}
-          {activeProject?.isGitRepository && (
-            <button
-              className="button button-quiet"
-              type="button"
-              onClick={() => onNavigate("changes")}
-            >
-              Review changes{dirtyTotal > 0 ? ` (${dirtyTotal})` : ""}
-              <kbd className="home-keycap" aria-hidden="true">
-                C
-              </kbd>
-            </button>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
-      {hasSecondaryLists ? (
-        <aside className="home-secondary" aria-label="Quick launch dock">
-          <div className="home-secondary-head">
-            <div className="home-secondary-title">
-              <HomeMiniCrest />
-              <span className="eyebrow">DISPATCH // QUICK LAUNCH</span>
-            </div>
-            <span className="home-dock-status" aria-hidden="true">
-              {quickLaunchItems.length} SLOTS
-            </span>
-          </div>
+      <footer className="home-filmstrip" aria-label="Quick launch">
+        <div className="home-filmstrip-bar">
+          <span className="home-filmstrip-title">
+            {quickLaunchItems.length > 0
+              ? `Quick launch · ${quickLaunchItems.length}`
+              : "Standby"}
+          </span>
+          <span className="home-filmstrip-hints" aria-hidden="true">
+            {quickLaunchItems.length > 0
+              ? "1–9 Launch · O Open · W Workspace · C Changes"
+              : "O Open folder · W Workspace"}
+          </span>
+        </div>
 
-          {rookLaunchItems.length > 0 && (
-            <section
-              className="recent-projects"
-              aria-label="Recent Rook sessions"
-            >
-              <p className="eyebrow">LOG // RECENT ROOK</p>
-              {rookLaunchItems.map((item) => {
-                if (item.kind !== "rook") return null;
-                const { session, slot } = item;
-                return (
-                  <button
-                    className="recent-project-item"
-                    key={session.id}
-                    type="button"
-                    onClick={() => onResumeRookSession(session.id)}
-                  >
+        {quickLaunchItems.length > 0 ? (
+          <div className="home-filmstrip-track">
+            {quickLaunchItems.map((item) =>
+              item.kind === "rook" ? (
+                <button
+                  key={`rook-${item.session.id}`}
+                  className="home-film-tile"
+                  type="button"
+                  onClick={() => onResumeRookSession(item.session.id)}
+                >
+                  <div className="home-film-tile-head">
                     <kbd className="home-slot-key" aria-hidden="true">
-                      {slot}
+                      {item.slot}
                     </kbd>
-                    <span>
-                      <strong>
-                        {(
-                          session.name ||
-                          session.firstMessage ||
-                          "Untitled Ask"
-                        ).trim()}
-                      </strong>
-                      <small>
-                        LOG · {session.messageCount} msgs ·{" "}
-                        {new Date(session.modified).toLocaleString([], {
-                          month: "short",
-                          day: "numeric",
-                          hour: "numeric",
-                          minute: "2-digit",
-                        })}
-                      </small>
-                    </span>
-                  </button>
-                );
-              })}
-            </section>
-          )}
-
-          {recentProjects.length > 0 && (
-            <section className="recent-projects" aria-label="Recent projects">
-              <p className="eyebrow">DIR // RECENT FOLDERS · NO TOOLS RUN</p>
-              {recentProjects.map((project, index) => {
-                const slotItem = projectLaunchItems.find(
-                  (item) =>
-                    item.kind === "project" && item.project.id === project.id,
-                );
-                const slot = slotItem?.slot;
-                return (
-                  <button
-                    className="recent-project-item"
-                    key={project.id}
-                    type="button"
-                    disabled={projectPending}
-                    onClick={() => onOpenProject(project.path)}
+                    <span className="home-film-kind">ROOK</span>
+                  </div>
+                  <strong
+                    title={(
+                      item.session.name ||
+                      item.session.firstMessage ||
+                      "Untitled Ask"
+                    ).trim()}
                   >
-                    {slot !== undefined ? (
-                      <kbd className="home-slot-key" aria-hidden="true">
-                        {slot}
-                      </kbd>
-                    ) : (
-                      <span className="project-avatar" aria-hidden="true">
-                        {project.name.slice(0, 1)}
-                      </span>
-                    )}
-                    <span>
-                      <strong>{project.name}</strong>
-                      <small title={project.path}>
-                        DIR#{index + 1} · {project.path}
-                      </small>
-                    </span>
-                  </button>
-                );
-              })}
-            </section>
-          )}
-
-          <footer className="home-secondary-footer" aria-hidden="true">
-            <span>KEYS: 1–9 LAUNCH · O OPEN · W WORKSPACE · C CHANGES</span>
-          </footer>
-        </aside>
-      ) : (
-        <HomeRadarEmblem
-          targetLabel={
-            activeProject ? activeProject.name.toUpperCase() : "STANDBY"
-          }
-          sweepPaused={sweepPaused}
-          onToggleSweep={() => setSweepPaused((prev) => !prev)}
-        />
-      )}
+                    {(
+                      item.session.name ||
+                      item.session.firstMessage ||
+                      "Untitled Ask"
+                    ).trim()}
+                  </strong>
+                  <small>
+                    {item.session.messageCount} msgs ·{" "}
+                    {new Date(item.session.modified).toLocaleString([], {
+                      month: "short",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}
+                  </small>
+                </button>
+              ) : (
+                <button
+                  key={`dir-${item.project.id}`}
+                  className="home-film-tile"
+                  type="button"
+                  disabled={projectPending}
+                  onClick={() => onOpenProject(item.project.path)}
+                >
+                  <div className="home-film-tile-head">
+                    <kbd className="home-slot-key" aria-hidden="true">
+                      {item.slot}
+                    </kbd>
+                    <span className="home-film-kind is-folder">FOLDER</span>
+                  </div>
+                  <strong title={item.project.name}>{item.project.name}</strong>
+                  <small title={item.project.path}>{item.project.path}</small>
+                </button>
+              ),
+            )}
+          </div>
+        ) : (
+          <p className="home-filmstrip-empty">
+            Open a folder to populate recent workspaces and Rook sessions.
+          </p>
+        )}
+      </footer>
     </section>
   );
 }

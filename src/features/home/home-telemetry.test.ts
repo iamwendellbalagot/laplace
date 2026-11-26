@@ -39,20 +39,30 @@ function makeProject(index: number): ProjectSummary {
 }
 
 describe("home telemetry helpers", () => {
-  it("reports safe standby telemetry when no workspace is open", () => {
+  it("shows concise 2-item telemetry when no workspace is open", () => {
     const cells = buildHomeTelemetryCells({
       activeProject: undefined,
       workspacePulse: null,
     });
-    expect(cells.map((cell) => [cell.id, cell.value, cell.tone])).toEqual([
-      ["workspace", "No project open", "muted"],
-      ["tree", "IDLE", "muted"],
-      ["verify", "STANDBY", "muted"],
-      ["trust", "READ-ONLY · ROOK:OFFLINE", "muted"],
+    expect(cells).toEqual([
+      {
+        id: "workspace",
+        label: "WORKSPACE",
+        value: "No project open",
+        detail: "Read-only · opening a folder never runs code",
+        tone: "muted",
+      },
+      {
+        id: "rook",
+        label: "ROOK",
+        value: "Offline",
+        detail: "Scripts and shells stay off until trusted",
+        tone: "muted",
+      },
     ]);
   });
 
-  it("reports branch sync, modified tree, verify status, and trusted Rook mode", () => {
+  it("shows all 4 live cells once a repository is open", () => {
     const pulse: WorkspacePulse = {
       projectId: "proj-1",
       isGitRepository: true,
@@ -78,30 +88,30 @@ describe("home telemetry helpers", () => {
     expect(cells).toEqual([
       {
         id: "workspace",
-        label: "SECTOR // WORKSPACE",
+        label: "WORKSPACE",
         value: "laplace",
         detail: "main · ↑2 ↓1",
         tone: "ok",
       },
       {
-        id: "tree",
-        label: "TREE // DIFF",
+        id: "git",
+        label: "GIT",
         value: "4 modified",
         detail: "3 tracked · 1 untracked",
         tone: "warn",
       },
       {
-        id: "verify",
-        label: "GATE // VERIFY",
-        value: "FAILED",
+        id: "checks",
+        label: "CHECKS",
+        value: "Failed",
         detail: "pnpm test",
         tone: "danger",
       },
       {
-        id: "trust",
-        label: "LINK // TRUST",
-        value: "TRUSTED · ROOK:BUILD",
-        detail: "Execution unlocked by user",
+        id: "rook",
+        label: "ROOK",
+        value: "Build · Trusted",
+        detail: "Scripts unlocked",
         tone: "ok",
       },
     ]);
