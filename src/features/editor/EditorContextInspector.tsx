@@ -10,10 +10,7 @@ import type {
   RookContextChip,
   RookMode,
 } from "../../services/contracts";
-import {
-  buildFileContextBundleChip,
-  provenanceLabel,
-} from "../context/context-bundle";
+import { buildFileContextBundleChip } from "../context/context-bundle";
 import type { SyncableDocument } from "./workspace-sync";
 
 export interface EditorSelection {
@@ -214,6 +211,7 @@ export function EditorContextInspector({
       ? selection
       : null;
   const latestCheck = executions[0];
+  const coChanges = fileContext?.coChanges ?? [];
 
   function buildChip(): RookContextChip | null {
     if (!activeDocument) return null;
@@ -239,7 +237,7 @@ export function EditorContextInspector({
     };
   }
 
-  async function saveDeveloperNote() {
+  async function saveGuardrail() {
     if (!service || !activeProject || !activeDocument || !noteDraft.trim())
       return;
     setSavingNote(true);
@@ -254,14 +252,14 @@ export function EditorContextInspector({
       setRefreshTick((n) => n + 1);
     } catch (error) {
       setContextError(
-        error instanceof Error ? error.message : "Could not save note.",
+        error instanceof Error ? error.message : "Could not save guardrail.",
       );
     } finally {
       setSavingNote(false);
     }
   }
 
-  async function clearDeveloperNote() {
+  async function clearGuardrail() {
     if (!service || !activeProject || !activeDocument) return;
     setSavingNote(true);
     try {
@@ -278,29 +276,11 @@ export function EditorContextInspector({
     }
   }
 
-  async function confirmTestLink(targetPath: string) {
-    if (!service || !activeProject || !activeDocument) return;
-    try {
-      await service.saveContextPinnedLink(
-        activeProject.id,
-        activeDocument.path,
-        targetPath,
-        "tests",
-        "Confirmed from Editor Context Lens",
-      );
-      setRefreshTick((n) => n + 1);
-    } catch (error) {
-      setContextError(
-        error instanceof Error ? error.message : "Could not confirm link.",
-      );
-    }
-  }
-
   const content = (
     <>
       {!embedded && (
         <div className="inspector-heading">
-          <span className="eyebrow">Context Lens</span>
+          <span className="eyebrow">Mini Radar</span>
           <button
             className="icon-button"
             type="button"
@@ -314,11 +294,11 @@ export function EditorContextInspector({
 
       {!activeProject || !activeDocument ? (
         <div className="inspector-empty">
-          <span aria-hidden="true">◇</span>
-          <h2>No source context</h2>
+          <span aria-hidden="true">◎</span>
+          <h2>No active source</h2>
           <p>
-            Open a project and select a file to inspect symbols, diagnostics,
-            observed callers, related tests, and file history.
+            Select a file to inspect callers, IPC boundaries, co-change
+            coupling, tests, and guardrails.
           </p>
         </div>
       ) : (
@@ -351,7 +331,7 @@ export function EditorContextInspector({
           )}
 
           <div
-            className="inspector-body"
+            className="inspector-body mini-radar-body"
             role="tabpanel"
             aria-labelledby={
               tabpanelLabelledBy ??
@@ -360,45 +340,60 @@ export function EditorContextInspector({
                 : "inspector-tab-history")
             }
           >
-            <section className="inspector-card">
-              <span className="eyebrow">Active source</span>
-              <strong className="inspector-file-path">
-                {activeDocument.path}
-              </strong>
+            {/* Compact Anchor Header */}
+            <section className="mini-radar-anchor">
+              <div className="mini-radar-anchor-top">
+                <strong className="mono truncate" title={activeDocument.path}>
+                  {activeDocument.path.split("/").at(-1)}
+                </strong>
+                {onExpandToContextLens && (
+                  <button
+                    type="button"
+                    className="causal-inline-btn"
+                    onClick={() => onExpandToContextLens(activeDocument.path)}
+                    title="Open full 5-lane Causal Radar"
+                  >
+                    Causal Radar ↗
+                  </button>
+                )}
+              </div>
+              <div className="mini-radar-meta mono">
+                {activeSelection ? (
+                  <span>
+                    L{activeSelection.startLine}-{activeSelection.endLine}
+                  </span>
+                ) : activeCursor ? (
+                  <span>
+                    L{activeCursor.line}:{activeCursor.column}
+                  </span>
+                ) : null}
+                {fileContext?.activeSymbol && (
+                  <span className="brass-text truncate">
+                    {fileContext.activeSymbol.name}
+                  </span>
+                )}
+                {fileGit && (
+                  <span className="radar-pill is-amber">
+                    {fileGit.indexStatus}
+                    {fileGit.worktreeStatus}
+                  </span>
+                )}
+                {loadingContext && (
+                  <span className="inspector-muted">syncing…</span>
+                )}
+              </div>
               {returnAnchor &&
                 returnAnchor.filePath !== activeDocument.path &&
                 onReturnToAnchor && (
                   <button
                     type="button"
-                    className="button button-quiet context-mini-btn"
+                    className="causal-inline-btn"
                     onClick={onReturnToAnchor}
                   >
-                    ↩ Return to {returnAnchor.filePath.split("/").at(-1)}:
+                    ↩ Back to {returnAnchor.filePath.split("/").at(-1)}:
                     {returnAnchor.line}
                   </button>
                 )}
-              <div className="inspector-pills">
-                <span className="status-pill">
-                  {activeDocument.content !== activeDocument.savedContent
-                    ? "Unsaved"
-                    : "Saved"}
-                </span>
-                {fileGit && (
-                  <span className="status-pill">
-                    Git {fileGit.indexStatus}
-                    {fileGit.worktreeStatus}
-                  </span>
-                )}
-                {activeSelection ? (
-                  <span className="status-pill">
-                    L{activeSelection.startLine}–L{activeSelection.endLine}
-                  </span>
-                ) : activeCursor ? (
-                  <span className="status-pill">
-                    L{activeCursor.line}:{activeCursor.column}
-                  </span>
-                ) : null}
-              </div>
             </section>
 
             {contextError && (
@@ -409,117 +404,159 @@ export function EditorContextInspector({
 
             {tab === "context" ? (
               <>
-                <section className="inspector-card">
-                  <div className="inspector-card-head">
-                    <span className="eyebrow">Active symbol</span>
-                    {loadingContext && (
-                      <span className="inspector-muted">Indexing…</span>
-                    )}
-                  </div>
-                  {fileContext?.activeSymbol ? (
-                    <div className="context-symbol-active">
-                      <code>{fileContext.activeSymbol.name}</code>
-                      <span className="status-pill">
-                        {fileContext.activeSymbol.kind} · L
-                        {fileContext.activeSymbol.line}
+                {/* 1-Hop Mini-Rail */}
+                <section className="mini-radar-section">
+                  <div className="mini-radar-grid">
+                    <div className="mini-radar-col">
+                      <span className="context-sub-label">
+                        ← Callers ({fileContext?.importers.length ?? 0})
                       </span>
-                    </div>
-                  ) : (
-                    <p className="inspector-hint">
-                      Move cursor onto a function, type, or export to inspect
-                      references.
-                    </p>
-                  )}
-
-                  {fileContext && fileContext.symbols.length > 0 && (
-                    <details className="context-details">
-                      <summary>
-                        Definitions in file ({fileContext.symbols.length})
-                      </summary>
-                      <ul className="context-link-list">
-                        {fileContext.symbols.slice(0, 20).map((sym) => (
-                          <li key={`${sym.name}-${sym.line}`}>
-                            <button
-                              type="button"
-                              className="context-source-link"
-                              onClick={() =>
-                                onJumpToLocation?.(
-                                  activeDocument.path,
-                                  sym.line,
-                                  1,
-                                  true,
-                                )
-                              }
-                            >
-                              <span className="mono">{sym.name}</span>
-                              <span className="inspector-muted">
-                                {sym.kind} · L{sym.line}
-                              </span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-
-                  {fileContext && fileContext.symbolReferences.length > 0 && (
-                    <details className="context-details" open>
-                      <summary>
-                        References to {fileContext.queriedSymbol} (
-                        {fileContext.symbolReferences.length})
-                      </summary>
-                      <ul className="context-link-list">
-                        {fileContext.symbolReferences
-                          .slice(0, 12)
-                          .map((hit, idx) => (
-                            <li key={`${hit.filePath}:${hit.line}:${idx}`}>
+                      {!fileContext || fileContext.importers.length === 0 ? (
+                        <span className="inspector-muted">Entry / none</span>
+                      ) : (
+                        <ul className="mini-radar-list">
+                          {fileContext.importers.slice(0, 6).map((rel) => (
+                            <li key={rel.id}>
                               <button
                                 type="button"
-                                className="context-source-link"
-                                title={hit.evidence}
+                                className="mini-radar-link mono"
+                                title={rel.evidence}
                                 onClick={() =>
                                   onJumpToLocation?.(
-                                    hit.filePath,
-                                    hit.line,
+                                    rel.sourcePath,
+                                    rel.sourceLine ?? 1,
                                     1,
                                     true,
                                   )
                                 }
                               >
-                                <span className="mono truncate">
-                                  {hit.filePath}:{hit.line}
+                                <span className="truncate">
+                                  {rel.sourcePath.split("/").at(-1)}
+                                  {rel.sourceLine ? `:${rel.sourceLine}` : ""}
                                 </span>
-                                <span
-                                  className={`provenance-pill provenance-${hit.provenance}`}
-                                >
-                                  {provenanceLabel(hit.provenance)}
-                                </span>
+                                {rel.relationKind === "ipc" && (
+                                  <span className="radar-pill is-cyan">
+                                    IPC
+                                  </span>
+                                )}
                               </button>
                             </li>
                           ))}
-                      </ul>
-                    </details>
-                  )}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div className="mini-radar-col">
+                      <span className="context-sub-label">
+                        Deps &amp; IPC ({fileContext?.imports.length ?? 0}) →
+                      </span>
+                      {!fileContext || fileContext.imports.length === 0 ? (
+                        <span className="inspector-muted">Leaf</span>
+                      ) : (
+                        <ul className="mini-radar-list">
+                          {fileContext.imports.slice(0, 6).map((rel) => (
+                            <li key={rel.id}>
+                              <button
+                                type="button"
+                                className="mini-radar-link mono"
+                                title={rel.evidence}
+                                onClick={() =>
+                                  onJumpToLocation?.(rel.targetPath, 1, 1, true)
+                                }
+                              >
+                                <span className="truncate">
+                                  {rel.targetPath.split("/").at(-1)}
+                                </span>
+                                {rel.relationKind === "ipc" && (
+                                  <span className="radar-pill is-cyan">
+                                    IPC
+                                  </span>
+                                )}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
                 </section>
 
-                <section className="inspector-card">
-                  <div className="inspector-card-head">
-                    <span className="eyebrow">Diagnostics</span>
-                    <span className="inspector-muted">
-                      {diagnostics.length}
+                {/* Co-Change Coupling */}
+                {coChanges.length > 0 && (
+                  <section className="mini-radar-section">
+                    <span className="context-sub-label">
+                      ~ Often edited together
                     </span>
-                  </div>
-                  {diagnostics.length === 0 ? (
-                    <p className="inspector-hint">
-                      No editor diagnostics for this file.
-                    </p>
-                  ) : (
-                    <ul className="context-link-list">
-                      {diagnostics.slice(0, 8).map((diag, idx) => (
+                    <div className="causal-inline-chips">
+                      {coChanges.slice(0, 4).map((edge) => {
+                        const partner =
+                          edge.sourcePath === activeDocument.path
+                            ? edge.targetPath
+                            : edge.sourcePath;
+                        return (
+                          <button
+                            key={edge.id}
+                            type="button"
+                            className="causal-chip-btn mono"
+                            title={`${edge.coChangeCount} shared commits`}
+                            onClick={() =>
+                              onJumpToLocation?.(partner, 1, 1, true)
+                            }
+                          >
+                            {partner.split("/").at(-1)} ~{edge.confidencePct}%
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {/* Related Tests + Diagnostics */}
+                {(diagnostics.length > 0 ||
+                  (fileContext?.relatedTests.length ?? 0) > 0) && (
+                  <section className="mini-radar-section">
+                    <div className="inspector-card-head">
+                      <span className="context-sub-label">
+                        Tests ({fileContext?.relatedTests.length ?? 0}) &amp;
+                        Diags ({diagnostics.length})
+                      </span>
+                      {onOpenVerify && (
+                        <button
+                          type="button"
+                          className="causal-inline-btn"
+                          onClick={onOpenVerify}
+                        >
+                          Verify ↗
+                        </button>
+                      )}
+                    </div>
+                    <ul className="mini-radar-list">
+                      {fileContext?.relatedTests.slice(0, 4).map((rel) => (
+                        <li key={rel.id}>
+                          <button
+                            type="button"
+                            className="mini-radar-link mono"
+                            onClick={() =>
+                              onJumpToLocation?.(
+                                rel.targetPath,
+                                rel.sourceLine ?? 1,
+                                1,
+                                true,
+                              )
+                            }
+                          >
+                            <span className="truncate">
+                              {rel.targetPath.split("/").at(-1)}
+                            </span>
+                            <span className="radar-pill">TEST</span>
+                          </button>
+                        </li>
+                      ))}
+                      {diagnostics.slice(0, 3).map((diag, idx) => (
                         <li key={`${diag.line}:${diag.column}:${idx}`}>
                           <button
                             type="button"
-                            className="context-source-link context-diag-item"
+                            className="mini-radar-link"
                             onClick={() =>
                               onJumpToLocation?.(
                                 activeDocument.path,
@@ -541,179 +578,24 @@ export function EditorContextInspector({
                         </li>
                       ))}
                     </ul>
-                  )}
-                </section>
+                  </section>
+                )}
 
-                <section className="inspector-card">
+                {/* Executable Guardrail */}
+                <section className="mini-radar-section">
                   <div className="inspector-card-head">
-                    <span className="eyebrow">Connected source</span>
-                    <span className="inspector-muted">
-                      {(fileContext?.importers.length ?? 0) +
-                        (fileContext?.imports.length ?? 0)}
-                    </span>
-                  </div>
-                  {fileContext &&
-                  (fileContext.importers.length > 0 ||
-                    fileContext.imports.length > 0) ? (
-                    <div className="context-group-stack">
-                      {fileContext.importers.length > 0 && (
-                        <div>
-                          <span className="context-sub-label">
-                            Callers / Importers ({fileContext.importers.length})
-                          </span>
-                          <ul className="context-link-list">
-                            {fileContext.importers.slice(0, 8).map((rel) => (
-                              <li key={rel.id}>
-                                <button
-                                  type="button"
-                                  className="context-source-link"
-                                  title={rel.evidence}
-                                  onClick={() =>
-                                    onJumpToLocation?.(
-                                      rel.sourcePath,
-                                      rel.sourceLine ?? 1,
-                                      1,
-                                      true,
-                                    )
-                                  }
-                                >
-                                  <span className="mono truncate">
-                                    {rel.sourcePath}
-                                    {rel.sourceLine ? `:${rel.sourceLine}` : ""}
-                                  </span>
-                                  <span className="provenance-pill provenance-observed">
-                                    Observed
-                                  </span>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                      {fileContext.imports.length > 0 && (
-                        <div>
-                          <span className="context-sub-label">
-                            Imports ({fileContext.imports.length})
-                          </span>
-                          <ul className="context-link-list">
-                            {fileContext.imports.slice(0, 8).map((rel) => (
-                              <li key={rel.id}>
-                                <button
-                                  type="button"
-                                  className="context-source-link"
-                                  title={rel.evidence}
-                                  onClick={() =>
-                                    onJumpToLocation?.(
-                                      rel.targetPath,
-                                      1,
-                                      1,
-                                      true,
-                                    )
-                                  }
-                                >
-                                  <span className="mono truncate">
-                                    {rel.targetPath}
-                                  </span>
-                                  <span className="provenance-pill provenance-observed">
-                                    Observed
-                                  </span>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="inspector-hint">
-                      No static workspace imports or callers observed.
-                    </p>
-                  )}
-                </section>
-
-                <section className="inspector-card">
-                  <div className="inspector-card-head">
-                    <span className="eyebrow">Related tests</span>
-                    <span className="inspector-muted">
-                      {fileContext?.relatedTests.length ?? 0}
-                    </span>
-                  </div>
-                  {fileContext && fileContext.relatedTests.length > 0 ? (
-                    <ul className="context-link-list">
-                      {fileContext.relatedTests.map((rel) => (
-                        <li key={rel.id} className="context-test-row">
-                          <button
-                            type="button"
-                            className="context-source-link"
-                            title={rel.evidence}
-                            onClick={() =>
-                              onJumpToLocation?.(
-                                rel.targetPath,
-                                rel.sourceLine ?? 1,
-                                1,
-                                true,
-                              )
-                            }
-                          >
-                            <span className="mono truncate">
-                              {rel.targetPath}
-                            </span>
-                            <span className="context-pill-row">
-                              <span
-                                className={`provenance-pill provenance-${rel.provenance}`}
-                              >
-                                {provenanceLabel(rel.provenance)}
-                              </span>
-                              {rel.stale && (
-                                <span className="provenance-pill provenance-stale">
-                                  Stale
-                                </span>
-                              )}
-                            </span>
-                          </button>
-                          {rel.provenance === "inferred" && service && (
-                            <button
-                              type="button"
-                              className="button button-quiet context-mini-btn"
-                              onClick={() =>
-                                void confirmTestLink(rel.targetPath)
-                              }
-                            >
-                              Confirm
-                            </button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="inspector-hint">
-                      No observed or stem-matched tests found.
-                    </p>
-                  )}
-                </section>
-
-                <section className="inspector-card">
-                  <div className="inspector-card-head">
-                    <span className="eyebrow">Developer note</span>
-                    {fileContext?.annotation && (
-                      <span className="context-pill-row">
-                        <span className="provenance-pill provenance-developer_confirmed">
-                          Confirmed
-                        </span>
-                        {fileContext.annotation.stale && (
-                          <span className="provenance-pill provenance-stale">
-                            Stale
-                          </span>
-                        )}
-                      </span>
+                    <span className="context-sub-label">⚑ Rook Guardrail</span>
+                    {fileContext?.annotation?.stale && (
+                      <span className="radar-pill is-amber">Stale</span>
                     )}
                   </div>
                   {editingNote ? (
                     <div className="context-note-editor">
-                      <textarea
-                        rows={3}
+                      <input
+                        type="text"
+                        className="causal-guardrail-input mono"
                         value={noteDraft}
-                        placeholder="Record grounded architectural intent for this file…"
+                        placeholder="1-line invariant auto-injected into Rook…"
                         onChange={(e) => setNoteDraft(e.currentTarget.value)}
                       />
                       <div className="context-note-actions">
@@ -721,11 +603,9 @@ export function EditorContextInspector({
                           type="button"
                           className="button button-primary context-mini-btn"
                           disabled={savingNote || !noteDraft.trim()}
-                          onClick={() => void saveDeveloperNote()}
+                          onClick={() => void saveGuardrail()}
                         >
-                          {fileContext?.annotation?.stale
-                            ? "Re-confirm"
-                            : "Save note"}
+                          Save
                         </button>
                         <button
                           type="button"
@@ -738,108 +618,93 @@ export function EditorContextInspector({
                           <button
                             type="button"
                             className="button button-quiet context-mini-btn"
-                            onClick={() => void clearDeveloperNote()}
+                            onClick={() => void clearGuardrail()}
                           >
-                            Remove
+                            Clear
                           </button>
                         )}
                       </div>
                     </div>
                   ) : fileContext?.annotation ? (
-                    <div className="context-note-display">
-                      <p className="inspector-hint">
+                    <div className="causal-guardrail-active">
+                      <span className="mono truncate">
                         {fileContext.annotation.summary}
-                      </p>
+                      </span>
                       <button
                         type="button"
-                        className="button button-quiet context-mini-btn"
+                        className="causal-inline-btn"
                         onClick={() => setEditingNote(true)}
                       >
-                        {fileContext.annotation.stale
-                          ? "Review & re-confirm"
-                          : "Edit note"}
+                        Edit
                       </button>
                     </div>
                   ) : (
                     <button
                       type="button"
-                      className="button button-quiet context-mini-btn"
+                      className="causal-inline-btn"
                       onClick={() => setEditingNote(true)}
                     >
-                      + Pin developer note
+                      + Pin guardrail
                     </button>
                   )}
                 </section>
 
-                <section className="inspector-card">
-                  <span className="eyebrow">Actions</span>
-                  <div className="inspector-actions">
+                {/* Compact 1-Row Rook Compiler Actions */}
+                <section className="mini-radar-actions">
+                  <button
+                    type="button"
+                    className="button button-primary context-mini-btn"
+                    onClick={() => {
+                      const chip = buildChip();
+                      if (chip) onAttachToRook(chip, "ask");
+                    }}
+                  >
+                    Ask {activeSelection ? "sel" : "file"}
+                  </button>
+                  {fileContext && (
                     <button
                       type="button"
-                      className="button button-primary"
-                      onClick={() => {
-                        const chip = buildChip();
-                        if (chip) onAttachToRook(chip, "ask");
-                      }}
+                      className="button button-quiet context-mini-btn"
+                      onClick={() =>
+                        onAttachToRook(
+                          buildFileContextBundleChip(
+                            fileContext,
+                            activeDocument.content,
+                          ),
+                          "ask",
+                        )
+                      }
+                      title="Attach file + callers + tests"
                     >
-                      Ask Rook{" "}
-                      {activeSelection ? "about selection" : "about file"}
+                      +Callers
                     </button>
-                    {fileContext && (
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        onClick={() =>
-                          onAttachToRook(
-                            buildFileContextBundleChip(
-                              fileContext,
-                              activeDocument.content,
-                            ),
-                            "ask",
-                          )
-                        }
-                      >
-                        Attach with callers &amp; tests
-                      </button>
-                    )}
+                  )}
+                  <button
+                    type="button"
+                    className="button button-quiet context-mini-btn"
+                    onClick={() => {
+                      const chip = buildChip();
+                      if (chip) onAttachToRook(chip, "build");
+                    }}
+                  >
+                    Build
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet context-mini-btn"
+                    onClick={() => onOpenInlinePatch(activeDocument)}
+                  >
+                    Patch
+                  </button>
+                  {activeProject.isGitRepository && (
                     <button
                       type="button"
-                      className="button button-quiet"
-                      onClick={() => {
-                        const chip = buildChip();
-                        if (chip) onAttachToRook(chip, "build");
-                      }}
+                      className="button button-quiet context-mini-btn"
+                      onClick={() => onOpenFileInReview(activeDocument.path)}
                     >
-                      Send to Rook Build
+                      Diff ↗
                     </button>
-                    <button
-                      type="button"
-                      className="button button-quiet"
-                      onClick={() => onOpenInlinePatch(activeDocument)}
-                    >
-                      Quick inline patch
-                    </button>
-                    {activeProject.isGitRepository && (
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        onClick={() => onOpenFileInReview(activeDocument.path)}
-                      >
-                        Open in Review ↗
-                      </button>
-                    )}
-                    {onExpandToContextLens && (
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        onClick={() =>
-                          onExpandToContextLens(activeDocument.path)
-                        }
-                      >
-                        Open Context Lens ↗
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </section>
               </>
             ) : (

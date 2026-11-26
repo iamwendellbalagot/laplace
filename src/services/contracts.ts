@@ -695,6 +695,30 @@ export interface ContextPinnedLinkRecord {
   updatedAt: number;
 }
 
+export interface CoChangeEdge {
+  id: string;
+  sourcePath: string;
+  targetPath: string;
+  coChangeCount: number;
+  sourceCommits: number;
+  targetCommits: number;
+  confidencePct: number;
+}
+
+export interface SystemFileNode {
+  path: string;
+  language: string;
+  moduleKey: string;
+  symbolCount: number;
+  exportedSymbols: string[];
+  signatureSkeleton: string;
+  approxTokens: number;
+  signatureTokens: number;
+  isTest: boolean;
+  hasInlineTests: boolean;
+  guardrail: ContextAnnotationRecord | null;
+}
+
 export interface FileContextSnapshot {
   filePath: string;
   language: string;
@@ -711,6 +735,10 @@ export interface FileContextSnapshot {
   indexedFileCount: number;
   truncated: boolean;
   cancelled: boolean;
+  signatureSkeleton?: string;
+  approxTokens?: number;
+  signatureTokens?: number;
+  coChanges?: CoChangeEdge[];
 }
 
 export interface FileHistoryCommit {
@@ -777,6 +805,8 @@ export interface SystemContextSnapshot {
   indexedFileCount: number;
   truncated: boolean;
   cancelled: boolean;
+  fileNodes?: SystemFileNode[];
+  coChanges?: CoChangeEdge[];
 }
 
 export interface CapabilitySkillSummary {

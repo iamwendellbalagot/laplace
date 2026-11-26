@@ -46,7 +46,10 @@ import {
 } from "./features/editor/workspace-sync";
 import { ProjectPulseHome } from "./features/home/ProjectPulseHome";
 import { WorkspaceReviewScreen } from "./features/review/WorkspaceReviewScreen";
-import { extractTouchedFileFromToolSummary } from "./features/rook/rook-markdown";
+import {
+  extractReadFileFromToolSummary,
+  extractTouchedFileFromToolSummary,
+} from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import {
   CommandPalette,
@@ -1221,6 +1224,17 @@ export function App({ service, browserPreview = false }: AppProps) {
             const matchedTool = (message.tools ?? []).find(
               (tool) => tool.id === agentEvent.id,
             );
+            const readPath =
+              agentEvent.status === "ok" && toolName && matchedTool
+                ? extractReadFileFromToolSummary(
+                    toolName,
+                    matchedTool.summary,
+                    activeProject?.path,
+                  )
+                : null;
+            const readFiles = readPath
+              ? Array.from(new Set([...(message.readFiles ?? []), readPath]))
+              : message.readFiles;
             const touchedPath =
               agentEvent.status === "ok" &&
               rookModeRef.current === "build" &&
@@ -1239,6 +1253,7 @@ export function App({ service, browserPreview = false }: AppProps) {
               : message.touchedFiles;
             return {
               ...message,
+              readFiles,
               touchedFiles,
               tools: (message.tools ?? []).map((tool) =>
                 tool.id === agentEvent.id
@@ -2567,13 +2582,38 @@ export function App({ service, browserPreview = false }: AppProps) {
         </section>
       );
     } else {
+      const activeDoc =
+        documents.find((doc) => doc.key === activeDocumentKey) ??
+        documents.find((doc) => doc.projectId === activeProject.id);
+      const openDocContents = Object.fromEntries(
+        documents
+          .filter((doc) => doc.projectId === activeProject.id)
+          .map((doc) => [doc.path, doc.content]),
+      );
       nonEditorView = (
         <ContextLensScreen
           service={service}
           project={activeProject}
-          initialFocusPath={contextFocusPath}
+          initialFocusPath={contextFocusPath ?? activeDoc?.path}
           returnAnchor={returnSourceAnchor}
           syncVersion={workspaceSyncVersion}
+          gitStatus={editorGitStatus}
+          executions={executions.filter(
+            (item) => item.projectId === activeProject.id,
+          )}
+          diagnostics={editorDiagnostics}
+          activeDocumentPath={activeDoc?.path}
+          openDocumentContents={openDocContents}
+          workspaceTrusted={workspaceTrusted}
+          onRunCheck={async (program, args, recipeName) => {
+            if (!activeProject || !workspaceTrusted) return;
+            const execution = recipeName
+              ? await service.runProjectRecipe(activeProject.id, recipeName)
+              : await service.runCheck(activeProject.id, program, args);
+            setExecutions((items) => [execution, ...items]);
+            void refreshWorkspacePulse(activeProject.id);
+            navigateTo("verify");
+          }}
           onReturnToSource={returnToSourceAnchor}
           onJumpToLocation={(relativePath, line, column) =>
             jumpToLocation(relativePath, line, column, false)

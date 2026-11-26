@@ -6,7 +6,8 @@ const MAX_CONTEXT_FILE_BYTES: u64 = 256 * 1024;
 const MAX_CACHED_TEXT_FILE_BYTES: usize = 128 * 1024;
 const MAX_CACHED_TEXT_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SYMBOL_REFERENCES: usize = 60;
-const MAX_SYSTEM_RELATIONS: usize = 160;
+const MAX_SYSTEM_RELATIONS: usize = 1_200;
+const MAX_CO_CHANGE_EDGES: usize = 160;
 
 const IGNORED_CONTEXT_DIRS: &[&str] = &[
     ".git",
@@ -86,6 +87,34 @@ pub(crate) struct ContextPinnedLinkRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct CoChangeEdge {
+    pub(crate) id: String,
+    pub(crate) source_path: String,
+    pub(crate) target_path: String,
+    pub(crate) co_change_count: usize,
+    pub(crate) source_commits: usize,
+    pub(crate) target_commits: usize,
+    pub(crate) confidence_pct: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SystemFileNode {
+    pub(crate) path: String,
+    pub(crate) language: String,
+    pub(crate) module_key: String,
+    pub(crate) symbol_count: usize,
+    pub(crate) exported_symbols: Vec<String>,
+    pub(crate) signature_skeleton: String,
+    pub(crate) approx_tokens: usize,
+    pub(crate) signature_tokens: usize,
+    pub(crate) is_test: bool,
+    pub(crate) has_inline_tests: bool,
+    pub(crate) guardrail: Option<ContextAnnotationRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct FileContextSnapshot {
     pub(crate) file_path: String,
     pub(crate) language: String,
@@ -102,6 +131,14 @@ pub(crate) struct FileContextSnapshot {
     pub(crate) indexed_file_count: usize,
     pub(crate) truncated: bool,
     pub(crate) cancelled: bool,
+    #[serde(default)]
+    pub(crate) signature_skeleton: String,
+    #[serde(default)]
+    pub(crate) approx_tokens: usize,
+    #[serde(default)]
+    pub(crate) signature_tokens: usize,
+    #[serde(default)]
+    pub(crate) co_changes: Vec<CoChangeEdge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -191,6 +228,10 @@ pub(crate) struct SystemContextSnapshot {
     pub(crate) indexed_file_count: usize,
     pub(crate) truncated: bool,
     pub(crate) cancelled: bool,
+    #[serde(default)]
+    pub(crate) file_nodes: Vec<SystemFileNode>,
+    #[serde(default)]
+    pub(crate) co_changes: Vec<CoChangeEdge>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -274,6 +315,10 @@ pub(crate) struct CachedIndexedFile {
     pub(crate) symbols: Vec<FileSymbol>,
     pub(crate) raw_imports: Vec<RawImport>,
     pub(crate) has_inline_rust_tests: bool,
+    pub(crate) signature_skeleton: String,
+    pub(crate) approx_tokens: usize,
+    pub(crate) tauri_invokes: Vec<(String, usize)>,
+    pub(crate) tauri_commands: Vec<(String, usize)>,
     cached_text: Option<String>,
 }
 
@@ -401,6 +446,191 @@ fn read_identifier(input: &str) -> Option<String> {
     } else {
         Some(ident)
     }
+}
+
+fn approx_token_count(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.len().div_ceil(4)
+    }
+}
+
+fn extract_signature_skeleton(language: &str, content: &str) -> String {
+    const MAX_SKELETON_CHARS: usize = 1_800;
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    let mut idx = 0usize;
+
+    let push_snippet = |out: &mut Vec<String>, used: &mut usize, snippet: String| -> bool {
+        if snippet.is_empty() {
+            return true;
+        }
+        let next_len = *used + snippet.len() + 1;
+        if next_len > MAX_SKELETON_CHARS {
+            return false;
+        }
+        *used = next_len;
+        out.push(snippet);
+        true
+    };
+
+    while idx < lines.len() {
+        let line_no = idx + 1;
+        let trimmed = lines[idx].trim();
+        let is_decl = match language {
+            "typescript" | "javascript" => {
+                trimmed.starts_with("export ")
+                    && !trimmed.starts_with("export *")
+                    && !trimmed.starts_with("export {")
+            }
+            "rust" => {
+                trimmed == "#[tauri::command]"
+                    || trimmed.starts_with("pub ")
+                    || trimmed.starts_with("pub(")
+            }
+            "python" => {
+                (trimmed.starts_with("def ")
+                    || trimmed.starts_with("async def ")
+                    || trimmed.starts_with("class "))
+                    && lines[idx]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| !c.is_whitespace())
+            }
+            "go" => trimmed.starts_with("func ") || trimmed.starts_with("type "),
+            _ => false,
+        };
+
+        if !is_decl {
+            idx += 1;
+            continue;
+        }
+
+        let mut parts: Vec<String> = vec![trimmed.to_owned()];
+        let mut cursor = idx;
+        while cursor + 1 < lines.len() && cursor - idx < 4 {
+            let current = lines[cursor].trim();
+            if current.contains('{') || current.ends_with(';') || current.contains("=>") {
+                break;
+            }
+            cursor += 1;
+            let next_trimmed = lines[cursor].trim();
+            if next_trimmed.is_empty() {
+                break;
+            }
+            parts.push(next_trimmed.to_owned());
+            if next_trimmed.contains('{')
+                || next_trimmed.ends_with(';')
+                || next_trimmed.contains("=>")
+            {
+                break;
+            }
+        }
+        let mut header = parts.join(" ");
+        if let Some(brace_pos) = header.find(" {") {
+            let suffix =
+                if language == "typescript" || language == "javascript" || language == "rust" {
+                    " { … }"
+                } else {
+                    ""
+                };
+            header = format!("{}{suffix}", header[..brace_pos].trim_end());
+        }
+        let formatted = format!("L{line_no}: {header}");
+        if !push_snippet(&mut out, &mut used, formatted) {
+            break;
+        }
+        idx = cursor + 1;
+    }
+
+    if out.is_empty() {
+        for (idx, raw) in lines.iter().take(24).enumerate() {
+            let t = raw.trim();
+            if t.is_empty() || t.starts_with("//") || t.starts_with("/*") {
+                continue;
+            }
+            if !push_snippet(&mut out, &mut used, format!("L{}: {t}", idx + 1)) {
+                break;
+            }
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+
+    out.join("\n")
+}
+
+type IpcEndpointList = Vec<(String, usize)>;
+
+fn extract_tauri_ipc_endpoints(
+    language: &str,
+    content: &str,
+) -> (IpcEndpointList, IpcEndpointList) {
+    let mut invokes = Vec::new();
+    let mut commands = Vec::new();
+    let mut pending_tauri_cmd = 0u8;
+
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        match language {
+            "typescript" | "javascript" => {
+                let mut search_from = 0usize;
+                while let Some(offset) = line[search_from..].find("invoke") {
+                    let pos = search_from + offset;
+                    let tail = &line[pos + 6..];
+                    let paren_tail = if let Some(after_open) = tail.strip_prefix('(') {
+                        Some(after_open)
+                    } else if tail.starts_with('<') {
+                        tail.find(">(").map(|gt| &tail[gt + 2..])
+                    } else {
+                        None
+                    };
+                    if let Some(after_paren) = paren_tail {
+                        let arg = after_paren.trim_start();
+                        if let Some(quote) = arg.chars().next().filter(|c| *c == '"' || *c == '\'')
+                        {
+                            if let Some(end) = arg[1..].find(quote) {
+                                let cmd = arg[1..1 + end].trim();
+                                if !cmd.is_empty() && cmd.chars().all(is_ident_char) {
+                                    invokes.push((cmd.to_owned(), line_no));
+                                }
+                            }
+                        }
+                    }
+                    search_from = pos + 6;
+                }
+            }
+            "rust" => {
+                if line.starts_with("#[tauri::command]") {
+                    pending_tauri_cmd = 6;
+                    continue;
+                }
+                if pending_tauri_cmd > 0 {
+                    if let Some(fn_pos) = line.find("fn ") {
+                        if let Some(name) = read_identifier(&line[fn_pos + 3..]) {
+                            commands.push((name, line_no));
+                            pending_tauri_cmd = 0;
+                            continue;
+                        }
+                    }
+                    if line.starts_with('{') || line.contains(';') {
+                        pending_tauri_cmd = 0;
+                    } else {
+                        pending_tauri_cmd -= 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (invokes, commands)
 }
 
 fn extract_symbols(language: &str, content: &str) -> (Vec<FileSymbol>, bool) {
@@ -1050,6 +1280,9 @@ pub(crate) fn update_workspace_index(
         let language = detect_language(&relative_path).to_owned();
         let (symbols, has_inline_rust_tests) = extract_symbols(&language, &content);
         let raw_imports = extract_raw_imports(&language, &content);
+        let signature_skeleton = extract_signature_skeleton(&language, &content);
+        let approx_tokens = approx_token_count(&content);
+        let (tauri_invokes, tauri_commands) = extract_tauri_ipc_endpoints(&language, &content);
         let cached_text = if content.len() <= MAX_CACHED_TEXT_FILE_BYTES
             && cached_text_bytes + content.len() <= MAX_CACHED_TEXT_TOTAL_BYTES
         {
@@ -1069,6 +1302,10 @@ pub(crate) fn update_workspace_index(
                 symbols,
                 raw_imports,
                 has_inline_rust_tests,
+                signature_skeleton,
+                approx_tokens,
+                tauri_invokes,
+                tauri_commands,
                 cached_text,
             },
         );
@@ -1140,6 +1377,129 @@ fn git_log_commits(
             })
         })
         .collect()
+}
+
+fn git_co_change_edges(root: &Path, file_set: &HashSet<String>, limit: usize) -> Vec<CoChangeEdge> {
+    if !root.join(".git").exists() || file_set.is_empty() {
+        return Vec::new();
+    }
+    let limit_arg = format!("-n{limit}");
+    let Ok(output) = Command::new("git")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "log",
+            &limit_arg,
+            "--name-only",
+            "--format=---%H",
+        ])
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_PAGER", "cat")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut file_commits: HashMap<String, usize> = HashMap::new();
+    let mut pair_counts: HashMap<(String, String), usize> = HashMap::new();
+    let mut current_files: Vec<String> = Vec::new();
+    let mut seen_in_commit: HashSet<String> = HashSet::new();
+
+    let flush_commit = |files: &mut Vec<String>,
+                        seen: &mut HashSet<String>,
+                        file_commits: &mut HashMap<String, usize>,
+                        pair_counts: &mut HashMap<(String, String), usize>| {
+        if files.len() >= 2 && files.len() <= 25 {
+            files.sort();
+            for path in files.iter() {
+                *file_commits.entry(path.clone()).or_insert(0) += 1;
+            }
+            for i in 0..files.len() {
+                for j in (i + 1)..files.len() {
+                    *pair_counts
+                        .entry((files[i].clone(), files[j].clone()))
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+        files.clear();
+        seen.clear();
+    };
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("---") {
+            flush_commit(
+                &mut current_files,
+                &mut seen_in_commit,
+                &mut file_commits,
+                &mut pair_counts,
+            );
+            continue;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if file_set.contains(line) && seen_in_commit.insert(line.to_owned()) {
+            current_files.push(line.to_owned());
+        }
+    }
+    flush_commit(
+        &mut current_files,
+        &mut seen_in_commit,
+        &mut file_commits,
+        &mut pair_counts,
+    );
+
+    let mut edges: Vec<CoChangeEdge> = pair_counts
+        .into_iter()
+        .filter_map(|((source_path, target_path), co_change_count)| {
+            if co_change_count < 2 {
+                return None;
+            }
+            let source_commits = file_commits
+                .get(&source_path)
+                .copied()
+                .unwrap_or(co_change_count);
+            let target_commits = file_commits
+                .get(&target_path)
+                .copied()
+                .unwrap_or(co_change_count);
+            let denom = source_commits.min(target_commits).max(1);
+            let confidence_pct = ((co_change_count * 100) / denom).min(100) as u8;
+            if confidence_pct < 30 {
+                return None;
+            }
+            Some(CoChangeEdge {
+                id: format!("cochange:{source_path}:{target_path}"),
+                source_path,
+                target_path,
+                co_change_count,
+                source_commits,
+                target_commits,
+                confidence_pct,
+            })
+        })
+        .collect();
+
+    edges.sort_by_key(|edge| {
+        (
+            Reverse(edge.co_change_count),
+            Reverse(edge.confidence_pct),
+            edge.source_path.clone(),
+            edge.target_path.clone(),
+        )
+    });
+    edges.truncate(MAX_CO_CHANGE_EDGES);
+    edges
 }
 
 pub(crate) async fn load_annotations_for_project(
@@ -1325,6 +1685,49 @@ pub(crate) async fn get_file_context_with_pool(
     let mut importer_paths = HashSet::new();
     let mut sorted_paths: Vec<&String> = cache.files.keys().collect();
     sorted_paths.sort();
+
+    let mut ipc_handlers: HashMap<&str, Vec<(&str, usize)>> = HashMap::new();
+    for path in &sorted_paths {
+        if let Some(entry) = cache.files.get(*path) {
+            for (cmd, line_no) in &entry.tauri_commands {
+                ipc_handlers
+                    .entry(cmd.as_str())
+                    .or_default()
+                    .push((path.as_str(), *line_no));
+            }
+        }
+    }
+
+    if let Some(entry) = current_file {
+        for (cmd, invoke_line) in &entry.tauri_invokes {
+            if let Some(targets) = ipc_handlers.get(cmd.as_str()) {
+                for (target_rs, handler_line) in targets {
+                    if *target_rs != relative_path
+                        && imported_targets.insert((*target_rs).to_owned())
+                    {
+                        imports.push(ContextRelation {
+                            id: format!("ipc:{relative_path}:{target_rs}:{cmd}:{invoke_line}"),
+                            source_path: relative_path.to_owned(),
+                            source_line: Some(*invoke_line),
+                            target_path: (*target_rs).to_owned(),
+                            relation_kind: "ipc".to_owned(),
+                            provenance: "observed".to_owned(),
+                            evidence: format!(
+                                "Tauri IPC invoke `{cmd}` → #[tauri::command] fn {cmd} (L{handler_line})"
+                            ),
+                            stale: false,
+                            pinned_link_id: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let current_cmds: HashSet<&str> = current_file
+        .map(|f| f.tauri_commands.iter().map(|(c, _)| c.as_str()).collect())
+        .unwrap_or_default();
+
     for other_path in &sorted_paths {
         if other_path.as_str() == relative_path {
             continue;
@@ -1332,6 +1735,7 @@ pub(crate) async fn get_file_context_with_pool(
         let Some(other) = cache.files.get(*other_path) else {
             continue;
         };
+        let mut matched_other = false;
         for raw in &other.raw_imports {
             if let Some(target) =
                 resolve_import(other_path, &other.language, &raw.specifier, &file_set)
@@ -1345,6 +1749,27 @@ pub(crate) async fn get_file_context_with_pool(
                         relation_kind: "imports".to_owned(),
                         provenance: "observed".to_owned(),
                         evidence: format!("Imports `{relative_path}` at line {}", raw.line),
+                        stale: false,
+                        pinned_link_id: None,
+                    });
+                    matched_other = true;
+                    break;
+                }
+            }
+        }
+        if !matched_other && !current_cmds.is_empty() {
+            for (cmd, invoke_line) in &other.tauri_invokes {
+                if current_cmds.contains(cmd.as_str())
+                    && importer_paths.insert((*other_path).clone())
+                {
+                    importers.push(ContextRelation {
+                        id: format!("ipc-caller:{other_path}:{relative_path}:{cmd}:{invoke_line}"),
+                        source_path: (*other_path).clone(),
+                        source_line: Some(*invoke_line),
+                        target_path: relative_path.to_owned(),
+                        relation_kind: "ipc".to_owned(),
+                        provenance: "observed".to_owned(),
+                        evidence: format!("Tauri IPC invoke `{cmd}` at line {invoke_line}"),
                         stale: false,
                         pinned_link_id: None,
                     });
@@ -1534,6 +1959,23 @@ pub(crate) async fn get_file_context_with_pool(
     let remaining = MAX_SYMBOL_REFERENCES.saturating_sub(symbol_references.len());
     symbol_references.extend(inferred_refs.into_iter().take(remaining));
 
+    let signature_skeleton = current_file
+        .map(|f| f.signature_skeleton.clone())
+        .unwrap_or_default();
+    let approx_tokens = current_file.map(|f| f.approx_tokens).unwrap_or(0);
+    let signature_tokens = approx_token_count(&signature_skeleton);
+    let root_for_co = root.to_path_buf();
+    let rel_for_co = relative_path.to_owned();
+    let file_set_for_co = file_set.clone();
+    let co_changes = tokio::task::spawn_blocking(move || {
+        git_co_change_edges(&root_for_co, &file_set_for_co, 150)
+            .into_iter()
+            .filter(|edge| edge.source_path == rel_for_co || edge.target_path == rel_for_co)
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+
     Ok(FileContextSnapshot {
         file_path: relative_path.to_owned(),
         language,
@@ -1550,6 +1992,10 @@ pub(crate) async fn get_file_context_with_pool(
         indexed_file_count: cache.files.len(),
         truncated: cache.truncated,
         cancelled,
+        signature_skeleton,
+        approx_tokens,
+        signature_tokens,
+        co_changes,
     })
 }
 
@@ -1823,6 +2269,73 @@ pub(crate) async fn get_system_context_with_pool(
         }
     }
 
+    // Add TS <-> Rust Tauri IPC boundary edges
+    let mut ipc_handlers: HashMap<&str, Vec<(&str, usize)>> = HashMap::new();
+    for path in &sorted_paths {
+        if let Some(entry) = cache.files.get(*path) {
+            for (cmd, line_no) in &entry.tauri_commands {
+                ipc_handlers
+                    .entry(cmd.as_str())
+                    .or_default()
+                    .push((path.as_str(), *line_no));
+            }
+        }
+    }
+    for source_path in &sorted_paths {
+        if relationships.len() >= MAX_SYSTEM_RELATIONS {
+            break;
+        }
+        let Some(entry) = cache.files.get(*source_path) else {
+            continue;
+        };
+        let src_module = module_key_for_path(source_path);
+        for (cmd, invoke_line) in &entry.tauri_invokes {
+            if let Some(targets) = ipc_handlers.get(cmd.as_str()) {
+                for (target_rs, handler_line) in targets {
+                    if *target_rs == source_path.as_str() {
+                        continue;
+                    }
+                    let target_path = (*target_rs).to_owned();
+                    let tgt_module = module_key_for_path(&target_path);
+                    if src_module != tgt_module
+                        && observed_pairs.insert(((*source_path).clone(), target_path.clone()))
+                    {
+                        *outgoing_counts.entry(src_module.clone()).or_insert(0) += 1;
+                        *incoming_counts.entry(tgt_module.clone()).or_insert(0) += 1;
+                        edge_map
+                            .entry((src_module.clone(), tgt_module.clone()))
+                            .and_modify(|edge| edge.reference_count += 1)
+                            .or_insert_with(|| SystemModuleEdge {
+                                id: format!("edge:{src_module}->{tgt_module}"),
+                                source_module: src_module.clone(),
+                                target_module: tgt_module.clone(),
+                                reference_count: 1,
+                                sample_source_path: (*source_path).clone(),
+                                sample_source_line: Some(*invoke_line),
+                                sample_target_path: target_path.clone(),
+                                provenance: "observed".to_owned(),
+                            });
+                    }
+                    if relationships.len() < MAX_SYSTEM_RELATIONS {
+                        relationships.push(ContextRelation {
+                            id: format!("ipc:{source_path}:{target_path}:{cmd}:{invoke_line}"),
+                            source_path: (*source_path).clone(),
+                            source_line: Some(*invoke_line),
+                            target_path,
+                            relation_kind: "ipc".to_owned(),
+                            provenance: "observed".to_owned(),
+                            evidence: format!(
+                                "Tauri IPC invoke `{cmd}` → #[tauri::command] fn {cmd} (L{handler_line})"
+                            ),
+                            stale: false,
+                            pinned_link_id: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     // Add inferred stem-matched test relationships (up to cap) where no direct import exists
     let test_files: Vec<&String> = sorted_paths
         .iter()
@@ -1922,11 +2435,48 @@ pub(crate) async fn get_system_context_with_pool(
     let mut edges: Vec<SystemModuleEdge> = edge_map.into_values().collect();
     edges.sort_by_key(|e| (Reverse(e.reference_count), e.id.clone()));
 
+    let file_annotations: HashMap<String, ContextAnnotationRecord> = annotations
+        .iter()
+        .filter(|a| a.target_kind == "file")
+        .map(|a| (a.target_key.clone(), a.clone()))
+        .collect();
+
+    let file_nodes: Vec<SystemFileNode> = sorted_paths
+        .iter()
+        .filter_map(|path| {
+            let entry = cache.files.get(*path)?;
+            let exported_symbols: Vec<String> = entry
+                .symbols
+                .iter()
+                .filter(|s| s.exported)
+                .take(12)
+                .map(|s| s.name.clone())
+                .collect();
+            Some(SystemFileNode {
+                path: (*path).clone(),
+                language: entry.language.clone(),
+                module_key: module_key_for_path(path),
+                symbol_count: entry.symbols.len(),
+                exported_symbols,
+                signature_tokens: approx_token_count(&entry.signature_skeleton),
+                signature_skeleton: entry.signature_skeleton.clone(),
+                approx_tokens: entry.approx_tokens,
+                is_test: is_test_file(path),
+                has_inline_tests: entry.has_inline_rust_tests,
+                guardrail: file_annotations.get(*path).cloned(),
+            })
+        })
+        .collect();
+
     let root_owned = root.to_path_buf();
-    let recent_commits =
-        tokio::task::spawn_blocking(move || git_log_commits(&root_owned, None, 12))
-            .await
-            .unwrap_or_default();
+    let file_set_owned = file_set.clone();
+    let (recent_commits, co_changes) = tokio::task::spawn_blocking(move || {
+        let commits = git_log_commits(&root_owned, None, 12);
+        let co = git_co_change_edges(&root_owned, &file_set_owned, 150);
+        (commits, co)
+    })
+    .await
+    .unwrap_or_default();
 
     Ok(SystemContextSnapshot {
         modules,
@@ -1938,6 +2488,8 @@ pub(crate) async fn get_system_context_with_pool(
         indexed_file_count: cache.files.len(),
         truncated: cache.truncated,
         cancelled,
+        file_nodes,
+        co_changes,
     })
 }
 
@@ -2758,6 +3310,144 @@ mod context_tests {
         assert!(symbols
             .iter()
             .any(|s| s.name == "verify_claim" && s.file_path == "src/lib.rs"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extract_signature_skeleton_compacts_contracts_and_reduces_tokens() {
+        let ts_source = r#"
+import { something } from "./other";
+
+function internalHelper(x: number) {
+  return x + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8;
+}
+
+export interface CompileResult {
+  tokens: number;
+}
+
+export function compileRadarSlice(
+  rootPath: string,
+  budget: number,
+): CompileResult {
+  const bigBodyLine1 = rootPath.repeat(10);
+  const bigBodyLine2 = bigBodyLine1.trim();
+  const bigBodyLine3 = bigBodyLine2.toUpperCase();
+  return { tokens: budget + bigBodyLine3.length };
+}
+"#;
+        let skeleton = extract_signature_skeleton("typescript", ts_source);
+        assert!(skeleton.contains("export interface CompileResult"));
+        assert!(skeleton.contains("export function compileRadarSlice("));
+        assert!(!skeleton.contains("bigBodyLine1"));
+        assert!(!skeleton.contains("internalHelper"));
+        assert!(approx_token_count(&skeleton) < approx_token_count(ts_source));
+
+        let rust_source = r#"
+fn private_detail() {
+    println!("secret implementation body");
+}
+
+#[tauri::command]
+pub(crate) async fn get_radar_slice(path: String) -> Result<String, String> {
+    let local_noise = path.clone();
+    Ok(local_noise)
+}
+"#;
+        let rust_skeleton = extract_signature_skeleton("rust", rust_source);
+        assert!(rust_skeleton.contains("#[tauri::command]"));
+        assert!(rust_skeleton.contains("pub(crate) async fn get_radar_slice"));
+        assert!(!rust_skeleton.contains("private_detail"));
+    }
+
+    #[tokio::test]
+    async fn system_context_extracts_ts_rust_ipc_edges_and_git_co_changes() {
+        let (root, pool, state) = setup_fixture().await;
+        fs::create_dir_all(root.join("src-tauri/src")).unwrap();
+        fs::write(
+            root.join("src/client.ts"),
+            "export async function savePrefs() {\n  return invoke<boolean>('save_prefs_cmd', {});\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src-tauri/src/prefs.rs"),
+            "#[tauri::command]\npub(crate) fn save_prefs_cmd() -> bool {\n  true\n}\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/styles.css"), ".btn { color: green; }\n").unwrap();
+
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-b", "main"]).status.success());
+        assert!(git(&["config", "user.email", "laplace@example.invalid"])
+            .status
+            .success());
+        assert!(git(&["config", "user.name", "Laplace Test"])
+            .status
+            .success());
+        assert!(git(&["add", "src/client.ts", "src-tauri/src/prefs.rs"])
+            .status
+            .success());
+        assert!(git(&["commit", "-m", "Co-change 1"]).status.success());
+
+        fs::write(
+            root.join("src/client.ts"),
+            "export async function savePrefs(v: number) {\n  return invoke<boolean>('save_prefs_cmd', { v });\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src-tauri/src/prefs.rs"),
+            "#[tauri::command]\npub(crate) fn save_prefs_cmd(v: i32) -> bool {\n  v > 0\n}\n",
+        )
+        .unwrap();
+        assert!(git(&["add", "src/client.ts", "src-tauri/src/prefs.rs"])
+            .status
+            .success());
+        assert!(git(&["commit", "-m", "Co-change 2"]).status.success());
+
+        let system = get_system_context_with_pool(&pool, &state, &root, "op-ipc-1")
+            .await
+            .unwrap();
+        assert!(system.relationships.iter().any(|r| r.relation_kind == "ipc"
+            && r.source_path == "src/client.ts"
+            && r.target_path == "src-tauri/src/prefs.rs"));
+        assert!(system.file_nodes.iter().any(|n| n.path == "src/client.ts"
+            && n.exported_symbols.iter().any(|s| s == "savePrefs")
+            && n.signature_tokens > 0));
+        assert!(system
+            .co_changes
+            .iter()
+            .any(|c| ((c.source_path == "src/client.ts"
+                && c.target_path == "src-tauri/src/prefs.rs")
+                || (c.source_path == "src-tauri/src/prefs.rs"
+                    && c.target_path == "src/client.ts"))
+                && c.co_change_count == 2
+                && c.confidence_pct == 100));
+
+        let file_ctx = get_file_context_with_pool(
+            &pool,
+            &state,
+            &root,
+            "src/client.ts",
+            None,
+            None,
+            "op-ipc-file",
+        )
+        .await
+        .unwrap();
+        assert!(file_ctx
+            .imports
+            .iter()
+            .any(|r| r.relation_kind == "ipc" && r.target_path == "src-tauri/src/prefs.rs"));
+        assert!(!file_ctx.signature_skeleton.is_empty());
+        assert!(!file_ctx.co_changes.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

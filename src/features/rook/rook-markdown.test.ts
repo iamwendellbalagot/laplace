@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractReadFileFromToolSummary,
   extractTouchedFileFromToolSummary,
   parseRookInlineSegments,
   parseRookMarkdown,
@@ -77,6 +78,22 @@ describe("rook-markdown", () => {
     ).toBe("src/App.tsx");
     expect(
       extractTouchedFileFromToolSummary("read", "Read src/App.tsx"),
+    ).toBeNull();
+  });
+
+  it("extracts read file paths from read/view/open tool summaries", () => {
+    expect(
+      extractReadFileFromToolSummary("read", "Read src/App.tsx (lines 1-80)"),
+    ).toBe("src/App.tsx");
+    expect(
+      extractReadFileFromToolSummary(
+        "view",
+        "/repo/demo/src/auth.ts",
+        "/repo/demo",
+      ),
+    ).toBe("src/auth.ts");
+    expect(
+      extractReadFileFromToolSummary("edit", "Edited src/App.tsx (+2/-1)"),
     ).toBeNull();
   });
 });

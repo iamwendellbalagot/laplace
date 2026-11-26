@@ -222,15 +222,39 @@ export function parseRookInlineSegments(
   return segments;
 }
 
+function extractToolFilePath(
+  summary: string,
+  projectPath?: string,
+): string | null {
+  const match = summary.match(
+    /(\/?(?:[A-Za-z0-9_.@-]+\/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9]+)/,
+  );
+  if (!match) return null;
+  return normalizeWorkspaceCitation(match[1], projectPath);
+}
+
 export function extractTouchedFileFromToolSummary(
   toolName: string,
   summary: string,
   projectPath?: string,
 ): string | null {
   if (toolName !== "edit" && toolName !== "write") return null;
-  const match = summary.match(
-    /((?:[A-Za-z0-9_.@-]+\/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9]+)/,
-  );
-  if (!match) return null;
-  return normalizeWorkspaceCitation(match[1], projectPath);
+  return extractToolFilePath(summary, projectPath);
+}
+
+/** Extract normalized workspace file path read by Rook inspection tools. */
+export function extractReadFileFromToolSummary(
+  toolName: string,
+  summary: string,
+  projectPath?: string,
+): string | null {
+  if (
+    toolName !== "read" &&
+    toolName !== "read_file" &&
+    toolName !== "view" &&
+    toolName !== "open"
+  ) {
+    return null;
+  }
+  return extractToolFilePath(summary, projectPath);
 }

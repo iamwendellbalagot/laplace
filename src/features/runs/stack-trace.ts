@@ -95,7 +95,7 @@ export function formatFailureContextExcerpt(
 
 export function serializeRookContextChips(
   chips: { label: string; content: string }[],
-  maxChars = 30_000,
+  maxChars = 64_000,
 ): string {
   if (chips.length === 0) return "";
   const parts: string[] = [];

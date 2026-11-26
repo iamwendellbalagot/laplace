@@ -23,6 +23,7 @@ export type RookChatMessage = {
   runId?: string;
   mode?: RookMode;
   tools?: RookChatTool[];
+  readFiles?: string[];
   touchedFiles?: string[];
   turnUndone?: boolean;
   activeTextStart?: number;
