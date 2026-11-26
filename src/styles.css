@@ -11212,10 +11212,25 @@ dialog.anime-modal::backdrop {
 .security-gate-message,
 .security-review-locked {
   display: flex;
+  align-items: center;
   gap: 10px;
   padding: 11px 12px;
   border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--line));
   background: color-mix(in srgb, var(--amber) 5%, var(--canvas));
+}
+.security-gate-body {
+  flex: 1;
+  min-width: 0;
+}
+.security-gate-message .security-trust-button {
+  flex: 0 0 auto;
+  align-self: center;
+  border-color: var(--amber);
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 8%, var(--surface));
+}
+.security-gate-message .security-trust-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--amber) 16%, var(--surface));
 }
 .security-gate-mark {
   display: grid;

@@ -61,6 +61,7 @@ interface SecurityScreenProps {
   service: AppService;
   project: ProjectSummary | null;
   workspaceTrusted: boolean;
+  onTrustWorkspace?: () => Promise<void>;
   browserPreview: boolean;
 }
 
@@ -68,6 +69,7 @@ export function SecurityScreen({
   service,
   project,
   workspaceTrusted,
+  onTrustWorkspace,
   browserPreview,
 }: SecurityScreenProps) {
   const [scope, setScope] = useState<SecurityScanScope>("full");
@@ -79,7 +81,7 @@ export function SecurityScreen({
   const [capabilityError, setCapabilityError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [setupAction, setSetupAction] = useState<
-    "scanners" | "database" | null
+    "scanners" | "database" | "trust" | null
   >(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [capabilityRevision, setCapabilityRevision] = useState(0);
@@ -314,6 +316,28 @@ export function SecurityScreen({
     } catch (error) {
       setSetupError(
         error instanceof Error ? error.message : "Security setup failed.",
+      );
+    } finally {
+      setSetupAction(null);
+    }
+  }
+
+  async function handleTrustProject() {
+    if (!project) return;
+    setSetupAction("trust");
+    setSetupError(null);
+    try {
+      if (onTrustWorkspace) {
+        await onTrustWorkspace();
+      } else {
+        await service.trustWorkspace(project.id);
+      }
+      setCapabilityRevision((revision) => revision + 1);
+    } catch (error) {
+      setSetupError(
+        error instanceof Error
+          ? error.message
+          : "Could not trust this project.",
       );
     } finally {
       setSetupAction(null);
@@ -683,7 +707,7 @@ export function SecurityScreen({
                   <span className="security-gate-mark" aria-hidden="true">
                     !
                   </span>
-                  <div>
+                  <div className="security-gate-body">
                     <strong>
                       {setupError || capabilityError
                         ? "Security setup failed"
@@ -704,6 +728,19 @@ export function SecurityScreen({
                       </small>
                     ) : null}
                   </div>
+                  {(!workspaceTrusted ||
+                    capabilities?.trustRequired === true) &&
+                  !setupError &&
+                  !capabilityError ? (
+                    <button
+                      type="button"
+                      className="security-secondary-button security-trust-button"
+                      disabled={setupAction !== null || loading}
+                      onClick={() => void handleTrustProject()}
+                    >
+                      {setupAction === "trust" ? "Trusting…" : "Trust project"}
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
 
