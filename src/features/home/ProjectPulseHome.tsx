@@ -159,6 +159,14 @@ export function ProjectPulseHome({
 
       <header className="home-stage-top">
         <div className="home-stage-status">
+          <img
+            className="home-header-logo"
+            src={laplaceLogo}
+            alt=""
+            width={24}
+            height={24}
+            decoding="async"
+          />
           <span
             className={`home-trust-pill${activeProject && workspaceTrusted ? " is-trusted" : ""}`}
           >

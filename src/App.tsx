@@ -2989,8 +2989,8 @@ export function App({ service, browserPreview = false }: AppProps) {
               className="system-brand-mark"
               src={laplaceLogo}
               alt=""
-              width={18}
-              height={18}
+              width={16}
+              height={16}
               aria-hidden="true"
             />
           </button>
