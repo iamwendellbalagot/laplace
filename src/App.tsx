@@ -1632,8 +1632,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     const { editorLayout: currentLayout } = useWorkspaceStore.getState();
     const res = closeEditorGroup(currentLayout, targetGroupId);
     if (!res.closed) return;
-    setEditorLayout(res.layout);
-    setFocusedGroupId(res.nextFocusGroupId);
+    useWorkspaceStore.getState().closeEditorGroup(targetGroupId);
     setPaneFocusNonce((n) => n + 1);
     const nextGroup = findEditorGroup(res.layout, res.nextFocusGroupId);
     const nextDoc = documentsRef.current.find(

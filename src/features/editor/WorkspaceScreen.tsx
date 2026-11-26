@@ -64,7 +64,7 @@ import type { ReturnSourceAnchor } from "../context/ContextLensScreen";
 
 const CodeEditor = lazy(() =>
   import("./CodeEditor").then((module) => ({
-    default: module.CodeEditor,
+    default: module.MemoCodeEditor,
   })),
 );
 
@@ -918,8 +918,10 @@ export function WorkspaceScreen({
     startLine: number;
     endLine: number;
   } | null>(null);
-  const projectDocuments = documents.filter(
-    (document) => document.projectId === activeProject?.id,
+  const projectDocuments = useMemo(
+    () =>
+      documents.filter((document) => document.projectId === activeProject?.id),
+    [activeProject?.id, documents],
   );
   const documentsByKey = useMemo(
     () => new Map(projectDocuments.map((doc) => [doc.key, doc])),

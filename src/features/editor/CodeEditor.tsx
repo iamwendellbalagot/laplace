@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import * as monacoApi from "monaco-editor";
 import { Uri, type editor as MonacoEditor } from "monaco-editor";
@@ -89,6 +89,8 @@ export function CodeEditor({
   const diagnosticsCbRef = useRef(onDiagnosticsChange);
   const inlineCommandCbRef = useRef(onTriggerInlineCommand);
   const focusCbRef = useRef(onFocus);
+  const disposablesRef = useRef<monacoApi.IDisposable[]>([]);
+  const cleanupVersionRef = useRef(0);
   const focusedPaneRef = useRef(isFocusedPane);
   selectionCbRef.current = onSelectionChange;
   cursorCbRef.current = onCursorChange;
@@ -96,6 +98,18 @@ export function CodeEditor({
   inlineCommandCbRef.current = onTriggerInlineCommand;
   focusCbRef.current = onFocus;
   focusedPaneRef.current = isFocusedPane;
+
+  useEffect(() => {
+    cleanupVersionRef.current += 1;
+    return () => {
+      const cleanupVersion = ++cleanupVersionRef.current;
+      queueMicrotask(() => {
+        if (cleanupVersionRef.current !== cleanupVersion) return;
+        for (const disposable of disposablesRef.current) disposable.dispose();
+        disposablesRef.current = [];
+      });
+    };
+  }, []);
 
   function emitDiagnosticsForCurrentModel() {
     if (!focusedPaneRef.current) return;
@@ -236,42 +250,50 @@ export function CodeEditor({
             })),
           );
         }
-        editor.onDidFocusEditorText(() => {
-          focusedPaneRef.current = true;
-          focusCbRef.current?.();
-        });
-        editor.onDidChangeCursorPosition((event) => {
-          if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
-          const model = editor.getModel();
-          const word = model?.getWordAtPosition(event.position)?.word ?? null;
-          cursorCbRef.current?.({
-            line: event.position.lineNumber,
-            column: event.position.column,
-            word,
-          });
-        });
-        editor.onDidChangeCursorSelection((event) => {
-          if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
-          const sel = event.selection;
-          if (sel.isEmpty()) {
-            selectionCbRef.current?.(null);
-            return;
-          }
-          const model = editor.getModel();
-          const text = model ? model.getValueInRange(sel) : "";
-          selectionCbRef.current?.({
-            startLine: sel.startLineNumber,
-            endLine: sel.endLineNumber,
-            text,
-          });
-        });
-        monaco.editor.onDidChangeMarkers((uris: readonly Uri[]) => {
-          const model = editor.getModel();
-          if (!model) return;
-          if (uris.some((u: Uri) => u.toString() === model.uri.toString())) {
-            emitDiagnosticsForCurrentModel();
-          }
-        });
+        disposablesRef.current.push(
+          editor.onDidFocusEditorText(() => {
+            focusedPaneRef.current = true;
+            focusCbRef.current?.();
+          }),
+        );
+        disposablesRef.current.push(
+          editor.onDidChangeCursorPosition((event) => {
+            if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
+            const model = editor.getModel();
+            const word = model?.getWordAtPosition(event.position)?.word ?? null;
+            cursorCbRef.current?.({
+              line: event.position.lineNumber,
+              column: event.position.column,
+              word,
+            });
+          }),
+        );
+        disposablesRef.current.push(
+          editor.onDidChangeCursorSelection((event) => {
+            if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
+            const sel = event.selection;
+            if (sel.isEmpty()) {
+              selectionCbRef.current?.(null);
+              return;
+            }
+            const model = editor.getModel();
+            const text = model ? model.getValueInRange(sel) : "";
+            selectionCbRef.current?.({
+              startLine: sel.startLineNumber,
+              endLine: sel.endLineNumber,
+              text,
+            });
+          }),
+        );
+        disposablesRef.current.push(
+          monaco.editor.onDidChangeMarkers((uris: readonly Uri[]) => {
+            const model = editor.getModel();
+            if (!model) return;
+            if (uris.some((u: Uri) => u.toString() === model.uri.toString())) {
+              emitDiagnosticsForCurrentModel();
+            }
+          }),
+        );
         emitDiagnosticsForCurrentModel();
         if (revealTarget) {
           const position = {
@@ -295,10 +317,28 @@ export function CodeEditor({
         tabSize: 2,
         wordWrap: "off",
         renderWhitespace: "selection",
+        largeFileOptimizations: true,
+        stopRenderingLineAfter: 10000,
       }}
     />
   );
 }
+
+export const MemoCodeEditor = memo(
+  CodeEditor,
+  (previous, next) =>
+    previous.path === next.path &&
+    previous.value === next.value &&
+    previous.theme === next.theme &&
+    previous.fontSize === next.fontSize &&
+    previous.projectId === next.projectId &&
+    previous.service === next.service &&
+    previous.syncVersion === next.syncVersion &&
+    previous.gutterMarkers === next.gutterMarkers &&
+    previous.revealTarget === next.revealTarget &&
+    previous.isFocusedPane === next.isFocusedPane &&
+    previous.focusNonce === next.focusNonce,
+);
 
 function languageFor(path: string) {
   const extension = path.split(".").at(-1)?.toLowerCase();

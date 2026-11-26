@@ -12,6 +12,7 @@ import type {
   WorkspacePulse,
 } from "../services/contracts";
 import {
+  closeEditorGroup,
   createDefaultSplitLayout,
   findEditorGroup,
   type EditorLayoutNode,
@@ -64,6 +65,7 @@ interface WorkspaceStoreState {
   setEditorLayout: (
     update: EditorLayoutNode | ((prev: EditorLayoutNode) => EditorLayoutNode),
   ) => void;
+  closeEditorGroup: (groupId: string) => void;
   setFocusedGroupId: (groupId: string) => void;
   setSavingFiles: (saving: boolean) => void;
   setProjectPending: (pending: boolean) => void;
@@ -138,6 +140,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set) => ({
           focused !== undefined
             ? focused.activeTabKey
             : state.activeDocumentKey,
+      };
+    }),
+  closeEditorGroup: (groupId) =>
+    set((state) => {
+      const { layout, nextFocusGroupId, closed } = closeEditorGroup(
+        state.editorLayout,
+        groupId,
+      );
+      if (!closed) return state;
+      return {
+        editorLayout: layout,
+        focusedGroupId: nextFocusGroupId,
+        activeDocumentKey: findEditorGroup(layout, nextFocusGroupId)
+          ?.activeTabKey,
       };
     }),
   setFocusedGroupId: (focusedGroupId) =>
