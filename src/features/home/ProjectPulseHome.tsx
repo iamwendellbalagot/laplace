@@ -156,26 +156,11 @@ export function ProjectPulseHome({
       </div>
 
       <header className="home-stage-top">
-        <div className="home-stage-brand">
-          <img
-            className="home-stage-crest"
-            src={laplaceLogo}
-            alt=""
-            width={28}
-            height={28}
-            decoding="async"
-          />
-          <img
-            className="home-brand-wordmark"
-            src={laplaceWordmark}
-            alt="Laplace"
-            width={134}
-            height={42}
-            decoding="async"
-          />
+        <div className="home-stage-status">
           <span
             className={`home-trust-pill${activeProject && workspaceTrusted ? " is-trusted" : ""}`}
           >
+            <span className="home-trust-dot" aria-hidden="true" />
             {trustPillLabel}
           </span>
         </div>
@@ -195,9 +180,46 @@ export function ProjectPulseHome({
 
       <div className="home-stage-middle">
         <div className="home-stage-hero">
-          <h1 id="screen-title">
-            {activeProject ? activeProject.name : "Local workspace"}
-          </h1>
+          <div className="home-hero-lockup">
+            <div className="home-hero-crest-frame" aria-hidden="true">
+              <svg
+                className="home-hero-crest-reticles"
+                viewBox="0 0 64 64"
+                fill="none"
+              >
+                <path d="M2 14V2H14" />
+                <path d="M50 2H62V14" />
+                <path d="M2 50V62H14" />
+                <path d="M50 62H62V50" />
+              </svg>
+              <img
+                className="home-hero-crest"
+                src={laplaceLogo}
+                alt=""
+                width={42}
+                height={42}
+                decoding="async"
+              />
+            </div>
+
+            <div className="home-hero-brand-col">
+              <img
+                className="home-hero-wordmark"
+                src={laplaceWordmark}
+                alt="Laplace"
+                width={176}
+                height={55}
+                decoding="async"
+              />
+              <h1
+                id="screen-title"
+                className={`home-hero-title${activeProject ? " is-project" : ""}`}
+              >
+                {activeProject ? activeProject.name : "Local workspace"}
+              </h1>
+            </div>
+          </div>
+
           <p
             className={`home-stage-subtitle${activeProject ? " is-path" : ""}`}
             title={activeProject?.path}
@@ -206,6 +228,13 @@ export function ProjectPulseHome({
               ? activeProject.path
               : "Editor, Git diffs, checks, and Rook in one local app."}
           </p>
+
+          <ul className="home-hero-specs" aria-label="Workspace modules">
+            <li>Editor</li>
+            <li>Git diffs</li>
+            <li>Checks</li>
+            <li>Rook</li>
+          </ul>
 
           <div className="home-actions">
             {activeProject ? (
