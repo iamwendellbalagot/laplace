@@ -52,6 +52,7 @@ export function CodeEditor({
   gutterMarkers,
   revealTarget,
   isFocusedPane = true,
+  focusNonce = 0,
   onChange,
   onSelectionChange,
   onCursorChange,
@@ -70,6 +71,7 @@ export function CodeEditor({
   gutterMarkers?: GutterLineMarker[];
   revealTarget?: RevealTarget | null;
   isFocusedPane?: boolean;
+  focusNonce?: number;
   onChange: (value: string) => void;
   onSelectionChange?: (selection: CodeSelectionChange | null) => void;
   onCursorChange?: (cursor: CodeCursorChange) => void;
@@ -155,6 +157,11 @@ export function CodeEditor({
   useEffect(() => {
     emitDiagnosticsForCurrentModel();
   }, [path, isFocusedPane]);
+
+  useEffect(() => {
+    if (!focusNonce || !isFocusedPane) return;
+    editorRef.current?.focus();
+  }, [focusNonce, isFocusedPane]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -267,6 +274,9 @@ export function CodeEditor({
           };
           editor.setPosition(position);
           editor.revealLineInCenter(position.lineNumber);
+        }
+        if (focusedPaneRef.current && focusNonce) {
+          window.requestAnimationFrame(() => editor.focus());
         }
         onMount?.(editor, monaco);
       }}

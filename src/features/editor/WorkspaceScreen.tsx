@@ -689,6 +689,7 @@ export function WorkspaceScreen({
   activeDocumentKey,
   editorLayout,
   focusedGroupId,
+  paneFocusNonce = 0,
   shortcutLeader,
   splitLimitNotice,
   onDismissSplitLimitNotice,
@@ -776,6 +777,7 @@ export function WorkspaceScreen({
   activeDocumentKey?: string;
   editorLayout: EditorLayoutNode;
   focusedGroupId: string;
+  paneFocusNonce?: number;
   shortcutLeader?: "ctrl-b" | null;
   splitLimitNotice?: string | null;
   onDismissSplitLimitNotice?: () => void;
@@ -1139,6 +1141,7 @@ export function WorkspaceScreen({
         key={node.id}
         className={`editor-group code-editor${isFocused ? " is-focused-pane" : ""}`}
         data-group-id={node.id}
+        tabIndex={-1}
         onMouseDown={() => onFocusGroup(node.id)}
       >
         <div className="editor-group-header">
@@ -1394,6 +1397,7 @@ export function WorkspaceScreen({
                 syncVersion={workspaceSyncVersion}
                 gutterMarkers={gutterMarkers}
                 isFocusedPane={isFocused}
+                focusNonce={isFocused ? paneFocusNonce : 0}
                 revealTarget={
                   revealTarget &&
                   revealTarget.key === groupActiveDoc.key &&

@@ -334,6 +334,7 @@ export function App({ service, browserPreview = false }: AppProps) {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutLeader, setShortcutLeader] = useState<"ctrl-b" | null>(null);
+  const [paneFocusNonce, setPaneFocusNonce] = useState(0);
   const [splitLimitNotice, setSplitLimitNotice] = useState<string | null>(null);
   const shortcutLeaderRef = useRef<"ctrl-b" | null>(null);
   const leaderTimerRef = useRef<number | undefined>(undefined);
@@ -1620,6 +1621,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     setEditorLayout(res.layout);
     if (res.newGroupId) {
       setFocusedGroupId(res.newGroupId);
+      setPaneFocusNonce((n) => n + 1);
     }
     return res.newGroupId;
   }
@@ -1632,6 +1634,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     if (!res.closed) return;
     setEditorLayout(res.layout);
     setFocusedGroupId(res.nextFocusGroupId);
+    setPaneFocusNonce((n) => n + 1);
     const nextGroup = findEditorGroup(res.layout, res.nextFocusGroupId);
     const nextDoc = documentsRef.current.find(
       (doc) => doc.key === nextGroup?.activeTabKey,
@@ -1666,9 +1669,10 @@ export function App({ service, browserPreview = false }: AppProps) {
         content: nextDoc.savedContent,
       });
     }
+    setPaneFocusNonce((n) => n + 1);
     window.requestAnimationFrame(() => {
       const target = document.querySelector<HTMLElement>(
-        `[data-group-id="${nextGroupId}"] .monaco-editor textarea.inputarea, [data-group-id="${nextGroupId}"]`,
+        `[data-group-id="${nextGroupId}"] .monaco-editor .native-edit-context, [data-group-id="${nextGroupId}"] .monaco-editor textarea.inputarea, [data-group-id="${nextGroupId}"] .monaco-editor [role='textbox'], [data-group-id="${nextGroupId}"]`,
       );
       target?.focus();
     });
@@ -2173,7 +2177,8 @@ export function App({ service, browserPreview = false }: AppProps) {
           Boolean(target.closest("[role='dialog']")));
       const isMonacoInput =
         target instanceof HTMLElement &&
-        target.matches(".monaco-editor textarea.inputarea");
+        Boolean(target.closest(".monaco-editor")) &&
+        !target.closest(".find-widget, .monaco-inputbox");
       const isNonEditorTextEntry = isTextEntry && !isMonacoInput;
       const key = event.key.toLowerCase();
 
@@ -2196,13 +2201,13 @@ export function App({ service, browserPreview = false }: AppProps) {
           (!event.shiftKey && event.code === "Minus") ||
           event.code === "NumpadSubtract";
         const navDir: SplitNavDirection | null =
-          key === "h"
+          key === "h" || event.code === "KeyH"
             ? "left"
-            : key === "l"
+            : key === "l" || event.code === "KeyL"
               ? "right"
-              : key === "k"
+              : key === "k" || event.code === "KeyK"
                 ? "up"
-                : key === "j"
+                : key === "j" || event.code === "KeyJ"
                   ? "down"
                   : null;
 
@@ -2597,6 +2602,7 @@ export function App({ service, browserPreview = false }: AppProps) {
           const { editorLayout: curLayout, focusedGroupId: curFocus } =
             useWorkspaceStore.getState();
           setFocusedGroupId(cycleFocusedGroup(curLayout, curFocus, 1));
+          setPaneFocusNonce((n) => n + 1);
         },
       },
       {
@@ -3079,6 +3085,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       activeDocumentKey={activeDocumentKey}
       editorLayout={editorLayout}
       focusedGroupId={focusedGroupId}
+      paneFocusNonce={paneFocusNonce}
       shortcutLeader={shortcutLeader}
       splitLimitNotice={splitLimitNotice}
       onDismissSplitLimitNotice={() => setSplitLimitNotice(null)}

@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Fixed split-pane cursor focus and shortcut capture inside Monaco 0.57 (`CodeEditor.tsx`, `WorkspaceScreen.tsx`, `App.tsx`):
+  - **Monaco 0.57 EditContext capture fix**: Updated `isMonacoInput` in `App.tsx` (`target.closest(".monaco-editor") && !target.closest(".find-widget, .monaco-inputbox")`) so `Ctrl+B`, `Ctrl+E`, and `Ctrl+R` trigger reliably while editing inside Monaco's `.native-edit-context` or `textarea.inputarea`.
+  - **Reliable Editor Cursor Focus**: Added `paneFocusNonce` / `focusNonce` propagation calling `editorRef.current?.focus()` inside `CodeEditor.tsx` (plus DOM `.native-edit-context` / `textarea.inputarea` fallback) whenever splitting or switching panes with `Ctrl+B + h/j/k/l`.
+  Verified: `vitest run src/features/editor/split-layout.test.ts src/features/editor/workspace-sync.test.ts src/features/editor/editor-phase2.test.ts src/features/shell/palette-filter.test.ts` (4 files, 19 passed), `tsc --noEmit`, `vite build`, `prettier --check .`, and `git diff --check`; automated UI tests (`tests/ui`) and manual visual check not run per `AGENTS.md`.
+
 - Completed: Updated Workspace dock and split-navigation shortcuts (`split-layout.ts`, `split-layout.test.ts`, `App.tsx`, `WorkspaceScreen.tsx`, `WorkspaceRightPanel.tsx`, `SettingsScreen.tsx`):
   - **Dock Toggles (`Ctrl+E` & `Ctrl+R`)**: Replaced `Space+E` / `Space+R` with direct **`Ctrl+E`** (toggle File Explorer) and **`Ctrl+R`** (toggle Rook dock), updating tooltips, Command Palette items, and statusbar hints.
   - **Directional Split Focus (`Ctrl+B` + `h` / `j` / `k` / `l`)**: Added pure spatial pane traversal `findAdjacentEditorGroup` across nested vertical and horizontal splits (moving left/down/up/right and moving keyboard focus directly into the target pane's editor).
