@@ -1,0 +1,17 @@
+# Laplace-authored original rules. Do not add third-party rule packs here without
+# reviewing their license and preserving the required notices.
+rules:
+  - id: laplace.javascript.dynamic-code-eval
+    message: Dynamic code evaluation can execute attacker-controlled JavaScript.
+    severity: ERROR
+    languages:
+      - javascript
+      - typescript
+    pattern: eval($VALUE)
+    metadata:
+      category: security
+      confidence: high
+      security_severity: medium
+      cwe: "CWE-95"
+      technology:
+        - javascript
