@@ -26,6 +26,16 @@ import {
   type EditorDocument,
 } from "./state/workspace-store";
 import {
+  collectOpenTabPaths,
+  getAdjacentWindowId,
+  getWindowDirtyDocuments,
+  type WorkspaceWindow,
+} from "./state/workspace-windows";
+import {
+  clearMonacoExtraLibs,
+  disposeProjectMonacoModels,
+} from "./features/editor/monaco-lifecycle";
+import {
   ContextLensScreen,
   type ReturnSourceAnchor,
 } from "./features/context/ContextLensScreen";
@@ -41,7 +51,6 @@ import {
   closeEditorGroup,
   closeTabInGroup,
   countEditorGroups,
-  createDefaultSplitLayout,
   cycleFocusedGroup,
   deserializeSplitLayout,
   equalizeSplitBranch,
@@ -74,11 +83,16 @@ import {
   extractTouchedFileFromToolSummary,
 } from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
+import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
 import {
   CommandPalette,
   type PaletteCommand,
 } from "./features/shell/CommandPalette";
 import { TopbarPulse } from "./features/shell/TopbarPulse";
+import {
+  WindowSwitcherModal,
+  type WindowSwitcherItem,
+} from "./features/shell/WindowSwitcherModal";
 import { ToolsScreen } from "./features/tools/ToolsScreen";
 
 interface AppProps {
@@ -271,6 +285,8 @@ export function App({ service, browserPreview = false }: AppProps) {
   const bottomDrawerTab = useAppStore((s) => s.bottomDrawerTab);
   const setBottomDrawerTab = useAppStore((s) => s.setBottomDrawerTab);
 
+  const windows = useWorkspaceStore((s) => s.windows);
+  const activeWindowId = useWorkspaceStore((s) => s.activeWindowId);
   const activeProject = useWorkspaceStore((s) => s.activeProject);
   const recentProjects = useWorkspaceStore((s) => s.recentProjects);
   const workspaceTrusted = useWorkspaceStore((s) => s.workspaceTrusted);
@@ -300,7 +316,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   const reviewBaseline = useWorkspaceStore((s) => s.reviewBaseline);
   const editorGitStatus = useWorkspaceStore((s) => s.editorGitStatus);
 
-  const setActiveProject = useWorkspaceStore((s) => s.setActiveProject);
   const setRecentProjects = useWorkspaceStore((s) => s.setRecentProjects);
   const setWorkspaceTrusted = useWorkspaceStore((s) => s.setWorkspaceTrusted);
   const setWorkspacePulse = useWorkspaceStore((s) => s.setWorkspacePulse);
@@ -319,7 +334,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   const setChanges = useWorkspaceStore((s) => s.setChanges);
   const setExecutions = useWorkspaceStore((s) => s.setExecutions);
   const setProjectRecipes = useWorkspaceStore((s) => s.setProjectRecipes);
-  const setVerifyChangeId = useWorkspaceStore((s) => s.setVerifyChangeId);
   const setReviewTarget = useWorkspaceStore((s) => s.setReviewTarget);
   const setEditorGitStatus = useWorkspaceStore((s) => s.setEditorGitStatus);
 
@@ -329,16 +343,22 @@ export function App({ service, browserPreview = false }: AppProps) {
   const rookRunId = useRookStore((s) => s.runId);
   const rookSessions = useRookStore((s) => s.sessions);
   const rookSessionStorage = useRookStore((s) => s.sessionStorage);
-  const rookDraft = useRookStore((s) => s.draft);
   const rookPermissionPending = useRookStore((s) => s.permissionPending);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [windowSwitcherOpen, setWindowSwitcherOpen] = useState(false);
+  const [pendingCloseWindowId, setPendingCloseWindowId] = useState<
+    string | null
+  >(null);
+  const [closeWindowError, setCloseWindowError] = useState<string>();
   const [shortcutLeader, setShortcutLeader] = useState<"ctrl-b" | null>(null);
   const [paneFocusNonce, setPaneFocusNonce] = useState(0);
   const [splitLimitNotice, setSplitLimitNotice] = useState<string | null>(null);
   const shortcutLeaderRef = useRef<"ctrl-b" | null>(null);
   const leaderTimerRef = useRef<number | undefined>(undefined);
   const splitLimitTimerRef = useRef<number | undefined>(undefined);
+  const windowSwitchEpochRef = useRef(0);
+  const hydratingWindowIdRef = useRef<string | null>(null);
   const [paletteFiles, setPaletteFiles] = useState<string[]>([]);
   const [paletteSymbols, setPaletteSymbols] = useState<ProjectSymbolEntry[]>(
     [],
@@ -592,81 +612,363 @@ export function App({ service, browserPreview = false }: AppProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject?.id, browserPreview, service]);
 
+  function flushDraftTimersForProject(projectId: string, persist: boolean) {
+    const prefix = `${projectId}\0`;
+    for (const [key, timer] of draftTimersRef.current.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      window.clearTimeout(timer);
+      draftTimersRef.current.delete(key);
+      if (persist && !browserPreview) {
+        const doc = documentsRef.current.find((item) => item.key === key);
+        if (doc) {
+          if (doc.content === doc.savedContent) {
+            void service
+              .deleteEditorDraft(doc.projectId, doc.path)
+              .catch(() => undefined);
+          } else {
+            void service
+              .saveEditorDraft(
+                doc.projectId,
+                doc.path,
+                doc.savedContent,
+                doc.content,
+              )
+              .catch(() => undefined);
+          }
+        }
+      }
+    }
+  }
+
+  function transitionRookAndMemory(
+    previousProjectId: string | null | undefined,
+    nextProjectId: string | undefined,
+  ) {
+    if (previousProjectId) {
+      rookDraftByProject.current[previousProjectId] =
+        useRookStore.getState().draft;
+    }
+    const activeRookSession = useRookStore.getState().session;
+    if (activeRookSession) {
+      void service.stopRookAsk(activeRookSession).catch(() => undefined);
+    }
+    rookProjectId.current = nextProjectId;
+    rookStarting.current = false;
+    rookAttemptedProjectId.current = undefined;
+    useRookStore
+      .getState()
+      .resetForProjectSwitch(
+        nextProjectId ? (rookDraftByProject.current[nextProjectId] ?? "") : "",
+      );
+
+    // Release heavy transient caches so background windows retain minimal RAM.
+    setPaletteFiles([]);
+    setPaletteSymbols([]);
+    setQuickOpenFiles([]);
+    setEditorDiagnostics([]);
+    setEditorSelection(null);
+    setEditorCursor(null);
+    setInlinePatch(null);
+    setRecoveredDraftNotice(undefined);
+    setReturnSourceAnchor(null);
+    setContextFocusPath(undefined);
+    setRookExpanded(false);
+
+    if (previousProjectId && previousProjectId !== nextProjectId) {
+      window.requestAnimationFrame(() => {
+        if (
+          useWorkspaceStore.getState().activeProject?.id !== previousProjectId
+        ) {
+          disposeProjectMonacoModels(previousProjectId);
+        }
+      });
+    }
+  }
+
+  async function hydrateActiveWindowRuntime(
+    targetWindow: WorkspaceWindow,
+    epoch: number,
+  ) {
+    if (browserPreview) return;
+    const projectId = targetWindow.project.id;
+    hydratingWindowIdRef.current = projectId;
+    setProjectPending(true);
+    setProjectError(undefined);
+    try {
+      const existingKeys = new Set(
+        useWorkspaceStore
+          .getState()
+          .documents.filter((doc) => doc.projectId === projectId)
+          .map((doc) => doc.key),
+      );
+      const cleanPaths = targetWindow.openTabPaths.filter(
+        (rel) => !existingKeys.has(`${projectId}\0${rel}`),
+      );
+
+      const [listing, trusted, changes, execs, recipes, cleanReads] =
+        await Promise.all([
+          service
+            .listProjectEntries(projectId, targetWindow.projectDirectory)
+            .catch(() => ({ entries: [], truncated: false })),
+          service.getWorkspaceTrust(projectId).catch(() => false),
+          service.listChanges(projectId).catch(() => []),
+          service.listExecutions(projectId).catch(() => []),
+          service.listProjectRecipes(projectId).catch(() => []),
+          Promise.all(
+            cleanPaths.map(async (relPath) => {
+              const read = await service
+                .readProjectFile(projectId, relPath)
+                .catch(() => null);
+              if (!read || read.kind !== "text" || read.content === null) {
+                return null;
+              }
+              return {
+                key: `${projectId}\0${relPath}`,
+                projectId,
+                path: relPath,
+                content: read.content,
+                savedContent: read.content,
+              } satisfies EditorDocument;
+            }),
+          ),
+        ]);
+
+      if (windowSwitchEpochRef.current !== epoch) return;
+
+      const rehydratedDocs = cleanReads.filter(
+        (doc): doc is EditorDocument => doc !== null,
+      );
+      if (rehydratedDocs.length > 0) {
+        setDocuments((current) => {
+          const present = new Set(current.map((doc) => doc.key));
+          const toAdd = rehydratedDocs.filter((doc) => !present.has(doc.key));
+          return toAdd.length > 0 ? [...current, ...toAdd] : current;
+        });
+      }
+
+      setProjectEntries(listing.entries, listing.truncated);
+      setWorkspaceTrusted(trusted);
+      setChanges(changes);
+      setExecutions(execs);
+      setProjectRecipes(recipes);
+
+      const liveState = useWorkspaceStore.getState();
+      const focused =
+        findEditorGroup(liveState.editorLayout, liveState.focusedGroupId) ??
+        listEditorGroups(liveState.editorLayout)[0];
+      const activeDoc = liveState.documents.find(
+        (doc) =>
+          doc.projectId === projectId &&
+          doc.key === (focused?.activeTabKey ?? liveState.activeDocumentKey),
+      );
+      if (activeDoc) {
+        setSelectedFile(activeDoc.path, undefined);
+      }
+
+      void service.startWorkspaceWatcher(projectId).catch(() => undefined);
+      void refreshWorkspacePulse(projectId);
+      void syncWorkspaceFromDisk(projectId);
+    } finally {
+      if (hydratingWindowIdRef.current === projectId) {
+        hydratingWindowIdRef.current = null;
+      }
+      if (windowSwitchEpochRef.current === epoch) {
+        setProjectPending(false);
+      }
+    }
+  }
+
+  function switchToWindow(targetWindowId: string) {
+    const store = useWorkspaceStore.getState();
+    if (store.activeWindowId === targetWindowId) {
+      if (page === "home") {
+        navigateTracked("editor");
+      }
+      setPaneFocusNonce((n) => n + 1);
+      return;
+    }
+    if (store.activeWindowId) {
+      flushDraftTimersForProject(store.activeWindowId, true);
+    }
+    const epoch = ++windowSwitchEpochRef.current;
+    const { previousWindowId, targetWindow } = store.switchWindow(
+      targetWindowId,
+      page,
+    );
+    if (!targetWindow) return;
+    transitionRookAndMemory(previousWindowId, targetWindow.project.id);
+    navigateTracked(
+      targetWindow.page === "home" ? "editor" : targetWindow.page,
+    );
+    setPaneFocusNonce((n) => n + 1);
+    void hydrateActiveWindowRuntime(targetWindow, epoch);
+  }
+
+  function cycleWindow(delta: 1 | -1) {
+    const { windows: curWindows, activeWindowId: curActive } =
+      useWorkspaceStore.getState();
+    const nextId = getAdjacentWindowId(curWindows, curActive, delta);
+    if (nextId) {
+      switchToWindow(nextId);
+    }
+  }
+
+  function finalizeCloseWindow(windowId: string, discardDrafts: boolean) {
+    flushDraftTimersForProject(windowId, false);
+    if (discardDrafts && !browserPreview) {
+      const dirty = getWindowDirtyDocuments(
+        useWorkspaceStore.getState().documents,
+        windowId,
+      );
+      for (const doc of dirty) {
+        void service
+          .deleteEditorDraft(doc.projectId, doc.path)
+          .catch(() => undefined);
+      }
+    }
+    delete rookDraftByProject.current[windowId];
+    const { nextWindow, removed, wasActive } = useWorkspaceStore
+      .getState()
+      .removeWindow(windowId, page);
+    if (!removed) return;
+
+    window.requestAnimationFrame(() => {
+      if (useWorkspaceStore.getState().activeProject?.id !== windowId) {
+        disposeProjectMonacoModels(windowId);
+      }
+    });
+
+    if (!wasActive) {
+      if (useWorkspaceStore.getState().windows.length === 0) {
+        setWindowSwitcherOpen(false);
+      }
+      return;
+    }
+
+    const epoch = ++windowSwitchEpochRef.current;
+    if (nextWindow) {
+      transitionRookAndMemory(windowId, nextWindow.project.id);
+      navigateTracked(nextWindow.page === "home" ? "editor" : nextWindow.page);
+      setPaneFocusNonce((n) => n + 1);
+      void hydrateActiveWindowRuntime(nextWindow, epoch);
+    } else {
+      transitionRookAndMemory(windowId, undefined);
+      if (!browserPreview) {
+        void service.stopWorkspaceWatcher().catch(() => undefined);
+      }
+      window.requestAnimationFrame(() => {
+        if (!useWorkspaceStore.getState().activeProject) {
+          clearMonacoExtraLibs();
+        }
+      });
+      setWindowSwitcherOpen(false);
+      navigateTracked("home");
+    }
+  }
+
+  function requestCloseWindow(windowId?: string | null) {
+    const targetId = windowId ?? useWorkspaceStore.getState().activeWindowId;
+    if (!targetId) return;
+    const dirty = getWindowDirtyDocuments(
+      useWorkspaceStore.getState().documents,
+      targetId,
+    );
+    if (dirty.length === 0) {
+      finalizeCloseWindow(targetId, false);
+      return;
+    }
+    setWindowSwitcherOpen(false);
+    setCloseWindowError(undefined);
+    setPendingCloseWindowId(targetId);
+  }
+
+  async function confirmKeepAndCloseWindow() {
+    if (!pendingCloseWindowId) return;
+    const targetId = pendingCloseWindowId;
+    const dirty = getWindowDirtyDocuments(
+      useWorkspaceStore.getState().documents,
+      targetId,
+    );
+    setCloseWindowError(undefined);
+    const saved = await saveDocuments(dirty);
+    if (!saved) {
+      setCloseWindowError(
+        useWorkspaceStore.getState().projectError ??
+          "Could not save all files before closing this window.",
+      );
+      return;
+    }
+    setPendingCloseWindowId(null);
+    setCloseWindowError(undefined);
+    finalizeCloseWindow(targetId, false);
+  }
+
+  function confirmDiscardAndCloseWindow() {
+    if (!pendingCloseWindowId) return;
+    const targetId = pendingCloseWindowId;
+    setPendingCloseWindowId(null);
+    setCloseWindowError(undefined);
+    finalizeCloseWindow(targetId, true);
+  }
+
   async function openProject(path?: string) {
     if (browserPreview) return;
-    if (activeProject && path && activeProject.id !== path) {
-      const dirty = documents.filter(
-        (document) => document.content !== document.savedContent,
-      );
-      if (
-        dirty.length &&
-        !window.confirm(
-          `Switching projects will close ${dirty.length} unsaved document(s). Continue?`,
-        )
-      )
-        return;
-    }
     setProjectPending(true);
     setProjectError(undefined);
     try {
       const selectedPath = path ?? (await service.chooseProjectDirectory());
       if (!selectedPath) return;
-      if (activeProject && activeProject.id !== selectedPath) {
-        const dirty = documents.filter(
-          (document) => document.content !== document.savedContent,
+
+      const existingByPath = useWorkspaceStore
+        .getState()
+        .windows.find(
+          (win) => win.id === selectedPath || win.project.path === selectedPath,
         );
-        if (
-          dirty.length &&
-          !window.confirm(
-            `Switching projects will close ${dirty.length} unsaved document(s). Continue?`,
-          )
-        )
-          return;
+      if (existingByPath) {
+        switchToWindow(existingByPath.id);
+        return;
       }
+
       const project = await service.openProject(selectedPath);
-      const listing = await service.listProjectEntries(project.id);
-      if (activeProject?.id !== project.id) {
-        if (activeProject) {
-          rookDraftByProject.current[activeProject.id] = rookDraft;
-        }
-        setDocuments((opened) =>
-          opened.filter(
-            (document) => document.content !== document.savedContent,
-          ),
-        );
-        setActiveDocumentKey(undefined);
-        rookProjectId.current = project.id;
-        rookStarting.current = false;
-        if (rookSession) {
-          void service.stopRookAsk(rookSession).catch(() => undefined);
-        }
-        useRookStore
-          .getState()
-          .resetForProjectSwitch(rookDraftByProject.current[project.id] ?? "");
-        rookAttemptedProjectId.current = undefined;
+      const existingById = useWorkspaceStore
+        .getState()
+        .windows.find((win) => win.id === project.id);
+      if (existingById) {
+        switchToWindow(existingById.id);
+        return;
       }
-      rookProjectId.current = project.id;
-      setActiveProject(project);
-      setWorkspaceTrusted(
-        await service.getWorkspaceTrust(project.id).catch(() => false),
-      );
-      setChanges(await service.listChanges(project.id).catch(() => []));
-      setExecutions(await service.listExecutions(project.id).catch(() => []));
-      setProjectRecipes(
-        await service.listProjectRecipes(project.id).catch(() => []),
-      );
-      setVerifyChangeId("");
-      setReviewTarget(undefined, "head");
-      const freshLayout = createDefaultSplitLayout();
-      setEditorLayout(freshLayout);
-      setFocusedGroupId(freshLayout.id);
-      setInlinePatch(null);
-      setRecoveredDraftNotice(undefined);
-      setRookExpanded(false);
+
+      const currentActiveId = useWorkspaceStore.getState().activeWindowId;
+      if (currentActiveId) {
+        flushDraftTimersForProject(currentActiveId, true);
+      }
+
+      const epoch = ++windowSwitchEpochRef.current;
+      hydratingWindowIdRef.current = project.id;
+      const { previousWindowId } = useWorkspaceStore
+        .getState()
+        .openProjectWindow(project, page);
+      transitionRookAndMemory(previousWindowId, project.id);
+
+      const [listing, trusted, changes, execs, recipes, continuity] =
+        await Promise.all([
+          service.listProjectEntries(project.id),
+          service.getWorkspaceTrust(project.id).catch(() => false),
+          service.listChanges(project.id).catch(() => []),
+          service.listExecutions(project.id).catch(() => []),
+          service.listProjectRecipes(project.id).catch(() => []),
+          service.loadWorkspaceContinuity(project.id).catch(() => null),
+        ]);
+
+      if (windowSwitchEpochRef.current !== epoch) return;
+
+      setWorkspaceTrusted(trusted);
+      setChanges(changes);
+      setExecutions(execs);
+      setProjectRecipes(recipes);
       setProjectEntries(listing.entries, listing.truncated);
       setProjectDirectory("");
       setSelectedFile(undefined, undefined);
-      setActiveDocumentKey(undefined);
       setRecentProjects((projects) =>
         [
           project,
@@ -677,9 +979,6 @@ export function App({ service, browserPreview = false }: AppProps) {
       void refreshWorkspacePulse(project.id);
 
       let restoredPage: PageId = "editor";
-      const continuity = await service
-        .loadWorkspaceContinuity(project.id)
-        .catch(() => null);
       if (continuity) {
         const draftByPath = new Map(
           continuity.drafts.map((draft) => [draft.relativePath, draft]),
@@ -690,39 +989,46 @@ export function App({ service, browserPreview = false }: AppProps) {
             ...continuity.drafts.map((draft) => draft.relativePath),
           ]),
         ).slice(0, 16);
-        const restoredDocs: EditorDocument[] = [];
-        for (const relPath of tabPaths) {
-          const read = await service
-            .readProjectFile(project.id, relPath)
-            .catch(() => null);
-          if (!read || read.kind !== "text" || read.content === null) continue;
-          const draft = draftByPath.get(relPath);
-          const key = `${project.id}\0${relPath}`;
-          if (draft) {
-            restoredDocs.push({
-              key,
-              projectId: project.id,
-              path: relPath,
-              content: draft.draftContent,
-              savedContent: read.content,
-              externalChange: draft.matchesDisk
-                ? undefined
-                : {
-                    kind: "modified",
-                    diskContent: read.content,
-                    detectedAt: Date.now(),
-                  },
-            });
-          } else {
-            restoredDocs.push({
+        const readResults = await Promise.all(
+          tabPaths.map(async (relPath): Promise<EditorDocument | null> => {
+            const read = await service
+              .readProjectFile(project.id, relPath)
+              .catch(() => null);
+            if (!read || read.kind !== "text" || read.content === null) {
+              return null;
+            }
+            const draft = draftByPath.get(relPath);
+            const key = `${project.id}\0${relPath}`;
+            if (draft) {
+              return {
+                key,
+                projectId: project.id,
+                path: relPath,
+                content: draft.draftContent,
+                savedContent: read.content,
+                externalChange: draft.matchesDisk
+                  ? undefined
+                  : {
+                      kind: "modified",
+                      diskContent: read.content,
+                      detectedAt: Date.now(),
+                    },
+              };
+            }
+            return {
               key,
               projectId: project.id,
               path: relPath,
               content: read.content,
               savedContent: read.content,
-            });
-          }
-        }
+            };
+          }),
+        );
+        if (windowSwitchEpochRef.current !== epoch) return;
+
+        const restoredDocs = readResults.filter(
+          (doc): doc is EditorDocument => doc !== null,
+        );
         if (restoredDocs.length > 0) {
           setDocuments((current) => {
             const others = current.filter(
@@ -784,6 +1090,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         }
       }
       navigateTracked(restoredPage);
+      setPaneFocusNonce((n) => n + 1);
     } catch (error) {
       setProjectError(
         error instanceof Error
@@ -791,6 +1098,13 @@ export function App({ service, browserPreview = false }: AppProps) {
           : "The selected project could not be opened.",
       );
     } finally {
+      if (
+        hydratingWindowIdRef.current &&
+        hydratingWindowIdRef.current ===
+          useWorkspaceStore.getState().activeProject?.id
+      ) {
+        hydratingWindowIdRef.current = null;
+      }
       setProjectPending(false);
     }
   }
@@ -1997,9 +2311,20 @@ export function App({ service, browserPreview = false }: AppProps) {
   }
 
   useEffect(() => {
-    if (browserPreview || !activeProject) return;
+    if (
+      browserPreview ||
+      !activeProject ||
+      hydratingWindowIdRef.current === activeProject.id
+    ) {
+      return;
+    }
     const projectDocs = documents.filter(
       (doc) => doc.projectId === activeProject.id,
+    );
+    const openTabs = collectOpenTabPaths(
+      projectDocs,
+      activeProject.id,
+      editorLayout,
     );
     const focused = findEditorGroup(editorLayout, focusedGroupId);
     const activeDoc = projectDocs.find(
@@ -2021,7 +2346,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     const timer = window.setTimeout(() => {
       void service
         .saveWorkspaceLayout(activeProject.id, {
-          openTabs: projectDocs.map((doc) => doc.path),
+          openTabs,
           activeTab: activeDoc?.path ?? null,
           splitTab: splitDoc?.path ?? null,
           splitLayoutJson,
@@ -2174,7 +2499,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         target instanceof HTMLElement &&
         (target.isContentEditable ||
           target.matches("input, textarea, select, [role='textbox']") ||
-          Boolean(target.closest("[role='dialog']")));
+          Boolean(target.closest("[role='dialog'], dialog[open]")));
       const isMonacoInput =
         target instanceof HTMLElement &&
         Boolean(target.closest(".monaco-editor")) &&
@@ -2200,6 +2525,16 @@ export function App({ service, browserPreview = false }: AppProps) {
           (event.key === "-" && !event.shiftKey) ||
           (!event.shiftKey && event.code === "Minus") ||
           event.code === "NumpadSubtract";
+        const isNextWindow =
+          !event.shiftKey && (key === "n" || event.code === "KeyN");
+        const isPrevWindow =
+          !event.shiftKey && (key === "p" || event.code === "KeyP");
+        const isListWindows =
+          !event.shiftKey && (key === "s" || event.code === "KeyS");
+        const isCloseWindow =
+          !event.shiftKey && (key === "x" || event.code === "KeyX");
+        const isCreateWindow =
+          !event.shiftKey && (key === "c" || event.code === "KeyC");
         const navDir: SplitNavDirection | null =
           key === "h" || event.code === "KeyH"
             ? "left"
@@ -2212,6 +2547,36 @@ export function App({ service, browserPreview = false }: AppProps) {
                   : null;
 
         clearShortcutLeader();
+        if (isNextWindow) {
+          event.preventDefault();
+          event.stopPropagation();
+          cycleWindow(1);
+          return;
+        }
+        if (isPrevWindow) {
+          event.preventDefault();
+          event.stopPropagation();
+          cycleWindow(-1);
+          return;
+        }
+        if (isListWindows) {
+          event.preventDefault();
+          event.stopPropagation();
+          setWindowSwitcherOpen(true);
+          return;
+        }
+        if (isCloseWindow && activeProject) {
+          event.preventDefault();
+          event.stopPropagation();
+          requestCloseWindow();
+          return;
+        }
+        if (isCreateWindow && !browserPreview) {
+          event.preventDefault();
+          event.stopPropagation();
+          void openProject();
+          return;
+        }
         if (isVerticalSplit && page === "editor" && activeProject) {
           event.preventDefault();
           event.stopPropagation();
@@ -2249,8 +2614,6 @@ export function App({ service, browserPreview = false }: AppProps) {
         !event.altKey &&
         !event.shiftKey &&
         key === "b" &&
-        page === "editor" &&
-        activeProject &&
         !isNonEditorTextEntry
       ) {
         event.preventDefault();
@@ -2604,6 +2967,41 @@ export function App({ service, browserPreview = false }: AppProps) {
           setFocusedGroupId(cycleFocusedGroup(curLayout, curFocus, 1));
           setPaneFocusNonce((n) => n + 1);
         },
+      },
+      {
+        id: "window-open-new",
+        label: "Open project in new window",
+        description: "Load another project into a screen (Ctrl+B c)",
+        category: "action",
+        run: () => void openProject(),
+      },
+      {
+        id: "window-list",
+        label: "List workspace windows",
+        description: "Switch or close open project windows (Ctrl+B s)",
+        category: "action",
+        run: () => setWindowSwitcherOpen(true),
+      },
+      {
+        id: "window-next",
+        label: "Next workspace window",
+        description: "Switch to next project screen (Ctrl+B n)",
+        category: "action",
+        run: () => cycleWindow(1),
+      },
+      {
+        id: "window-prev",
+        label: "Previous workspace window",
+        description: "Switch to previous project screen (Ctrl+B p)",
+        category: "action",
+        run: () => cycleWindow(-1),
+      },
+      {
+        id: "window-close",
+        label: "Close current workspace window",
+        description: "Close active project screen (Ctrl+B x)",
+        category: "action",
+        run: () => requestCloseWindow(),
       },
       {
         id: "toggle-theme",
@@ -3324,6 +3722,43 @@ export function App({ service, browserPreview = false }: AppProps) {
         doc.key === activeDocumentKey && doc.projectId === activeProject?.id,
     )?.path ?? selectedFilePath;
 
+  const windowSwitcherItems = useMemo<WindowSwitcherItem[]>(
+    () =>
+      windows.map((win) => {
+        const isActive = win.id === activeWindowId;
+        const layout = isActive ? editorLayout : win.editorLayout;
+        const tabCount = isActive
+          ? collectOpenTabPaths(documents, win.id, layout).length
+          : win.openTabPaths.length;
+        return {
+          id: win.id,
+          name: win.project.name,
+          path: win.project.path,
+          branch: isActive
+            ? (workspacePulse?.branch ?? win.branch)
+            : win.branch,
+          paneCount: countEditorGroups(layout),
+          tabCount,
+          dirtyCount: getWindowDirtyDocuments(documents, win.id).length,
+          isActive,
+        };
+      }),
+    [activeWindowId, documents, editorLayout, windows, workspacePulse?.branch],
+  );
+
+  const pendingCloseWindow = pendingCloseWindowId
+    ? windows.find((win) => win.id === pendingCloseWindowId)
+    : undefined;
+  const pendingCloseDirtyPaths = useMemo(
+    () =>
+      pendingCloseWindowId
+        ? getWindowDirtyDocuments(documents, pendingCloseWindowId).map(
+            (doc) => doc.path,
+          )
+        : [],
+    [documents, pendingCloseWindowId],
+  );
+
   const isTauriRuntime =
     !browserPreview &&
     typeof window !== "undefined" &&
@@ -3515,11 +3950,75 @@ export function App({ service, browserPreview = false }: AppProps) {
         }}
       />
 
+      <WindowSwitcherModal
+        open={windowSwitcherOpen}
+        items={windowSwitcherItems}
+        browserPreview={browserPreview}
+        onOpenChange={setWindowSwitcherOpen}
+        onSelectWindow={switchToWindow}
+        onRequestCloseWindow={requestCloseWindow}
+        onOpenNewProject={() => void openProject()}
+      />
+
+      <CloseWindowConfirmModal
+        open={Boolean(pendingCloseWindowId && pendingCloseWindow)}
+        projectName={pendingCloseWindow?.project.name ?? "workspace"}
+        dirtyPaths={pendingCloseDirtyPaths}
+        saving={savingFiles}
+        error={closeWindowError}
+        onCancel={() => {
+          setPendingCloseWindowId(null);
+          setCloseWindowError(undefined);
+        }}
+        onKeepChanges={() => void confirmKeepAndCloseWindow()}
+        onDiscard={confirmDiscardAndCloseWindow}
+      />
+
       <footer className="statusbar" aria-label="Application status">
         <div className="statusbar-group">
           <span className="status-mark" aria-hidden="true">
             ◈
           </span>
+          {windowSwitcherItems.length > 0 && (
+            <>
+              <div
+                className="statusbar-windows"
+                role="tablist"
+                aria-label="Open workspace windows"
+              >
+                {windowSwitcherItems.map((win, idx) => (
+                  <button
+                    key={win.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={win.isActive}
+                    className={`statusbar-window-chip${win.isActive ? " is-active" : ""}`}
+                    title={`${win.name} (${win.path}) — Ctrl+B n/p switch · Ctrl+B s list · Ctrl+B x close`}
+                    onClick={() => switchToWindow(win.id)}
+                  >
+                    <span className="statusbar-window-idx">{idx + 1}:</span>
+                    <span className="statusbar-window-name">{win.name}</span>
+                    {win.dirtyCount > 0 && (
+                      <span
+                        className="statusbar-window-dirty"
+                        aria-label={`${win.dirtyCount} unsaved`}
+                      />
+                    )}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="statusbar-window-list-btn"
+                  title="List workspace windows (Ctrl+B s)"
+                  aria-label="List workspace windows"
+                  onClick={() => setWindowSwitcherOpen(true)}
+                >
+                  [{windowSwitcherItems.length}]
+                </button>
+              </div>
+              <span className="status-separator" />
+            </>
+          )}
           {activeStatusFile ? (
             <>
               <span className="statusbar-file" title={activeStatusFile}>
@@ -3543,13 +4042,13 @@ export function App({ service, browserPreview = false }: AppProps) {
         <div className="statusbar-group statusbar-secondary">
           {shortcutLeader === "ctrl-b" ? (
             <span className="statusbar-chord-badge" role="status">
-              Ctrl+B → | Split V · _ Split H · - Close · h/j/k/l Move · Esc
-              cancel
+              Ctrl+B → n/p Win · s List · x Close · c New · |/_/- Split ·
+              h/j/k/l Move · Esc
             </span>
           ) : (
             <span>
-              Ctrl+E Files · Ctrl+R Rook · Ctrl+B |/_/- Split · Ctrl+B h/j/k/l
-              Move · ⌘J Drawer
+              Ctrl+B n/p/s/x Win · Ctrl+B |/_/- Split · Ctrl+E Files · Ctrl+R
+              Rook · ⌘J Drawer
             </span>
           )}
           <span className="status-separator" />

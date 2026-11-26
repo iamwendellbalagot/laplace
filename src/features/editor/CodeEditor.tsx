@@ -8,6 +8,7 @@ import type { AppService } from "../../services/app-service";
 import type { EditorDiagnostic } from "../../services/contracts";
 import type { GutterLineMarker } from "./git-gutter";
 import { monacoThemeFor, registerLaplaceMonacoThemes } from "./monaco-theme";
+import { registerMonacoLifecycleHandlers } from "./monaco-lifecycle";
 import { hydrateWorkspaceTypeScript } from "./ts-project-hydration";
 
 loader.config({ monaco: monacoApi });
@@ -22,6 +23,35 @@ self.MonacoEnvironment = {
 };
 
 const hydratedVersions = new Map<string, number>();
+
+function projectModelUri(projectId: string | undefined, path: string): string {
+  const normalizedRel = path.replaceAll("\\", "/").replace(/^\/+/, "");
+  if (!projectId) return Uri.file(normalizedRel).toString();
+  const normalizedRoot = projectId.replaceAll("\\", "/").replace(/\/+$/, "");
+  return Uri.file(`${normalizedRoot}/${normalizedRel}`).toString();
+}
+
+function disposeProjectMonacoModels(projectId: string): void {
+  hydratedVersions.delete(projectId);
+  const normalizedRoot = projectId.replaceAll("\\", "/").replace(/\/+$/, "");
+  const prefix = `${Uri.file(normalizedRoot).toString()}/`;
+  for (const model of monacoApi.editor.getModels()) {
+    if (model.uri.toString().startsWith(prefix)) {
+      model.dispose();
+    }
+  }
+}
+
+function clearMonacoExtraLibs(): void {
+  hydratedVersions.clear();
+  monacoApi.typescript?.typescriptDefaults?.setExtraLibs([]);
+  monacoApi.typescript?.javascriptDefaults?.setExtraLibs([]);
+}
+
+registerMonacoLifecycleHandlers({
+  disposeProjectModels: disposeProjectMonacoModels,
+  clearExtraLibs: clearMonacoExtraLibs,
+});
 
 export interface RevealTarget {
   line: number;
@@ -204,7 +234,7 @@ export function CodeEditor({
 
   return (
     <Editor
-      path={Uri.file(path.replaceAll("\\", "/")).toString()}
+      path={projectModelUri(projectId, path)}
       language={languageFor(path)}
       value={value}
       keepCurrentModel

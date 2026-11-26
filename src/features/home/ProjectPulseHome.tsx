@@ -18,7 +18,7 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   const tag = target.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  return Boolean(target.closest('[role="dialog"]'));
+  return Boolean(target.closest('[role="dialog"], dialog[open]'));
 }
 
 export function ProjectPulseHome({

@@ -7,3 +7,4 @@
 5. Do not run automated native-app tests. Verify native app behavior manually only when explicitly requested; use focused unit/type/build checks for code changes.
 6. Prefer aggressive, minimal implementation. Run only necessary focused checks; do not run full suites or unrelated checks unless required to resolve a concrete failure.
 7. Do not automatically run UI tests. Run them only when the user explicitly asks.
+8. Follow Laplace's 1990s anime technical console design aesthetic for all UI surfaces and modals (Obsidian/Daylight terminal phosphor tokens, crisp `1px` borders, corner crop-mark reticles, chamfered primary/destructive actions, monospace HUD headers/badges, and full Dark & Light theme support). Use themed modals instead of browser `window.confirm` / `window.alert`.

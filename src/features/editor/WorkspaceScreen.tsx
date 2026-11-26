@@ -1705,9 +1705,10 @@ export function WorkspaceScreen({
                 </span>
               ) : (
                 <span className="editor-chord-pill">
-                  <strong>Ctrl+B</strong> → <kbd>|</kbd> Split Right ·{" "}
-                  <kbd>_</kbd> Split Down · <kbd>-</kbd> Close ·{" "}
-                  <kbd>h/j/k/l</kbd> Move · <kbd>Esc</kbd> Cancel
+                  <strong>Ctrl+B</strong> → <kbd>n/p</kbd> Win · <kbd>s</kbd>{" "}
+                  List · <kbd>x</kbd> Close · <kbd>c</kbd> New · <kbd>|</kbd>{" "}
+                  Split V · <kbd>_</kbd> Split H · <kbd>-</kbd> Close Pane ·{" "}
+                  <kbd>h/j/k/l</kbd> Move · <kbd>Esc</kbd>
                 </span>
               )}
             </div>
