@@ -128,6 +128,8 @@ export function ProjectPulseHome({
       ? "Trusted"
       : "Read-only"
     : "Read-only";
+  const isLaplaceProject =
+    activeProject?.name.trim().toLowerCase() === "laplace";
 
   return (
     <section className="home-stage" aria-labelledby="screen-title">
@@ -203,20 +205,42 @@ export function ProjectPulseHome({
             </div>
 
             <div className="home-hero-brand-col">
-              <img
-                className="home-hero-wordmark"
-                src={laplaceWordmark}
-                alt="Laplace"
-                width={176}
-                height={55}
-                decoding="async"
-              />
-              <h1
-                id="screen-title"
-                className={`home-hero-title${activeProject ? " is-project" : ""}`}
-              >
-                {activeProject ? activeProject.name : "Local workspace"}
-              </h1>
+              {activeProject && !isLaplaceProject ? (
+                <>
+                  <span className="home-hero-title">Active workspace</span>
+                  <h1 id="screen-title" className="home-hero-title is-project">
+                    {activeProject.name}
+                  </h1>
+                </>
+              ) : isLaplaceProject && activeProject ? (
+                <>
+                  <h1 id="screen-title" className="home-hero-wordmark-heading">
+                    <img
+                      className="home-hero-wordmark"
+                      src={laplaceWordmark}
+                      alt={activeProject.name}
+                      width={176}
+                      height={55}
+                      decoding="async"
+                    />
+                  </h1>
+                  <span className="home-hero-title">Active workspace</span>
+                </>
+              ) : (
+                <>
+                  <img
+                    className="home-hero-wordmark"
+                    src={laplaceWordmark}
+                    alt="Laplace"
+                    width={176}
+                    height={55}
+                    decoding="async"
+                  />
+                  <h1 id="screen-title" className="home-hero-title">
+                    Local workspace
+                  </h1>
+                </>
+              )}
             </div>
           </div>
 

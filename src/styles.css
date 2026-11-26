@@ -661,6 +661,10 @@ kbd,
   align-items: flex-start;
   gap: 6px;
 }
+.home-hero-wordmark-heading {
+  margin: 0;
+  line-height: 1;
+}
 .home-hero-wordmark {
   display: block;
   width: auto;
