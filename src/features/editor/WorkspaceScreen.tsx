@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import laplaceLogo from "../../assets/brand/laplace-logo.png";
 import type { AppService } from "../../services/app-service";
 import type {
   EditorDiagnostic,
@@ -1545,9 +1546,14 @@ export function WorkspaceScreen({
               <p role="status">Reading selected file…</p>
             ) : (
               <>
-                <span className="editor-placeholder-mark" aria-hidden="true">
-                  ⌘
-                </span>
+                <img
+                  className="editor-placeholder-logo"
+                  src={laplaceLogo}
+                  alt=""
+                  width={40}
+                  height={40}
+                  aria-hidden="true"
+                />
                 <h1 id="screen-title">
                   {activeProject
                     ? "Project files are ready."

@@ -7,6 +7,7 @@ import {
 } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { navigationItems, screenTitles } from "./app/navigation";
+import laplaceLogo from "./assets/brand/laplace-logo.png";
 import { AppServiceError, type AppService } from "./services/app-service";
 import type {
   AppEvent,
@@ -2449,6 +2450,9 @@ export function App({ service, browserPreview = false }: AppProps) {
         rookSessions={rookSessions}
         projectPending={projectPending}
         browserPreview={browserPreview}
+        workspaceTrusted={workspaceTrusted}
+        rookConnected={Boolean(rookSession)}
+        rookMode={rookMode}
         onOpenProject={openProject}
         onNavigate={navigateTracked}
         onResumeRookSession={(id) => {
@@ -2964,21 +2968,14 @@ export function App({ service, browserPreview = false }: AppProps) {
             title={activeProject ? `${activeProject.name} — Home` : "Home"}
             onClick={() => navigateTracked("home")}
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
+            <img
+              className="system-brand-mark"
+              src={laplaceLogo}
+              alt=""
+              width={18}
+              height={18}
               aria-hidden="true"
-            >
-              <path
-                d="M2.5 7.25L8 2.5L13.5 7.25V13.25C13.5 13.6642 13.1642 14 12.75 14H9.75V9.75H6.25V14H3.25C2.83579 14 2.5 13.6642 2.5 13.25V7.25Z"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
+            />
           </button>
           <span className="system-nav-separator" aria-hidden="true" />
           <nav className="system-nav" aria-label="Primary navigation">
