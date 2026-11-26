@@ -2,10 +2,16 @@ import {
   severityFromCvss,
   severityFromSecurityMetadata,
   severityScore,
+  type ReviewVerification,
   type SecurityCategory,
   type SecurityFinding,
   type SecuritySeverity,
+  type SecuritySummary,
 } from "./security-domain";
+import type {
+  SecurityScanRecord,
+  SecurityScanScope,
+} from "../../services/contracts";
 
 export interface NormalizedScannerReport {
   findings: SecurityFinding[];
@@ -314,4 +320,242 @@ function chooseCvss(
     };
   }
   return undefined;
+}
+
+function comparisonKey(finding: SecurityFinding): string {
+  return [
+    finding.engine,
+    finding.category,
+    finding.ruleId,
+    finding.path ?? "",
+    finding.cve ?? "",
+    finding.package?.name ?? "",
+    finding.package?.installedVersion ?? "",
+  ].join("|");
+}
+
+export function classifySecurityComparison(input: {
+  scope: SecurityScanScope;
+  projectRoot: string;
+  targetOpengrep: unknown;
+  targetTrivy: unknown;
+  baselineOpengrep?: unknown | null;
+  baselineTrivy?: unknown | null;
+}): NormalizedScannerReport {
+  const targetOg = normalizeOpengrepReport(
+    input.targetOpengrep,
+    input.projectRoot,
+  );
+  const targetTr = normalizeTrivyReport(input.targetTrivy, input.projectRoot);
+  const targetFindings = [...targetOg.findings, ...targetTr.findings];
+  const warnings = [...targetOg.warnings, ...targetTr.warnings];
+
+  if (
+    input.scope === "full" ||
+    (input.baselineOpengrep == null && input.baselineTrivy == null)
+  ) {
+    return {
+      findings: targetFindings.map((finding) => ({
+        ...finding,
+        classification: "existing",
+      })),
+      warnings: [...new Set(warnings)],
+    };
+  }
+
+  const baseOg = input.baselineOpengrep
+    ? normalizeOpengrepReport(input.baselineOpengrep, input.projectRoot)
+    : { findings: [], warnings: [] };
+  const baseTr = input.baselineTrivy
+    ? normalizeTrivyReport(input.baselineTrivy, input.projectRoot)
+    : { findings: [], warnings: [] };
+  const baselineFindings = [...baseOg.findings, ...baseTr.findings];
+  warnings.push(...baseOg.warnings, ...baseTr.warnings);
+
+  const baselineBuckets = new Map<string, SecurityFinding[]>();
+  for (const finding of baselineFindings) {
+    const key = comparisonKey(finding);
+    const list = baselineBuckets.get(key) ?? [];
+    list.push(finding);
+    baselineBuckets.set(key, list);
+  }
+
+  const classified: SecurityFinding[] = targetFindings.map((finding) => {
+    const key = comparisonKey(finding);
+    const list = baselineBuckets.get(key);
+    if (list && list.length > 0) {
+      list.shift();
+      return { ...finding, classification: "existing" };
+    }
+    return { ...finding, classification: "introduced" };
+  });
+
+  for (const remaining of baselineBuckets.values()) {
+    for (const finding of remaining) {
+      classified.push({
+        ...finding,
+        id: `resolved|${finding.id}`,
+        classification: "resolved",
+      });
+    }
+  }
+
+  return { findings: classified, warnings: [...new Set(warnings)] };
+}
+
+function validVerification(value: unknown): ReviewVerification | undefined {
+  return value === "scanner_reported" ||
+    value === "needs_review" ||
+    value === "reviewer_confirmed" ||
+    value === "disputed"
+    ? value
+    : undefined;
+}
+
+export function applySecurityReviewState(
+  scannerFindings: readonly SecurityFinding[],
+  reviewFindingsRaw: readonly unknown[],
+  verificationOverrides: Record<string, string>,
+): SecurityFinding[] {
+  const updatedScanner = scannerFindings.map((finding) => {
+    const override = validVerification(verificationOverrides[finding.id]);
+    return override ? { ...finding, verification: override } : finding;
+  });
+
+  const rookFindings: SecurityFinding[] = [];
+  for (const entry of reviewFindingsRaw) {
+    const item = record(entry);
+    if (!item || item.origin !== "rook_review") continue;
+    const id = text(item.id);
+    const title = text(item.title);
+    if (!id || !title) continue;
+    const rawSeverity = text(item.severity, "unknown");
+    const severity =
+      rawSeverity === "informational" ||
+      rawSeverity === "low" ||
+      rawSeverity === "medium" ||
+      rawSeverity === "high" ||
+      rawSeverity === "critical"
+        ? rawSeverity
+        : "unknown";
+    const verification =
+      validVerification(verificationOverrides[id] ?? item.verification) ??
+      "needs_review";
+    rookFindings.push({
+      id,
+      fingerprint: text(item.fingerprint, id),
+      origin: "rook_review",
+      category:
+        item.category === "source" ||
+        item.category === "dependency" ||
+        item.category === "secret" ||
+        item.category === "configuration"
+          ? item.category
+          : "source",
+      title,
+      severity,
+      severityScore: severityScore(severity),
+      confidence: confidence(item.confidence),
+      verification:
+        verification === "scanner_reported" ? "needs_review" : verification,
+      classification:
+        item.classification === "introduced" ||
+        item.classification === "existing" ||
+        item.classification === "resolved"
+          ? item.classification
+          : "uncertain",
+      engine: "rook",
+      ruleId: text(item.ruleId, "rook.contextual-review"),
+      path: text(item.path) || undefined,
+      startLine: integer(item.startLine),
+      endLine: integer(item.endLine),
+      linkedFindingIds: Array.isArray(item.linkedFindingIds)
+        ? item.linkedFindingIds
+            .filter((linked): linked is string => typeof linked === "string")
+            .slice(0, 50)
+        : [],
+    });
+  }
+
+  return [...updatedScanner, ...rookFindings];
+}
+
+export function formatSecurityReportJson(
+  scan: SecurityScanRecord,
+  findings: readonly SecurityFinding[],
+  summary: SecuritySummary,
+): string {
+  return JSON.stringify(
+    {
+      schemaVersion: 1,
+      disclaimer:
+        "Detection is not certification. No findings means none were detected within verified scan coverage.",
+      scan: {
+        scanId: scan.scanId,
+        scope: scan.scope,
+        lifecycle: scan.lifecycle,
+        baselineRef: scan.baselineRef,
+        targetRef: scan.targetRef,
+        prHeadRef: scan.prHeadRef,
+        prTargetRef: scan.prTargetRef,
+        opengrepVersion: scan.opengrepVersion,
+        trivyVersion: scan.trivyVersion,
+        snapshotDigest: scan.snapshotDigest,
+        fileCount: scan.fileCount,
+        totalBytes: scan.totalBytes,
+        baselineFileCount: scan.baselineFileCount,
+        warnings: scan.warnings,
+        startedAt: scan.startedAt,
+        completedAt: scan.completedAt,
+      },
+      summary,
+      findings,
+    },
+    null,
+    2,
+  );
+}
+
+export function formatSecurityReportMarkdown(
+  scan: SecurityScanRecord,
+  findings: readonly SecurityFinding[],
+  summary: SecuritySummary,
+): string {
+  const lines: string[] = [
+    `# Security Report (${scan.scope})`,
+    "",
+    `- Scan ID: \`${scan.scanId}\``,
+    `- Status: \`${scan.lifecycle}\``,
+    `- Snapshot files scanned: ${scan.fileCount} (${scan.totalBytes} bytes)`,
+    `- Snapshot digest: \`${scan.snapshotDigest || "n/a"}\``,
+    `- Scanner highest severity: **${summary.scanner.highestSeverity}** (introduced: ${summary.scanner.introducedCount}, unrated: ${summary.scanner.unratedCount})`,
+    `- Rook Deep Review: ${summary.rook.confirmedCount} confirmed, ${summary.rook.unverifiedCount} unverified`,
+    "",
+    "> Detection is not certification. Source lines and secret values are omitted.",
+    "",
+  ];
+  if (scan.warnings.length > 0) {
+    lines.push("## Coverage notes", "");
+    for (const warning of scan.warnings) {
+      lines.push(`- ${warning}`);
+    }
+    lines.push("");
+  }
+  lines.push("## Findings", "");
+  if (findings.length === 0) {
+    lines.push("No findings detected within verified scan coverage.");
+  } else {
+    for (const finding of findings) {
+      const location = finding.path
+        ? `\`${finding.path}${finding.startLine ? `:${finding.startLine}` : ""}\``
+        : "workspace";
+      const pkg = finding.package
+        ? ` | pkg: \`${finding.package.name}${finding.package.installedVersion ? `@${finding.package.installedVersion}` : ""}\`${finding.package.fixedVersion ? ` -> \`${finding.package.fixedVersion}\`` : ""}`
+        : "";
+      lines.push(
+        `- **[${finding.severity.toUpperCase()}]** (${finding.origin}, ${finding.classification}, ${finding.verification}) ${finding.title} — ${location} (\`${finding.ruleId}\`)${pkg}`,
+      );
+    }
+  }
+  return lines.join("\n");
 }

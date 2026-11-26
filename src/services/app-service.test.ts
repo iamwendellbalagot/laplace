@@ -88,6 +88,51 @@ describe("TauriAppService", () => {
     });
   });
 
+  it("starts a security scan, lists scan history, and saves review state", async () => {
+    mocks.invoke.mockResolvedValue({ scanId: "scan-1" });
+    const service = new TauriAppService();
+
+    await service.startSecurityScan("/work/project", "pull_request", {
+      prHeadRef: "feature/auth",
+      prTargetRef: "main",
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("start_security_scan", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+        scope: "pull_request",
+        prHeadRef: "feature/auth",
+        prTargetRef: "main",
+      },
+    });
+
+    mocks.invoke.mockResolvedValue([]);
+    await service.listSecurityScans("/work/project");
+    expect(mocks.invoke).toHaveBeenCalledWith("list_security_scans", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+      },
+    });
+
+    mocks.invoke.mockResolvedValue(undefined);
+    await service.saveSecurityReviewState("/work/project", "scan-1", [], {
+      f1: "reviewer_confirmed",
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("save_security_review_state", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+        scanId: "scan-1",
+        reviewFindings: [],
+        verificationOverrides: { f1: "reviewer_confirmed" },
+      },
+    });
+  });
+
   it("sends a versioned command with a correlation ID", async () => {
     mocks.invoke.mockResolvedValue(response);
 

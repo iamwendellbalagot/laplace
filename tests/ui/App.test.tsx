@@ -83,6 +83,9 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
     })),
     installSecurityScanners: vi.fn(async () => undefined),
     downloadSecurityDatabase: vi.fn(async () => undefined),
+    startSecurityScan: vi.fn(),
+    listSecurityScans: vi.fn(async () => []),
+    saveSecurityReviewState: vi.fn(async () => undefined),
     ping: vi.fn(async () => response),
     listen: vi.fn(async (listener) => {
       receiveEvent = listener;

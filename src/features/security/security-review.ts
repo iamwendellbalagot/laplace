@@ -1,0 +1,421 @@
+import type { AppService } from "../../services/app-service";
+import type { SecurityScanRecord } from "../../services/contracts";
+import { useRookStore } from "../../state/rook-store";
+import {
+  checkRookModelAvailability,
+  classifyXRayRuntimeError,
+} from "../editor/file-xray";
+import {
+  severityFromSecurityMetadata,
+  severityScore,
+  type SecurityCategory,
+  type SecurityFinding,
+  type SecuritySeverity,
+} from "./security-domain";
+
+export interface ApprovedSnippet {
+  path: string;
+  startLine: number;
+  endLine: number;
+  excerpt: string;
+}
+
+export interface DeepReviewAssessment {
+  findingId: string;
+  verdict: "likely_false_positive" | "confirmed_risk" | "needs_context";
+  rationale: string;
+}
+
+export interface DeepReviewResult {
+  assessments: DeepReviewAssessment[];
+  findings: SecurityFinding[];
+  summary: string;
+  modelName: string | null;
+}
+
+const MAX_SNIPPET_CHARS = 3_000;
+const MAX_TOTAL_CONTEXT_CHARS = 24_000;
+
+export function buildApprovedReviewContext(input: {
+  scan: SecurityScanRecord;
+  findings: readonly SecurityFinding[];
+  selectedFindingIds: readonly string[];
+  approvedSnippets: readonly ApprovedSnippet[];
+}): {
+  payload: string;
+  includedFindings: SecurityFinding[];
+  truncated: boolean;
+} {
+  const selectedSet = new Set(input.selectedFindingIds);
+  const includedFindings = input.findings
+    .filter(
+      (finding) => finding.origin === "scanner" && selectedSet.has(finding.id),
+    )
+    .slice(0, 40);
+
+  const sanitizedFindings = includedFindings.map((finding) => ({
+    id: finding.id,
+    category: finding.category,
+    title: finding.title,
+    severity: finding.severity,
+    classification: finding.classification,
+    engine: finding.engine,
+    ruleId: finding.ruleId,
+    path: finding.path,
+    startLine: finding.startLine,
+    endLine: finding.endLine,
+    cve: finding.cve,
+    cvss: finding.cvss,
+    package: finding.package,
+    secretRedacted: finding.secretRedacted,
+  }));
+
+  const snippets = input.approvedSnippets.slice(0, 8).map((snippet) => ({
+    path: snippet.path,
+    startLine: snippet.startLine,
+    endLine: snippet.endLine,
+    excerpt: snippet.excerpt.slice(0, MAX_SNIPPET_CHARS),
+  }));
+
+  const rawPayload = JSON.stringify(
+    {
+      scan: {
+        scanId: input.scan.scanId,
+        scope: input.scan.scope,
+        baselineRef: input.scan.baselineRef,
+        targetRef: input.scan.targetRef,
+        fileCount: input.scan.fileCount,
+        warnings: input.scan.warnings.slice(0, 10),
+      },
+      findings: sanitizedFindings,
+      approvedSnippets: snippets,
+    },
+    null,
+    2,
+  );
+
+  const truncated = rawPayload.length > MAX_TOTAL_CONTEXT_CHARS;
+  return {
+    payload: truncated
+      ? `${rawPayload.slice(0, MAX_TOTAL_CONTEXT_CHARS)}\n... [truncated]`
+      : rawPayload,
+    includedFindings,
+    truncated,
+  };
+}
+
+export function buildDeepReviewPrompt(approvedContextPayload: string): string {
+  return [
+    "You are performing an isolated security Deep Review inside Laplace.",
+    "You have NO shell access, NO file-edit access, and NO workspace file access outside the approved JSON payload below.",
+    "Do NOT ask to read additional files. Analyze ONLY the approved context provided.",
+    "",
+    "Tasks:",
+    "1. Assess each included scanner finding (likely_false_positive | confirmed_risk | needs_context) with a short technical rationale.",
+    "2. Report any additional contextual risks evidenced ONLY by the approved snippets or dependency/config metadata.",
+    "3. Return strictly valid JSON with shape:",
+    "{",
+    '  "summary": "short overall assessment",',
+    '  "assessments": [',
+    '    { "findingId": "...", "verdict": "likely_false_positive|confirmed_risk|needs_context", "rationale": "..." }',
+    "  ],",
+    '  "concerns": [',
+    '    { "title": "...", "category": "source|dependency|secret|configuration", "severity": "informational|low|medium|high|critical|unknown", "path": "optional/path", "startLine": 1, "rationale": "...", "linkedFindingIds": [] }',
+    "  ]",
+    "}",
+    "",
+    "APPROVED CONTEXT:",
+    approvedContextPayload,
+  ].join("\n");
+}
+
+function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1] : raw;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(candidate.slice(start, end + 1)) as unknown;
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseDeepReviewResponse(
+  rawText: string,
+  scanId: string,
+  modelName: string | null,
+): DeepReviewResult {
+  const parsed = extractJsonObject(rawText);
+  if (!parsed) {
+    return {
+      summary: rawText.trim().slice(0, 600) || "Rook completed review.",
+      assessments: [],
+      findings: [],
+      modelName,
+    };
+  }
+
+  const summary =
+    typeof parsed.summary === "string" && parsed.summary.trim()
+      ? parsed.summary.trim().slice(0, 800)
+      : "Rook completed isolated Deep Review.";
+
+  const assessments: DeepReviewAssessment[] = [];
+  if (Array.isArray(parsed.assessments)) {
+    for (const item of parsed.assessments.slice(0, 50)) {
+      if (typeof item !== "object" || item === null) continue;
+      const rec = item as Record<string, unknown>;
+      const findingId =
+        typeof rec.findingId === "string" ? rec.findingId.trim() : "";
+      const verdict =
+        rec.verdict === "likely_false_positive" ||
+        rec.verdict === "confirmed_risk" ||
+        rec.verdict === "needs_context"
+          ? rec.verdict
+          : "needs_context";
+      const rationale =
+        typeof rec.rationale === "string"
+          ? rec.rationale.trim().slice(0, 600)
+          : "";
+      if (findingId && rationale) {
+        assessments.push({ findingId, verdict, rationale });
+      }
+    }
+  }
+
+  const findings: SecurityFinding[] = [];
+  if (Array.isArray(parsed.concerns)) {
+    parsed.concerns.slice(0, 25).forEach((item, index) => {
+      if (typeof item !== "object" || item === null) return;
+      const rec = item as Record<string, unknown>;
+      const title =
+        typeof rec.title === "string" ? rec.title.trim().slice(0, 300) : "";
+      if (!title) return;
+      const severity: SecuritySeverity = severityFromSecurityMetadata(
+        rec.severity,
+      );
+      const category: SecurityCategory =
+        rec.category === "source" ||
+        rec.category === "dependency" ||
+        rec.category === "secret" ||
+        rec.category === "configuration"
+          ? rec.category
+          : "source";
+      const startLine =
+        typeof rec.startLine === "number" &&
+        Number.isSafeInteger(rec.startLine) &&
+        rec.startLine > 0
+          ? rec.startLine
+          : undefined;
+      const path =
+        typeof rec.path === "string" &&
+        rec.path.trim() &&
+        !rec.path.includes("..") &&
+        !rec.path.startsWith("/")
+          ? rec.path.trim().slice(0, 400)
+          : undefined;
+      const linkedFindingIds = Array.isArray(rec.linkedFindingIds)
+        ? rec.linkedFindingIds
+            .filter((id): id is string => typeof id === "string")
+            .slice(0, 20)
+        : [];
+      const id = `rook|${scanId}|${index + 1}|${Date.now()}`;
+      findings.push({
+        id,
+        fingerprint: id,
+        origin: "rook_review",
+        category,
+        title,
+        severity,
+        severityScore: severityScore(severity),
+        confidence: "medium",
+        // Every new AI concern always begins unverified until a developer confirms it.
+        verification: "needs_review",
+        classification: "uncertain",
+        engine: "rook",
+        ruleId: "rook.contextual-review",
+        path,
+        startLine,
+        linkedFindingIds,
+      });
+    });
+  }
+
+  return { assessments, findings, summary, modelName };
+}
+
+export async function runIsolatedDeepReview(options: {
+  service: AppService;
+  projectId: string;
+  scanId: string;
+  approvedContextPayload: string;
+}): Promise<DeepReviewResult> {
+  const { service, projectId, scanId, approvedContextPayload } = options;
+  const rookState = useRookStore.getState();
+  const dockActive = Boolean(rookState.session);
+  const dockModel = rookState.currentModel;
+  const dockProviders = rookState.providers;
+
+  if (dockActive && rookState.providerControlsAvailable) {
+    const preflightError = checkRookModelAvailability(dockModel, dockProviders);
+    if (preflightError) {
+      throw new Error(preflightError.message);
+    }
+  }
+
+  const sessionId = crypto.randomUUID().replaceAll("-", "");
+  let unlisten: (() => void) | undefined;
+  let settled = false;
+
+  try {
+    const init = await service.startRookAsk(sessionId, projectId, {
+      ephemeral: true,
+      isolatedReview: true,
+    });
+    if (init.capabilities.buildSessions !== false) {
+      throw new Error(
+        "Rook could not verify an isolated read-only review runtime.",
+      );
+    }
+
+    const effectiveProviders =
+      dockProviders.length > 0 ? dockProviders : init.providers;
+    let effectiveModel = dockModel ?? init.currentModel ?? null;
+
+    if (!effectiveModel && init.capabilities.modelCatalog === true) {
+      const catalog = await service.listRookModels(sessionId).catch(() => null);
+      effectiveModel = catalog?.currentModel ?? null;
+    }
+
+    const modelError = checkRookModelAvailability(
+      effectiveModel,
+      effectiveProviders,
+    );
+    if (modelError) {
+      throw new Error(modelError.message);
+    }
+
+    if (
+      effectiveModel &&
+      (!init.currentModel ||
+        init.currentModel.provider !== effectiveModel.provider ||
+        init.currentModel.id !== effectiveModel.id)
+    ) {
+      await service.selectRookModel(sessionId, effectiveModel);
+    }
+
+    const prompt = buildDeepReviewPrompt(approvedContextPayload);
+
+    const assistantText = await new Promise<string>((resolve, reject) => {
+      let buffer = "";
+      let activeTextStart = 0;
+      let streamError: string | undefined;
+
+      const timeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("Deep Review timed out before Rook responded."));
+        }
+      }, 90_000);
+
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        fn();
+      };
+
+      void service
+        .listenRook((event) => {
+          if (event.sessionId !== sessionId || settled) return;
+          const method = event.message.method;
+          const params = event.message.params as
+            | Record<string, unknown>
+            | undefined;
+          const agentEvent = params?.event as
+            | Record<string, unknown>
+            | undefined;
+
+          if (method === "session/update" && agentEvent) {
+            if (agentEvent.type === "model_request_started") {
+              activeTextStart = buffer.length;
+            } else if (
+              agentEvent.type === "text_delta" &&
+              typeof agentEvent.text === "string"
+            ) {
+              buffer += agentEvent.text;
+            } else if (
+              agentEvent.type === "message_complete" &&
+              typeof agentEvent.text === "string"
+            ) {
+              buffer = `${buffer.slice(0, activeTextStart)}${agentEvent.text}`;
+            } else if (
+              agentEvent.type === "error" &&
+              typeof agentEvent.message === "string"
+            ) {
+              streamError = agentEvent.message;
+            } else if (agentEvent.type === "run_settled") {
+              if (streamError) {
+                finish(() => reject(new Error(streamError)));
+              } else if (agentEvent.aborted === true) {
+                finish(() => reject(new Error("Deep Review was cancelled.")));
+              } else {
+                finish(() => resolve(buffer));
+              }
+            }
+            return;
+          }
+
+          if (
+            method === "session/message_delta" &&
+            typeof params?.delta === "string"
+          ) {
+            buffer += params.delta;
+          } else if (
+            method === "session/message_end" &&
+            typeof params?.text === "string"
+          ) {
+            buffer = params.text;
+          } else if (method === "session/run_settled") {
+            finish(() => resolve(buffer));
+          }
+        })
+        .then((stop) => {
+          unlisten = stop;
+          void service.promptRookAsk(sessionId, prompt).catch((err) => {
+            finish(() => reject(err));
+          });
+        })
+        .catch((err) => {
+          finish(() => reject(err));
+        });
+    });
+
+    return parseDeepReviewResponse(
+      assistantText,
+      scanId,
+      effectiveModel?.name ?? null,
+    );
+  } catch (failure) {
+    const rawMessage =
+      failure instanceof Error
+        ? failure.message
+        : typeof failure === "object" &&
+            failure !== null &&
+            "message" in failure &&
+            typeof (failure as { message?: unknown }).message === "string"
+          ? (failure as { message: string }).message
+          : "Deep Review failed.";
+    throw new Error(classifyXRayRuntimeError(rawMessage).message);
+  } finally {
+    unlisten?.();
+    void service.stopRookAsk(sessionId).catch(() => undefined);
+  }
+}

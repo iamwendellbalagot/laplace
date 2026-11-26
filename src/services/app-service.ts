@@ -79,10 +79,24 @@ import {
   type SearchProjectRequest,
   type SearchProjectResponse,
   type SecurityCapabilities,
+  type SecurityScanRecord,
+  type SecurityScanScope,
 } from "./contracts";
 
 export interface AppService {
   getSecurityCapabilities(projectId: string): Promise<SecurityCapabilities>;
+  startSecurityScan(
+    projectId: string,
+    scope: SecurityScanScope,
+    options?: { prHeadRef?: string; prTargetRef?: string },
+  ): Promise<SecurityScanRecord>;
+  listSecurityScans(projectId: string): Promise<SecurityScanRecord[]>;
+  saveSecurityReviewState(
+    projectId: string,
+    scanId: string,
+    reviewFindings: unknown[],
+    verificationOverrides: Record<string, string>,
+  ): Promise<void>;
   installSecurityScanners(): Promise<void>;
   downloadSecurityDatabase(): Promise<void>;
   ping(): Promise<PingResponse>;
@@ -368,7 +382,7 @@ export interface AppService {
   startRookAsk(
     sessionId: string,
     workspaceId: string,
-    options?: { ephemeral?: boolean },
+    options?: { ephemeral?: boolean; isolatedReview?: boolean },
   ): Promise<RookInitResponse>;
   startRookBuild(
     sessionId: string,
@@ -471,6 +485,56 @@ export class TauriAppService implements AppService {
       return await invoke<SecurityCapabilities>("get_security_capabilities", {
         request,
       });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async startSecurityScan(
+    projectId: string,
+    scope: SecurityScanScope,
+    options?: { prHeadRef?: string; prTargetRef?: string },
+  ): Promise<SecurityScanRecord> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      scope,
+      ...(options?.prHeadRef ? { prHeadRef: options.prHeadRef } : {}),
+      ...(options?.prTargetRef ? { prTargetRef: options.prTargetRef } : {}),
+    };
+    try {
+      return await invoke<SecurityScanRecord>("start_security_scan", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async listSecurityScans(projectId: string): Promise<SecurityScanRecord[]> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<SecurityScanRecord[]>("list_security_scans", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async saveSecurityReviewState(
+    projectId: string,
+    scanId: string,
+    reviewFindings: unknown[],
+    verificationOverrides: Record<string, string>,
+  ): Promise<void> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      scanId,
+      reviewFindings,
+      verificationOverrides,
+    };
+    try {
+      await invoke("save_security_review_state", { request });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }
@@ -1187,7 +1251,7 @@ export class TauriAppService implements AppService {
   async startRookAsk(
     sessionId: string,
     workspaceId: string,
-    options?: { ephemeral?: boolean },
+    options?: { ephemeral?: boolean; isolatedReview?: boolean },
   ): Promise<RookInitResponse> {
     const request = {
       schemaVersion: IPC_SCHEMA_VERSION,
@@ -1195,6 +1259,7 @@ export class TauriAppService implements AppService {
       sessionId,
       workspaceId,
       ...(options?.ephemeral ? { ephemeral: true } : {}),
+      ...(options?.isolatedReview ? { isolatedReview: true } : {}),
     };
     try {
       return await invoke("start_rook_ask", { request });

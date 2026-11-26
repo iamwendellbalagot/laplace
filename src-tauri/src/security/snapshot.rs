@@ -36,7 +36,419 @@ struct SnapshotBuilder {
     visited_entries: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitBranchInfo {
+    pub(crate) current_branch: Option<String>,
+    pub(crate) branches: Vec<String>,
+    pub(crate) default_target_branch: Option<String>,
+}
+
+fn prepare_snapshot_dir(snapshots_root: &Path, operation_id: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(snapshots_root)
+        .map_err(|_| "private snapshot storage could not be prepared".to_owned())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(snapshots_root, fs::Permissions::from_mode(0o700))
+            .map_err(|_| "private snapshot permissions could not be secured".to_owned())?;
+    }
+    let destination_root = snapshots_root.join(format!("scan-{operation_id}"));
+    fs::create_dir(&destination_root)
+        .map_err(|_| "a private snapshot with this operation id already exists".to_owned())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fs::set_permissions(&destination_root, fs::Permissions::from_mode(0o700)).is_err() {
+            let _ = fs::remove_dir_all(&destination_root);
+            return Err("private snapshot permissions could not be secured".to_owned());
+        }
+    }
+    Ok(destination_root)
+}
+
+fn git_command(root: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/git");
+    command
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+        ])
+        .current_dir(root)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(
+            std::env::var_os("HOME")
+                .map(|home| [("HOME", home)])
+                .into_iter()
+                .flatten(),
+        );
+    command
+}
+
+fn has_excluded_component(relative: &Path) -> bool {
+    relative.components().any(|component| match component {
+        std::path::Component::Normal(part) => part.to_str().is_none_or(excluded_directory),
+        _ => true,
+    })
+}
+
+fn safe_relative_path(raw: &str) -> Option<PathBuf> {
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(path)
+}
+
+pub(crate) fn validate_git_ref(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 256
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains("@{")
+        || trimmed.contains('\\')
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err("the selected Git ref is invalid".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub(crate) fn resolve_commit_oid(root: &Path, rev: &str) -> Result<Option<String>, String> {
+    let valid = validate_git_ref(rev)?;
+    let spec = format!("{valid}^{{commit}}");
+    let output = git_command(root)
+        .args(["rev-parse", "--verify", "--end-of-options", &spec])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "Git could not inspect repository commits".to_owned())?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let oid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if oid.len() < 7 || !oid.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("Git returned an invalid commit identifier".to_owned());
+    }
+    Ok(Some(oid))
+}
+
+pub(crate) fn git_merge_base(
+    root: &Path,
+    target_oid: &str,
+    head_oid: &str,
+) -> Result<String, String> {
+    let output = git_command(root)
+        .args(["merge-base", target_oid, head_oid])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "Git merge-base could not be computed".to_owned())?;
+    if !output.status.success() {
+        return Err("the PR head and target branch do not share a common commit".to_owned());
+    }
+    let oid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if oid.len() < 7 || !oid.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("Git returned an invalid merge-base identifier".to_owned());
+    }
+    Ok(oid)
+}
+
+pub(crate) fn list_git_branches(root: &Path) -> GitBranchInfo {
+    if !root.join(".git").exists() {
+        return GitBranchInfo::default();
+    }
+    let current_branch = git_command(root)
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .filter(|name| !name.is_empty());
+
+    let refs_output = git_command(root)
+        .args([
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok();
+    let mut branches = Vec::new();
+    if let Some(output) = refs_output.filter(|out| out.status.success()) {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.ends_with("/HEAD") {
+                branches.push(trimmed.to_owned());
+            }
+        }
+    }
+    let default_target_branch = ["origin/main", "main", "origin/master", "master"]
+        .into_iter()
+        .find(|candidate| branches.iter().any(|b| b == candidate))
+        .map(str::to_owned)
+        .or_else(|| {
+            branches
+                .iter()
+                .find(|branch| current_branch.as_deref() != Some(branch.as_str()))
+                .cloned()
+        });
+
+    GitBranchInfo {
+        current_branch,
+        branches,
+        default_target_branch,
+    }
+}
+
+fn parse_nul_paths(bytes: &[u8]) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    for entry in bytes
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+    {
+        let raw =
+            std::str::from_utf8(entry).map_err(|_| "Git returned a non-UTF8 path".to_owned())?;
+        if let Some(relative) = safe_relative_path(raw) {
+            paths.push(relative);
+        }
+    }
+    Ok(paths)
+}
+
+pub(crate) fn changed_paths_working_tree_vs_head(
+    root: &Path,
+    head_oid: Option<&str>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut set = std::collections::BTreeSet::new();
+    if let Some(oid) = head_oid {
+        let diff_out = git_command(root)
+            .args(["diff", "--name-only", "-z", oid, "--"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "Git diff could not be collected".to_owned())?;
+        if !diff_out.status.success() {
+            return Err("Git diff could not inspect working tree changes".to_owned());
+        }
+        for path in parse_nul_paths(&diff_out.stdout)? {
+            set.insert(path);
+        }
+    } else {
+        let cached_out = git_command(root)
+            .args(["ls-files", "--cached", "-z"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "Git tracked files could not be listed".to_owned())?;
+        if cached_out.status.success() {
+            for path in parse_nul_paths(&cached_out.stdout)? {
+                set.insert(path);
+            }
+        }
+    }
+    let untracked_out = git_command(root)
+        .args(["ls-files", "--others", "--exclude-standard", "-z"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "Git untracked files could not be listed".to_owned())?;
+    if !untracked_out.status.success() {
+        return Err("Git could not list untracked workspace files".to_owned());
+    }
+    for path in parse_nul_paths(&untracked_out.stdout)? {
+        set.insert(path);
+    }
+    Ok(set.into_iter().take(MAX_FILES).collect())
+}
+
+pub(crate) fn changed_paths_between_commits(
+    root: &Path,
+    base_oid: Option<&str>,
+    target_oid: &str,
+) -> Result<Vec<PathBuf>, String> {
+    let output = match base_oid {
+        Some(base) => git_command(root)
+            .args(["diff", "--name-only", "-z", base, target_oid, "--"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output(),
+        None => git_command(root)
+            .args(["ls-tree", "-r", "--name-only", "-z", target_oid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output(),
+    }
+    .map_err(|_| "Git commit changes could not be listed".to_owned())?;
+    if !output.status.success() {
+        return Err("Git could not compare the selected commits".to_owned());
+    }
+    let mut set = std::collections::BTreeSet::new();
+    for path in parse_nul_paths(&output.stdout)? {
+        set.insert(path);
+    }
+    Ok(set.into_iter().take(MAX_FILES).collect())
+}
+
 impl SnapshotBuilder {
+    fn copy_regular_file(&mut self, relative: &Path, entry_path: &Path) -> Result<(), String> {
+        let Some(name_str) = relative.file_name().and_then(|name| name.to_str()) else {
+            self.skipped_policy_files += 1;
+            return Ok(());
+        };
+        if let Some(parent) = relative.parent() {
+            if has_excluded_component(parent) {
+                self.skipped_policy_files += 1;
+                return Ok(());
+            }
+        }
+        let metadata = match fs::symlink_metadata(entry_path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err("a workspace file changed during snapshot creation".to_owned()),
+        };
+        if metadata.file_type().is_symlink() {
+            self.skipped_symlinks += 1;
+            return Ok(());
+        }
+        if !metadata.is_file() {
+            self.skipped_policy_files += 1;
+            return Ok(());
+        }
+        if excluded_file(name_str) {
+            self.skipped_policy_files += 1;
+            return Ok(());
+        }
+        if self.ignored_paths.contains(relative) {
+            self.skipped_ignored_files += 1;
+            return Ok(());
+        }
+        if metadata.len() > MAX_FILE_BYTES
+            || self.total_bytes.saturating_add(metadata.len()) > MAX_TOTAL_BYTES
+            || self.file_count >= MAX_FILES
+        {
+            self.skipped_oversized_files += 1;
+            return Ok(());
+        }
+
+        let canonical = fs::canonicalize(entry_path)
+            .map_err(|_| "a workspace file changed during snapshot creation".to_owned())?;
+        if !canonical.starts_with(&self.source_root) {
+            self.skipped_symlinks += 1;
+            return Ok(());
+        }
+        let mut source = fs::File::open(&canonical)
+            .map_err(|_| "a workspace file could not be copied".to_owned())?;
+        let before = source
+            .metadata()
+            .map_err(|_| "a workspace file could not be inspected".to_owned())?;
+        if !before.is_file() || before.len() != metadata.len() {
+            return Err("a workspace file changed during snapshot creation".to_owned());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if before.dev() != metadata.dev() || before.ino() != metadata.ino() {
+                return Err("a workspace file changed during snapshot creation".to_owned());
+            }
+        }
+
+        let destination = self.destination_root.join(relative);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|_| "private snapshot storage could not be prepared".to_owned())?;
+        }
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            .map_err(|_| "private snapshot file could not be created".to_owned())?;
+        let mut file_digest = Sha256::new();
+        let mut copied = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = source
+                .read(&mut buffer)
+                .map_err(|_| "a workspace file could not be copied".to_owned())?;
+            if read == 0 {
+                break;
+            }
+            copied = copied.saturating_add(read as u64);
+            if copied > MAX_FILE_BYTES || copied > before.len() {
+                return Err("a workspace file grew beyond the snapshot limit".to_owned());
+            }
+            file_digest.update(&buffer[..read]);
+            output
+                .write_all(&buffer[..read])
+                .map_err(|_| "private snapshot storage could not be written".to_owned())?;
+        }
+        output
+            .flush()
+            .map_err(|_| "private snapshot storage could not be finalized".to_owned())?;
+        let after_open = source
+            .metadata()
+            .map_err(|_| "a workspace file changed during snapshot creation".to_owned())?;
+        let after_path = fs::metadata(&canonical)
+            .map_err(|_| "a workspace file changed during snapshot creation".to_owned())?;
+        if copied != before.len()
+            || after_open.len() != before.len()
+            || after_path.len() != metadata.len()
+            || after_open.modified().ok() != before.modified().ok()
+            || after_path.modified().ok() != before.modified().ok()
+            || {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    after_path.dev() != metadata.dev() || after_path.ino() != metadata.ino()
+                }
+                #[cfg(not(unix))]
+                {
+                    false
+                }
+            }
+        {
+            return Err("a workspace file changed during snapshot creation".to_owned());
+        }
+
+        let relative_string = relative.to_string_lossy();
+        self.manifest.update(relative_string.as_bytes());
+        self.manifest.update([0]);
+        self.manifest.update(file_digest.finalize());
+        self.manifest.update([0xff]);
+        self.file_count += 1;
+        self.total_bytes += copied;
+        Ok(())
+    }
+
     fn walk(&mut self, relative_dir: &Path, depth: usize) -> Result<(), String> {
         if depth > MAX_DEPTH {
             return Err("workspace directory nesting exceeded the snapshot limit".to_owned());
@@ -88,114 +500,23 @@ impl SnapshotBuilder {
                 self.walk(&relative, depth + 1)?;
                 continue;
             }
-            if !metadata.is_file() {
-                self.skipped_policy_files += 1;
-                continue;
-            }
-            if excluded_file(name_str) {
-                self.skipped_policy_files += 1;
-                continue;
-            }
-            if self.ignored_paths.contains(&relative) {
-                self.skipped_ignored_files += 1;
-                continue;
-            }
-            if metadata.len() > MAX_FILE_BYTES
-                || self.total_bytes.saturating_add(metadata.len()) > MAX_TOTAL_BYTES
-                || self.file_count >= MAX_FILES
-            {
-                self.skipped_oversized_files += 1;
-                continue;
-            }
-
-            let canonical = fs::canonicalize(entry.path())
-                .map_err(|_| "a workspace file changed during snapshot creation".to_owned())?;
-            if !canonical.starts_with(&self.source_root) {
-                self.skipped_symlinks += 1;
-                continue;
-            }
-            let mut source = fs::File::open(&canonical)
-                .map_err(|_| "a workspace file could not be copied".to_owned())?;
-            let before = source
-                .metadata()
-                .map_err(|_| "a workspace file could not be inspected".to_owned())?;
-            if !before.is_file() || before.len() != metadata.len() {
-                return Err("a workspace file changed during snapshot creation".to_owned());
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if before.dev() != metadata.dev() || before.ino() != metadata.ino() {
-                    return Err("a workspace file changed during snapshot creation".to_owned());
-                }
-            }
-
-            let destination = self.destination_root.join(&relative);
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|_| "private snapshot storage could not be prepared".to_owned())?;
-            }
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&destination)
-                .map_err(|_| "private snapshot file could not be created".to_owned())?;
-            let mut file_digest = Sha256::new();
-            let mut copied = 0u64;
-            let mut buffer = [0u8; 64 * 1024];
-            loop {
-                let read = source
-                    .read(&mut buffer)
-                    .map_err(|_| "a workspace file could not be copied".to_owned())?;
-                if read == 0 {
-                    break;
-                }
-                copied = copied.saturating_add(read as u64);
-                if copied > MAX_FILE_BYTES || copied > before.len() {
-                    return Err("a workspace file grew beyond the snapshot limit".to_owned());
-                }
-                file_digest.update(&buffer[..read]);
-                output
-                    .write_all(&buffer[..read])
-                    .map_err(|_| "private snapshot storage could not be written".to_owned())?;
-            }
-            output
-                .flush()
-                .map_err(|_| "private snapshot storage could not be finalized".to_owned())?;
-            let after_open = source
-                .metadata()
-                .map_err(|_| "a workspace file changed during snapshot creation".to_owned())?;
-            let after_path = fs::metadata(&canonical)
-                .map_err(|_| "a workspace file changed during snapshot creation".to_owned())?;
-            if copied != before.len()
-                || after_open.len() != before.len()
-                || after_path.len() != metadata.len()
-                || after_open.modified().ok() != before.modified().ok()
-                || after_path.modified().ok() != before.modified().ok()
-                || {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        after_path.dev() != metadata.dev() || after_path.ino() != metadata.ino()
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        false
-                    }
-                }
-            {
-                return Err("a workspace file changed during snapshot creation".to_owned());
-            }
-
-            let relative_string = relative.to_string_lossy();
-            self.manifest.update(relative_string.as_bytes());
-            self.manifest.update([0]);
-            self.manifest.update(file_digest.finalize());
-            self.manifest.update([0xff]);
-            self.file_count += 1;
-            self.total_bytes += copied;
+            self.copy_regular_file(&relative, &entry.path())?;
         }
         Ok(())
+    }
+
+    fn finish(self) -> SnapshotSummary {
+        SnapshotSummary {
+            path: self.destination_root,
+            digest: format!("{:x}", self.manifest.finalize()),
+            file_count: self.file_count,
+            total_bytes: self.total_bytes,
+            skipped_symlinks: self.skipped_symlinks,
+            skipped_submodules: self.skipped_submodules,
+            skipped_policy_files: self.skipped_policy_files,
+            skipped_ignored_files: self.skipped_ignored_files,
+            skipped_oversized_files: self.skipped_oversized_files,
+        }
     }
 }
 
@@ -209,26 +530,14 @@ pub(crate) fn create_full_snapshot(
     if !source_root.is_dir() {
         return Err("security analysis requires a project folder".to_owned());
     }
-    fs::create_dir_all(snapshots_root)
-        .map_err(|_| "private snapshot storage could not be prepared".to_owned())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(snapshots_root, fs::Permissions::from_mode(0o700))
-            .map_err(|_| "private snapshot permissions could not be secured".to_owned())?;
-    }
-    let ignored_paths = ignored_paths(&source_root)?;
-    let destination_root = snapshots_root.join(format!("scan-{operation_id}"));
-    fs::create_dir(&destination_root)
-        .map_err(|_| "a private snapshot with this operation id already exists".to_owned())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if fs::set_permissions(&destination_root, fs::Permissions::from_mode(0o700)).is_err() {
+    let destination_root = prepare_snapshot_dir(snapshots_root, operation_id)?;
+    let ignored_paths = match ignored_paths(&source_root) {
+        Ok(paths) => paths,
+        Err(error) => {
             let _ = fs::remove_dir_all(&destination_root);
-            return Err("private snapshot permissions could not be secured".to_owned());
+            return Err(error);
         }
-    }
+    };
 
     let mut builder = SnapshotBuilder {
         source_root,
@@ -248,17 +557,244 @@ pub(crate) fn create_full_snapshot(
         let _ = fs::remove_dir_all(&destination_root);
         return Err(error);
     }
-    Ok(SnapshotSummary {
-        path: destination_root,
-        digest: format!("{:x}", builder.manifest.finalize()),
-        file_count: builder.file_count,
-        total_bytes: builder.total_bytes,
-        skipped_symlinks: builder.skipped_symlinks,
-        skipped_submodules: builder.skipped_submodules,
-        skipped_policy_files: builder.skipped_policy_files,
-        skipped_ignored_files: builder.skipped_ignored_files,
-        skipped_oversized_files: builder.skipped_oversized_files,
-    })
+    Ok(builder.finish())
+}
+
+pub(crate) fn create_working_tree_subset_snapshot(
+    source: &Path,
+    snapshots_root: &Path,
+    operation_id: &str,
+    paths: &[PathBuf],
+) -> Result<SnapshotSummary, String> {
+    let source_root = fs::canonicalize(source)
+        .map_err(|_| "the selected project is no longer available".to_owned())?;
+    if !source_root.is_dir() {
+        return Err("security analysis requires a project folder".to_owned());
+    }
+    let destination_root = prepare_snapshot_dir(snapshots_root, operation_id)?;
+    let ignored_paths = match ignored_paths(&source_root) {
+        Ok(paths) => paths,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&destination_root);
+            return Err(error);
+        }
+    };
+
+    let mut builder = SnapshotBuilder {
+        source_root: source_root.clone(),
+        destination_root: destination_root.clone(),
+        ignored_paths,
+        manifest: Sha256::new(),
+        file_count: 0,
+        total_bytes: 0,
+        skipped_symlinks: 0,
+        skipped_submodules: 0,
+        skipped_policy_files: 0,
+        skipped_ignored_files: 0,
+        skipped_oversized_files: 0,
+        visited_entries: 0,
+    };
+    for relative in paths {
+        // Ensure no ancestor directory is a symlink or git submodule before reading.
+        let mut cursor = PathBuf::new();
+        let mut blocked = false;
+        if let Some(parent) = relative.parent() {
+            for component in parent.components() {
+                cursor.push(component);
+                let dir_path = source_root.join(&cursor);
+                match fs::symlink_metadata(&dir_path) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        builder.skipped_symlinks += 1;
+                        blocked = true;
+                        break;
+                    }
+                    Ok(meta) if meta.is_dir() && dir_path.join(".git").exists() => {
+                        builder.skipped_submodules += 1;
+                        blocked = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        blocked = true;
+                        break;
+                    }
+                    Err(_) => {
+                        let _ = fs::remove_dir_all(&destination_root);
+                        return Err(
+                            "a workspace directory changed during snapshot creation".to_owned()
+                        );
+                    }
+                }
+            }
+        }
+        if blocked {
+            continue;
+        }
+        let entry_path = source_root.join(relative);
+        if let Err(error) = builder.copy_regular_file(relative, &entry_path) {
+            let _ = fs::remove_dir_all(&destination_root);
+            return Err(error);
+        }
+    }
+    Ok(builder.finish())
+}
+
+pub(crate) fn create_git_tree_snapshot(
+    source: &Path,
+    snapshots_root: &Path,
+    operation_id: &str,
+    commit_oid: &str,
+    paths_filter: Option<&[PathBuf]>,
+) -> Result<SnapshotSummary, String> {
+    let source_root = fs::canonicalize(source)
+        .map_err(|_| "the selected project is no longer available".to_owned())?;
+    let destination_root = prepare_snapshot_dir(snapshots_root, operation_id)?;
+    let filter_set: Option<std::collections::HashSet<&PathBuf>> =
+        paths_filter.map(|paths| paths.iter().collect());
+
+    let result = (|| -> Result<SnapshotSummary, String> {
+        let ls_out = git_command(&source_root)
+            .args(["ls-tree", "-r", "-z", commit_oid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "Git tree entries could not be listed".to_owned())?;
+        if !ls_out.status.success() {
+            return Err("Git could not read the selected commit tree".to_owned());
+        }
+
+        let mut builder = SnapshotBuilder {
+            source_root: source_root.clone(),
+            destination_root: destination_root.clone(),
+            ignored_paths: std::collections::HashSet::new(),
+            manifest: Sha256::new(),
+            file_count: 0,
+            total_bytes: 0,
+            skipped_symlinks: 0,
+            skipped_submodules: 0,
+            skipped_policy_files: 0,
+            skipped_ignored_files: 0,
+            skipped_oversized_files: 0,
+            visited_entries: 0,
+        };
+
+        for record in ls_out
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|r| !r.is_empty())
+        {
+            let record_str = std::str::from_utf8(record)
+                .map_err(|_| "Git tree contained a non-UTF8 path".to_owned())?;
+            let Some((meta_part, path_part)) = record_str.split_once('\t') else {
+                continue;
+            };
+            let Some(relative) = safe_relative_path(path_part) else {
+                continue;
+            };
+            if let Some(filter) = &filter_set {
+                if !filter.contains(&relative) {
+                    continue;
+                }
+            }
+            let mut meta_fields = meta_part.split_whitespace();
+            let mode = meta_fields.next().unwrap_or("");
+            let obj_type = meta_fields.next().unwrap_or("");
+            let blob_oid = meta_fields.next().unwrap_or("");
+            if mode == "120000" {
+                builder.skipped_symlinks += 1;
+                continue;
+            }
+            if mode == "160000" || obj_type == "commit" {
+                builder.skipped_submodules += 1;
+                continue;
+            }
+            if obj_type != "blob" || (mode != "100644" && mode != "100755") {
+                builder.skipped_policy_files += 1;
+                continue;
+            }
+            if let Some(parent) = relative.parent() {
+                if has_excluded_component(parent) {
+                    builder.skipped_policy_files += 1;
+                    continue;
+                }
+            }
+            let Some(name_str) = relative.file_name().and_then(|name| name.to_str()) else {
+                builder.skipped_policy_files += 1;
+                continue;
+            };
+            if excluded_file(name_str) {
+                builder.skipped_policy_files += 1;
+                continue;
+            }
+            if !blob_oid.chars().all(|ch| ch.is_ascii_hexdigit()) || blob_oid.len() < 7 {
+                return Err("Git returned an invalid blob identifier".to_owned());
+            }
+
+            let size_out = git_command(&source_root)
+                .args(["cat-file", "-s", blob_oid])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()
+                .map_err(|_| "Git blob size could not be read".to_owned())?;
+            if !size_out.status.success() {
+                return Err("Git blob size could not be checked".to_owned());
+            }
+            let blob_size: u64 = String::from_utf8_lossy(&size_out.stdout)
+                .trim()
+                .parse()
+                .map_err(|_| "Git returned an invalid blob size".to_owned())?;
+            if blob_size > MAX_FILE_BYTES
+                || builder.total_bytes.saturating_add(blob_size) > MAX_TOTAL_BYTES
+                || builder.file_count >= MAX_FILES
+            {
+                builder.skipped_oversized_files += 1;
+                continue;
+            }
+
+            let blob_out = git_command(&source_root)
+                .args(["cat-file", "blob", blob_oid])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()
+                .map_err(|_| "Git blob content could not be read".to_owned())?;
+            if !blob_out.status.success() || blob_out.stdout.len() as u64 != blob_size {
+                return Err("Git blob content could not be verified".to_owned());
+            }
+
+            let destination = builder.destination_root.join(&relative);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|_| "private snapshot storage could not be prepared".to_owned())?;
+            }
+            let mut output = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+                .map_err(|_| "private snapshot file could not be created".to_owned())?;
+            output
+                .write_all(&blob_out.stdout)
+                .and_then(|_| output.flush())
+                .map_err(|_| "private snapshot storage could not be written".to_owned())?;
+
+            let file_digest = Sha256::digest(&blob_out.stdout);
+            let relative_string = relative.to_string_lossy();
+            builder.manifest.update(relative_string.as_bytes());
+            builder.manifest.update([0]);
+            builder.manifest.update(file_digest);
+            builder.manifest.update([0xff]);
+            builder.file_count += 1;
+            builder.total_bytes += blob_size;
+        }
+        Ok(builder.finish())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&destination_root);
+    }
+    result
 }
 
 fn ignored_paths(root: &Path) -> Result<std::collections::HashSet<PathBuf>, String> {
@@ -497,5 +1033,59 @@ mod tests {
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(output);
         let _ = fs::remove_file(outside);
+    }
+
+    #[test]
+    fn validates_git_refs_and_creates_bounded_git_tree_snapshots() {
+        assert!(validate_git_ref("-evil").is_err());
+        assert!(validate_git_ref("main..other").is_err());
+        assert!(validate_git_ref("HEAD@{1}").is_err());
+        assert!(validate_git_ref("feature/auth-fix").is_ok());
+
+        let root = temp_path("git-tree-source");
+        let output = temp_path("git-tree-output");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&output);
+        fs::create_dir_all(root.join("src")).unwrap();
+        let run_git = |args: &[&str]| {
+            let status = Command::new("/usr/bin/git")
+                .args(args)
+                .current_dir(&root)
+                .env_clear()
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        run_git(&["init", "--quiet", "--template="]);
+        fs::write(root.join("src/index.ts"), "export const a = 1;\n").unwrap();
+        fs::write(root.join(".trivyignore"), "CVE-1\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "--quiet", "-m", "init"]);
+        let base_oid = resolve_commit_oid(&root, "HEAD").unwrap().unwrap();
+
+        fs::write(root.join("src/index.ts"), "export const a = eval('1');\n").unwrap();
+        run_git(&["add", "src/index.ts"]);
+        run_git(&["commit", "--quiet", "-m", "second"]);
+        let head_oid = resolve_commit_oid(&root, "HEAD").unwrap().unwrap();
+
+        let changed = changed_paths_between_commits(&root, Some(&base_oid), &head_oid).unwrap();
+        assert_eq!(changed, vec![PathBuf::from("src/index.ts")]);
+
+        let base_snap =
+            create_git_tree_snapshot(&root, &output, "base-1", &base_oid, Some(&changed)).unwrap();
+        assert_eq!(base_snap.file_count, 1);
+        assert!(!base_snap.path.join(".trivyignore").exists());
+        assert_eq!(
+            fs::read_to_string(base_snap.path.join("src/index.ts")).unwrap(),
+            "export const a = 1;\n"
+        );
+
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(output);
     }
 }

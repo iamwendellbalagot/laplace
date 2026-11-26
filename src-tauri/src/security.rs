@@ -37,6 +37,21 @@ pub(crate) struct SecurityScanRequest {
     operation_id: String,
     project_id: String,
     scope: String,
+    #[serde(default)]
+    pr_head_ref: Option<String>,
+    #[serde(default)]
+    pr_target_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SecurityReviewSaveRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    scan_id: String,
+    review_findings: serde_json::Value,
+    verification_overrides: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,11 +60,16 @@ pub(crate) struct SecurityScanResponse {
     pub(crate) scan_id: String,
     pub(crate) scope: String,
     pub(crate) lifecycle: String,
+    pub(crate) baseline_ref: Option<String>,
+    pub(crate) target_ref: Option<String>,
+    pub(crate) pr_head_ref: Option<String>,
+    pub(crate) pr_target_ref: Option<String>,
     pub(crate) opengrep_version: String,
     pub(crate) trivy_version: String,
     pub(crate) snapshot_digest: String,
     pub(crate) file_count: usize,
     pub(crate) total_bytes: u64,
+    pub(crate) baseline_file_count: usize,
     pub(crate) skipped_symlinks: usize,
     pub(crate) skipped_submodules: usize,
     pub(crate) skipped_policy_files: usize,
@@ -57,7 +77,12 @@ pub(crate) struct SecurityScanResponse {
     pub(crate) skipped_oversized_files: usize,
     pub(crate) opengrep: serde_json::Value,
     pub(crate) trivy: serde_json::Value,
+    pub(crate) baseline_opengrep: Option<serde_json::Value>,
+    pub(crate) baseline_trivy: Option<serde_json::Value>,
+    pub(crate) review_findings: serde_json::Value,
+    pub(crate) verification_overrides: serde_json::Value,
     pub(crate) warnings: Vec<String>,
+    pub(crate) error_message: Option<String>,
     pub(crate) started_at: i64,
     pub(crate) completed_at: i64,
 }
@@ -85,7 +110,16 @@ pub(crate) struct SecurityCapabilities {
     trivy: SecurityEngineCapability,
     platform_supported: bool,
     rules_available: bool,
+    rules_count: usize,
+    opengrep_license_available: bool,
+    trivy_license_available: bool,
     database_available: bool,
+    rook_available: bool,
+    rook_reason: Option<String>,
+    rook_isolation_enforced: bool,
+    git_branch: Option<String>,
+    git_branches: Vec<String>,
+    default_target_branch: Option<String>,
     network_required: bool,
     trust_required: bool,
 }
@@ -368,25 +402,75 @@ fn sanitize_opengrep_output(
     Ok(serde_json::json!({ "results": safe_results }))
 }
 
-fn execute_full_scan(
-    project_root: PathBuf,
-    security_root: PathBuf,
-    rules_path: PathBuf,
-    operation_id: String,
-) -> Result<SecurityScanResponse, IpcError> {
-    let started_at = now_ms();
-    let snapshots_root = security_root.join("snapshots");
-    let snapshot = snapshot::create_full_snapshot(&project_root, &snapshots_root, &operation_id)
-        .map_err(|_| {
-            terminal_error(
-                "security_snapshot_failed",
-                "A stable, bounded project snapshot could not be prepared. No scan was run.",
-                &operation_id,
-            )
-        })?;
-    let _cleanup = SnapshotCleanup(snapshot.path.clone());
-    let opengrep = pinned_asset_path(&security_root, "opengrep");
-    let trivy = pinned_asset_path(&security_root, "trivy");
+fn append_snapshot_warnings(
+    warnings: &mut Vec<String>,
+    snapshot: &snapshot::SnapshotSummary,
+    prefix: &str,
+) {
+    if snapshot.skipped_symlinks > 0 {
+        warnings.push(format!(
+            "{prefix}{} symlink entries were excluded.",
+            snapshot.skipped_symlinks
+        ));
+    }
+    if snapshot.skipped_submodules > 0 {
+        warnings.push(format!(
+            "{prefix}{} Git submodule directories were excluded.",
+            snapshot.skipped_submodules
+        ));
+    }
+    if snapshot.skipped_policy_files > 0 {
+        warnings.push(format!(
+            "{prefix}{} unsupported or scanner-policy files were excluded.",
+            snapshot.skipped_policy_files
+        ));
+    }
+    if snapshot.skipped_ignored_files > 0 {
+        warnings.push(format!(
+            "{prefix}{} Git-ignored files were excluded from scan coverage.",
+            snapshot.skipped_ignored_files
+        ));
+    }
+    if snapshot.skipped_oversized_files > 0 {
+        warnings.push(format!(
+            "{prefix}{} files exceeded the snapshot limits and were excluded.",
+            snapshot.skipped_oversized_files
+        ));
+    }
+}
+
+fn count_original_rules(rules_path: &Path) -> usize {
+    let Ok(content) = fs::read_to_string(rules_path) else {
+        return 0;
+    };
+    if !content.contains("Laplace-authored original rules") {
+        return 0;
+    }
+    content
+        .lines()
+        .filter(|line| line.trim_start().starts_with("- id:"))
+        .count()
+}
+
+fn empty_opengrep_report() -> serde_json::Value {
+    serde_json::json!({ "results": [] })
+}
+
+fn empty_trivy_report() -> serde_json::Value {
+    serde_json::json!({ "SchemaVersion": 2, "Results": [] })
+}
+
+fn run_scanners_on_snapshot(
+    snapshot: &snapshot::SnapshotSummary,
+    security_root: &Path,
+    rules_path: &Path,
+    operation_id: &str,
+) -> Result<(serde_json::Value, serde_json::Value), IpcError> {
+    if snapshot.file_count == 0 {
+        return Ok((empty_opengrep_report(), empty_trivy_report()));
+    }
+    let opengrep = pinned_asset_path(security_root, "opengrep");
+    let trivy = pinned_asset_path(security_root, "trivy");
     let trivy_cache = security_root
         .join("trivy-cache")
         .to_string_lossy()
@@ -415,7 +499,7 @@ fn execute_full_scan(
         terminal_error(
             "security_opengrep_failed",
             "Opengrep could not complete within its safe execution limits.",
-            &operation_id,
+            operation_id,
         )
     })?;
     let opengrep_value: serde_json::Value =
@@ -423,7 +507,7 @@ fn execute_full_scan(
             terminal_error(
                 "security_opengrep_invalid_output",
                 "Opengrep returned an invalid report. No raw scanner output was saved.",
-                &operation_id,
+                operation_id,
             )
         })?;
     let opengrep_output =
@@ -431,7 +515,7 @@ fn execute_full_scan(
             terminal_error(
                 "security_opengrep_invalid_output",
                 "Opengrep returned an invalid report. No raw scanner output was saved.",
-                &operation_id,
+                operation_id,
             )
         })?;
 
@@ -468,74 +552,702 @@ fn execute_full_scan(
         terminal_error(
             "security_trivy_failed",
             "Trivy could not complete within its safe offline execution limits.",
-            &operation_id,
+            operation_id,
         )
     })?;
     let trivy_value: serde_json::Value = serde_json::from_slice(&trivy_bytes).map_err(|_| {
         terminal_error(
             "security_trivy_invalid_output",
             "Trivy returned an invalid report. No raw scanner output was saved.",
-            &operation_id,
+            operation_id,
         )
     })?;
     let trivy_output = sanitize_trivy_output(trivy_value, &snapshot.path).map_err(|_| {
         terminal_error(
             "security_trivy_invalid_output",
             "Trivy returned an invalid report. No raw scanner output was saved.",
-            &operation_id,
+            operation_id,
         )
     })?;
+    Ok((opengrep_output, trivy_output))
+}
 
+fn execute_scan(
+    project_root: PathBuf,
+    security_root: PathBuf,
+    rules_path: PathBuf,
+    request: SecurityScanRequest,
+) -> Result<SecurityScanResponse, IpcError> {
+    let started_at = now_ms();
+    let operation_id = request.operation_id;
+    let snapshots_root = security_root.join("snapshots");
     let mut warnings = Vec::new();
-    if snapshot.skipped_symlinks > 0 {
-        warnings.push(format!(
-            "{} symlink entries were excluded.",
-            snapshot.skipped_symlinks
-        ));
-    }
-    if snapshot.skipped_submodules > 0 {
-        warnings.push(format!(
-            "{} Git submodule directories were excluded.",
-            snapshot.skipped_submodules
-        ));
-    }
-    if snapshot.skipped_policy_files > 0 {
-        warnings.push(format!(
-            "{} unsupported or scanner-policy files were excluded.",
-            snapshot.skipped_policy_files
-        ));
-    }
-    if snapshot.skipped_ignored_files > 0 {
-        warnings.push(format!(
-            "{} Git-ignored files were excluded from scan coverage.",
-            snapshot.skipped_ignored_files
-        ));
-    }
-    if snapshot.skipped_oversized_files > 0 {
-        warnings.push(format!(
-            "{} files exceeded the snapshot limits and were excluded.",
-            snapshot.skipped_oversized_files
-        ));
-    }
+    let mut baseline_ref: Option<String> = None;
+    let target_ref: Option<String>;
+    let mut pr_head_ref: Option<String> = None;
+    let mut pr_target_ref: Option<String> = None;
+    let mut baseline_file_count = 0usize;
+    let mut baseline_opengrep: Option<serde_json::Value> = None;
+    let mut baseline_trivy: Option<serde_json::Value> = None;
+    let mut skipped_symlinks = 0usize;
+    let mut skipped_submodules = 0usize;
+    let mut skipped_policy_files = 0usize;
+    let mut skipped_ignored_files = 0usize;
+    let mut skipped_oversized_files = 0usize;
+
+    let (snapshot_digest, file_count, total_bytes, opengrep_output, trivy_output) = match request
+        .scope
+        .as_str()
+    {
+        "full" => {
+            target_ref = Some("WORKING_TREE".to_owned());
+            let snapshot =
+                snapshot::create_full_snapshot(&project_root, &snapshots_root, &operation_id)
+                    .map_err(|_| {
+                        terminal_error(
+                    "security_snapshot_failed",
+                    "A stable, bounded project snapshot could not be prepared. No scan was run.",
+                    &operation_id,
+                )
+                    })?;
+            let _cleanup = SnapshotCleanup(snapshot.path.clone());
+            append_snapshot_warnings(&mut warnings, &snapshot, "");
+            skipped_symlinks = snapshot.skipped_symlinks;
+            skipped_submodules = snapshot.skipped_submodules;
+            skipped_policy_files = snapshot.skipped_policy_files;
+            skipped_ignored_files = snapshot.skipped_ignored_files;
+            skipped_oversized_files = snapshot.skipped_oversized_files;
+            let (opengrep, trivy) =
+                run_scanners_on_snapshot(&snapshot, &security_root, &rules_path, &operation_id)?;
+            (
+                snapshot.digest,
+                snapshot.file_count,
+                snapshot.total_bytes,
+                opengrep,
+                trivy,
+            )
+        }
+        "changes" => {
+            if !project_root.join(".git").exists() {
+                return Err(terminal_error(
+                    "security_git_required",
+                    "Changes-only scanning requires a Git repository.",
+                    &operation_id,
+                ));
+            }
+            let head_oid = snapshot::resolve_commit_oid(&project_root, "HEAD").map_err(|_| {
+                terminal_error(
+                    "security_git_failed",
+                    "Git HEAD could not be inspected safely.",
+                    &operation_id,
+                )
+            })?;
+            baseline_ref = Some(head_oid.clone().unwrap_or_else(|| "UNBORN".to_owned()));
+            target_ref = Some("WORKING_TREE".to_owned());
+            let changed =
+                snapshot::changed_paths_working_tree_vs_head(&project_root, head_oid.as_deref())
+                    .map_err(|_| {
+                        terminal_error(
+                            "security_git_failed",
+                            "Working tree changes could not be enumerated safely.",
+                            &operation_id,
+                        )
+                    })?;
+            if changed.is_empty() {
+                warnings.push("No modified or untracked files differed from HEAD.".to_owned());
+                baseline_opengrep = Some(empty_opengrep_report());
+                baseline_trivy = Some(empty_trivy_report());
+                (
+                    format!("{:x}", Sha256::digest(b"empty-changes")),
+                    0,
+                    0,
+                    empty_opengrep_report(),
+                    empty_trivy_report(),
+                )
+            } else {
+                let target_snap = snapshot::create_working_tree_subset_snapshot(
+                    &project_root,
+                    &snapshots_root,
+                    &format!("{operation_id}-target"),
+                    &changed,
+                )
+                .map_err(|_| {
+                    terminal_error(
+                        "security_snapshot_failed",
+                        "A bounded working-tree comparison snapshot could not be prepared.",
+                        &operation_id,
+                    )
+                })?;
+                let _target_cleanup = SnapshotCleanup(target_snap.path.clone());
+                append_snapshot_warnings(&mut warnings, &target_snap, "");
+                skipped_symlinks = target_snap.skipped_symlinks;
+                skipped_submodules = target_snap.skipped_submodules;
+                skipped_policy_files = target_snap.skipped_policy_files;
+                skipped_ignored_files = target_snap.skipped_ignored_files;
+                skipped_oversized_files = target_snap.skipped_oversized_files;
+                let (opengrep, trivy) = run_scanners_on_snapshot(
+                    &target_snap,
+                    &security_root,
+                    &rules_path,
+                    &operation_id,
+                )?;
+                if let Some(oid) = head_oid.as_deref() {
+                    let base_snap = snapshot::create_git_tree_snapshot(
+                        &project_root,
+                        &snapshots_root,
+                        &format!("{operation_id}-base"),
+                        oid,
+                        Some(&changed),
+                    )
+                    .map_err(|_| {
+                        terminal_error(
+                            "security_snapshot_failed",
+                            "A bounded baseline snapshot from HEAD could not be prepared.",
+                            &operation_id,
+                        )
+                    })?;
+                    let _base_cleanup = SnapshotCleanup(base_snap.path.clone());
+                    baseline_file_count = base_snap.file_count;
+                    append_snapshot_warnings(&mut warnings, &base_snap, "Baseline: ");
+                    let (base_og, base_tr) = run_scanners_on_snapshot(
+                        &base_snap,
+                        &security_root,
+                        &rules_path,
+                        &operation_id,
+                    )?;
+                    baseline_opengrep = Some(base_og);
+                    baseline_trivy = Some(base_tr);
+                } else {
+                    warnings.push(
+                        "HEAD is unborn; all changed working tree files were evaluated as newly added."
+                            .to_owned(),
+                    );
+                    baseline_opengrep = Some(empty_opengrep_report());
+                    baseline_trivy = Some(empty_trivy_report());
+                }
+                (
+                    target_snap.digest,
+                    target_snap.file_count,
+                    target_snap.total_bytes,
+                    opengrep,
+                    trivy,
+                )
+            }
+        }
+        "latest_commit" => {
+            if !project_root.join(".git").exists() {
+                return Err(terminal_error(
+                    "security_git_required",
+                    "Latest-commit scanning requires a Git repository.",
+                    &operation_id,
+                ));
+            }
+            let head_oid = snapshot::resolve_commit_oid(&project_root, "HEAD")
+                .map_err(|_| {
+                    terminal_error(
+                        "security_git_failed",
+                        "Git HEAD could not be inspected safely.",
+                        &operation_id,
+                    )
+                })?
+                .ok_or_else(|| {
+                    terminal_error(
+                        "security_no_commits",
+                        "Latest-commit scanning requires at least one commit.",
+                        &operation_id,
+                    )
+                })?;
+            let parent_oid =
+                snapshot::resolve_commit_oid(&project_root, "HEAD^1").map_err(|_| {
+                    terminal_error(
+                        "security_git_failed",
+                        "The parent commit of HEAD could not be inspected safely.",
+                        &operation_id,
+                    )
+                })?;
+            target_ref = Some(head_oid.clone());
+            baseline_ref = Some(parent_oid.clone().unwrap_or_else(|| "ROOT".to_owned()));
+            let changed = snapshot::changed_paths_between_commits(
+                &project_root,
+                parent_oid.as_deref(),
+                &head_oid,
+            )
+            .map_err(|_| {
+                terminal_error(
+                    "security_git_failed",
+                    "Files changed in the latest commit could not be listed.",
+                    &operation_id,
+                )
+            })?;
+            if changed.is_empty() {
+                warnings.push(
+                    "HEAD introduced no file changes compared to its first parent.".to_owned(),
+                );
+                baseline_opengrep = Some(empty_opengrep_report());
+                baseline_trivy = Some(empty_trivy_report());
+                (
+                    format!("{:x}", Sha256::digest(head_oid.as_bytes())),
+                    0,
+                    0,
+                    empty_opengrep_report(),
+                    empty_trivy_report(),
+                )
+            } else {
+                let target_snap = snapshot::create_git_tree_snapshot(
+                    &project_root,
+                    &snapshots_root,
+                    &format!("{operation_id}-target"),
+                    &head_oid,
+                    Some(&changed),
+                )
+                .map_err(|_| {
+                    terminal_error(
+                        "security_snapshot_failed",
+                        "A bounded snapshot of HEAD could not be prepared.",
+                        &operation_id,
+                    )
+                })?;
+                let _target_cleanup = SnapshotCleanup(target_snap.path.clone());
+                append_snapshot_warnings(&mut warnings, &target_snap, "");
+                skipped_symlinks = target_snap.skipped_symlinks;
+                skipped_submodules = target_snap.skipped_submodules;
+                skipped_policy_files = target_snap.skipped_policy_files;
+                skipped_ignored_files = target_snap.skipped_ignored_files;
+                skipped_oversized_files = target_snap.skipped_oversized_files;
+                let (opengrep, trivy) = run_scanners_on_snapshot(
+                    &target_snap,
+                    &security_root,
+                    &rules_path,
+                    &operation_id,
+                )?;
+                if let Some(parent) = parent_oid.as_deref() {
+                    let base_snap = snapshot::create_git_tree_snapshot(
+                        &project_root,
+                        &snapshots_root,
+                        &format!("{operation_id}-base"),
+                        parent,
+                        Some(&changed),
+                    )
+                    .map_err(|_| {
+                        terminal_error(
+                            "security_snapshot_failed",
+                            "A bounded snapshot of HEAD's parent commit could not be prepared.",
+                            &operation_id,
+                        )
+                    })?;
+                    let _base_cleanup = SnapshotCleanup(base_snap.path.clone());
+                    baseline_file_count = base_snap.file_count;
+                    append_snapshot_warnings(&mut warnings, &base_snap, "Baseline: ");
+                    let (base_og, base_tr) = run_scanners_on_snapshot(
+                        &base_snap,
+                        &security_root,
+                        &rules_path,
+                        &operation_id,
+                    )?;
+                    baseline_opengrep = Some(base_og);
+                    baseline_trivy = Some(base_tr);
+                } else {
+                    warnings.push(
+                        "HEAD is the initial commit with no parent; all commit files were evaluated as newly added."
+                            .to_owned(),
+                    );
+                    baseline_opengrep = Some(empty_opengrep_report());
+                    baseline_trivy = Some(empty_trivy_report());
+                }
+                (
+                    target_snap.digest,
+                    target_snap.file_count,
+                    target_snap.total_bytes,
+                    opengrep,
+                    trivy,
+                )
+            }
+        }
+        "pull_request" => {
+            if !project_root.join(".git").exists() {
+                return Err(terminal_error(
+                    "security_git_required",
+                    "Pull request scanning requires a Git repository.",
+                    &operation_id,
+                ));
+            }
+            let head_input = request
+                .pr_head_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("HEAD");
+            let target_input = request
+                .pr_target_ref
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    terminal_error(
+                        "invalid_security_scan_request",
+                        "Select a target branch before starting a Pull Request scan.",
+                        &operation_id,
+                    )
+                })?;
+            pr_head_ref = Some(snapshot::validate_git_ref(head_input).map_err(|_| {
+                terminal_error(
+                    "invalid_security_scan_request",
+                    "The selected PR head ref is invalid.",
+                    &operation_id,
+                )
+            })?);
+            pr_target_ref = Some(snapshot::validate_git_ref(target_input).map_err(|_| {
+                terminal_error(
+                    "invalid_security_scan_request",
+                    "The selected PR target branch is invalid.",
+                    &operation_id,
+                )
+            })?);
+            let head_oid =
+                snapshot::resolve_commit_oid(&project_root, pr_head_ref.as_deref().unwrap())
+                    .map_err(|_| {
+                        terminal_error(
+                            "security_git_failed",
+                            "The selected PR head ref could not be resolved.",
+                            &operation_id,
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        terminal_error(
+                            "security_git_ref_missing",
+                            "The selected PR head ref does not resolve to a commit.",
+                            &operation_id,
+                        )
+                    })?;
+            let target_branch_oid =
+                snapshot::resolve_commit_oid(&project_root, pr_target_ref.as_deref().unwrap())
+                    .map_err(|_| {
+                        terminal_error(
+                            "security_git_failed",
+                            "The selected PR target branch could not be resolved.",
+                            &operation_id,
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        terminal_error(
+                            "security_git_ref_missing",
+                            "The selected PR target branch does not resolve to a commit.",
+                            &operation_id,
+                        )
+                    })?;
+            let merge_base = snapshot::git_merge_base(&project_root, &target_branch_oid, &head_oid)
+                .map_err(|message| {
+                    terminal_error("security_git_merge_base_failed", &message, &operation_id)
+                })?;
+            baseline_ref = Some(merge_base.clone());
+            target_ref = Some(head_oid.clone());
+            if merge_base == head_oid {
+                warnings.push(
+                    "The pinned PR head has no commits ahead of its merge-base against the target branch."
+                        .to_owned(),
+                );
+                baseline_opengrep = Some(empty_opengrep_report());
+                baseline_trivy = Some(empty_trivy_report());
+                (
+                    format!("{:x}", Sha256::digest(head_oid.as_bytes())),
+                    0,
+                    0,
+                    empty_opengrep_report(),
+                    empty_trivy_report(),
+                )
+            } else {
+                let changed = snapshot::changed_paths_between_commits(
+                    &project_root,
+                    Some(&merge_base),
+                    &head_oid,
+                )
+                .map_err(|_| {
+                    terminal_error(
+                        "security_git_failed",
+                        "Changed files between the PR merge-base and head could not be listed.",
+                        &operation_id,
+                    )
+                })?;
+                if changed.is_empty() {
+                    warnings.push(
+                        "No files changed between the PR merge-base and pinned head commit."
+                            .to_owned(),
+                    );
+                    baseline_opengrep = Some(empty_opengrep_report());
+                    baseline_trivy = Some(empty_trivy_report());
+                    (
+                        format!("{:x}", Sha256::digest(head_oid.as_bytes())),
+                        0,
+                        0,
+                        empty_opengrep_report(),
+                        empty_trivy_report(),
+                    )
+                } else {
+                    let target_snap = snapshot::create_git_tree_snapshot(
+                        &project_root,
+                        &snapshots_root,
+                        &format!("{operation_id}-target"),
+                        &head_oid,
+                        Some(&changed),
+                    )
+                    .map_err(|_| {
+                        terminal_error(
+                            "security_snapshot_failed",
+                            "A bounded snapshot of the PR head could not be prepared.",
+                            &operation_id,
+                        )
+                    })?;
+                    let _target_cleanup = SnapshotCleanup(target_snap.path.clone());
+                    append_snapshot_warnings(&mut warnings, &target_snap, "");
+                    skipped_symlinks = target_snap.skipped_symlinks;
+                    skipped_submodules = target_snap.skipped_submodules;
+                    skipped_policy_files = target_snap.skipped_policy_files;
+                    skipped_ignored_files = target_snap.skipped_ignored_files;
+                    skipped_oversized_files = target_snap.skipped_oversized_files;
+                    let (opengrep, trivy) = run_scanners_on_snapshot(
+                        &target_snap,
+                        &security_root,
+                        &rules_path,
+                        &operation_id,
+                    )?;
+                    let base_snap = snapshot::create_git_tree_snapshot(
+                        &project_root,
+                        &snapshots_root,
+                        &format!("{operation_id}-base"),
+                        &merge_base,
+                        Some(&changed),
+                    )
+                    .map_err(|_| {
+                        terminal_error(
+                            "security_snapshot_failed",
+                            "A bounded snapshot of the PR merge-base could not be prepared.",
+                            &operation_id,
+                        )
+                    })?;
+                    let _base_cleanup = SnapshotCleanup(base_snap.path.clone());
+                    baseline_file_count = base_snap.file_count;
+                    append_snapshot_warnings(&mut warnings, &base_snap, "Baseline: ");
+                    let (base_og, base_tr) = run_scanners_on_snapshot(
+                        &base_snap,
+                        &security_root,
+                        &rules_path,
+                        &operation_id,
+                    )?;
+                    baseline_opengrep = Some(base_og);
+                    baseline_trivy = Some(base_tr);
+                    (
+                        target_snap.digest,
+                        target_snap.file_count,
+                        target_snap.total_bytes,
+                        opengrep,
+                        trivy,
+                    )
+                }
+            }
+        }
+        _ => {
+            return Err(terminal_error(
+                "invalid_security_scan_request",
+                "Unsupported security scan scope.",
+                &operation_id,
+            ));
+        }
+    };
+
     Ok(SecurityScanResponse {
         scan_id: operation_id,
-        scope: "full".to_owned(),
+        scope: request.scope,
         lifecycle: "completed".to_owned(),
+        baseline_ref,
+        target_ref,
+        pr_head_ref,
+        pr_target_ref,
         opengrep_version: "2.0.0".to_owned(),
         trivy_version: "0.76.2".to_owned(),
-        snapshot_digest: snapshot.digest,
-        file_count: snapshot.file_count,
-        total_bytes: snapshot.total_bytes,
-        skipped_symlinks: snapshot.skipped_symlinks,
-        skipped_submodules: snapshot.skipped_submodules,
-        skipped_policy_files: snapshot.skipped_policy_files,
-        skipped_ignored_files: snapshot.skipped_ignored_files,
-        skipped_oversized_files: snapshot.skipped_oversized_files,
+        snapshot_digest,
+        file_count,
+        total_bytes,
+        baseline_file_count,
+        skipped_symlinks,
+        skipped_submodules,
+        skipped_policy_files,
+        skipped_ignored_files,
+        skipped_oversized_files,
         opengrep: opengrep_output,
         trivy: trivy_output,
+        baseline_opengrep,
+        baseline_trivy,
+        review_findings: serde_json::json!([]),
+        verification_overrides: serde_json::json!({}),
         warnings,
+        error_message: None,
         started_at,
         completed_at: now_ms(),
+    })
+}
+
+async fn check_workspace_trust(
+    app: &tauri::AppHandle,
+    database: &DomainDatabase,
+    trusted: &TrustedWorkspaces,
+    project_id: &str,
+    operation_id: &str,
+) -> Result<(PathBuf, String, bool), IpcError> {
+    let project_root = fs::canonicalize(project_id).map_err(|_| {
+        terminal_error(
+            "workspace_unavailable",
+            "The security workspace is no longer available.",
+            operation_id,
+        )
+    })?;
+    if !project_root.is_dir() {
+        return Err(terminal_error(
+            "workspace_not_directory",
+            "Security analysis requires a project folder.",
+            operation_id,
+        ));
+    }
+    let canonical_project = project_root.to_string_lossy().into_owned();
+    let mut is_trusted = trusted.contains(&project_root)?;
+    if !is_trusted {
+        let pool = open_domain_database(app, database).await?;
+        let row = sqlx::query("SELECT project_id FROM trusted_workspaces WHERE project_id = ?")
+            .bind(&canonical_project)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|_| {
+                terminal_error(
+                    "trust_read_failed",
+                    "Workspace trust could not be checked.",
+                    operation_id,
+                )
+            })?;
+        is_trusted = row.is_some();
+        if is_trusted {
+            trusted
+                .0
+                .lock()
+                .map_err(|_| {
+                    terminal_error(
+                        "trust_unavailable",
+                        "Workspace trust is temporarily unavailable.",
+                        operation_id,
+                    )
+                })?
+                .insert(canonical_project.clone());
+        }
+    }
+    Ok((project_root, canonical_project, is_trusted))
+}
+
+async fn require_trusted_project(
+    app: &tauri::AppHandle,
+    database: &DomainDatabase,
+    trusted: &TrustedWorkspaces,
+    project_id: &str,
+    operation_id: &str,
+) -> Result<(PathBuf, String), IpcError> {
+    let (project_root, canonical_project, is_trusted) =
+        check_workspace_trust(app, database, trusted, project_id, operation_id).await?;
+    if !is_trusted {
+        return Err(terminal_error(
+            "workspace_not_trusted",
+            "Trust this project before running or reading local security scans.",
+            operation_id,
+        ));
+    }
+    Ok((project_root, canonical_project))
+}
+
+async fn persist_security_scan(
+    pool: &SqlitePool,
+    project_id: &str,
+    scan: &SecurityScanResponse,
+    operation_id: &str,
+) -> Result<(), IpcError> {
+    let warnings_json = serde_json::to_string(&scan.warnings).unwrap_or_else(|_| "[]".to_owned());
+    let opengrep_json =
+        serde_json::to_string(&scan.opengrep).unwrap_or_else(|_| "{\"results\":[]}".to_owned());
+    let trivy_json =
+        serde_json::to_string(&scan.trivy).unwrap_or_else(|_| "{\"Results\":[]}".to_owned());
+    let baseline_opengrep_json = scan
+        .baseline_opengrep
+        .as_ref()
+        .and_then(|value| serde_json::to_string(value).ok());
+    let baseline_trivy_json = scan
+        .baseline_trivy
+        .as_ref()
+        .and_then(|value| serde_json::to_string(value).ok());
+    let review_findings_json =
+        serde_json::to_string(&scan.review_findings).unwrap_or_else(|_| "[]".to_owned());
+    let verification_overrides_json =
+        serde_json::to_string(&scan.verification_overrides).unwrap_or_else(|_| "{}".to_owned());
+
+    sqlx::query(
+        r#"
+        INSERT INTO security_scans (
+            id, project_id, scope, lifecycle,
+            baseline_ref, target_ref, pr_head_ref, pr_target_ref,
+            opengrep_version, trivy_version, snapshot_digest,
+            file_count, total_bytes, baseline_file_count,
+            skipped_symlinks, skipped_submodules, skipped_policy_files,
+            skipped_ignored_files, skipped_oversized_files,
+            warnings_json, opengrep_json, trivy_json,
+            baseline_opengrep_json, baseline_trivy_json,
+            review_findings_json, verification_overrides_json,
+            error_message, started_at, completed_at
+        ) VALUES (
+            ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?,
+            ?, ?,
+            ?, ?, ?,
+            ?, ?,
+            ?, ?,
+            ?, ?, ?
+        )
+        "#,
+    )
+    .bind(&scan.scan_id)
+    .bind(project_id)
+    .bind(&scan.scope)
+    .bind(&scan.lifecycle)
+    .bind(&scan.baseline_ref)
+    .bind(&scan.target_ref)
+    .bind(&scan.pr_head_ref)
+    .bind(&scan.pr_target_ref)
+    .bind(&scan.opengrep_version)
+    .bind(&scan.trivy_version)
+    .bind(&scan.snapshot_digest)
+    .bind(scan.file_count as i64)
+    .bind(scan.total_bytes as i64)
+    .bind(scan.baseline_file_count as i64)
+    .bind(scan.skipped_symlinks as i64)
+    .bind(scan.skipped_submodules as i64)
+    .bind(scan.skipped_policy_files as i64)
+    .bind(scan.skipped_ignored_files as i64)
+    .bind(scan.skipped_oversized_files as i64)
+    .bind(&warnings_json)
+    .bind(&opengrep_json)
+    .bind(&trivy_json)
+    .bind(&baseline_opengrep_json)
+    .bind(&baseline_trivy_json)
+    .bind(&review_findings_json)
+    .bind(&verification_overrides_json)
+    .bind(&scan.error_message)
+    .bind(scan.started_at)
+    .bind(scan.completed_at)
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|_| {
+        terminal_error(
+            "security_scan_persist_failed",
+            "The security scan report could not be saved locally.",
+            operation_id,
+        )
     })
 }
 
@@ -548,65 +1260,26 @@ pub(crate) async fn start_security_scan(
 ) -> Result<SecurityScanResponse, IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION
         || !validate_operation_id(&request.operation_id)
-        || request.scope != "full"
+        || !matches!(
+            request.scope.as_str(),
+            "full" | "changes" | "pull_request" | "latest_commit"
+        )
     {
         return Err(terminal_error(
             "invalid_security_scan_request",
-            "Only a valid Full project scan can run with the current security capabilities.",
+            "Select a valid security scan scope.",
             &request.operation_id,
         ));
     }
-    let project_root = fs::canonicalize(&request.project_id).map_err(|_| {
-        terminal_error(
-            "workspace_unavailable",
-            "The security workspace is no longer available.",
-            &request.operation_id,
-        )
-    })?;
-    if !project_root.is_dir() {
-        return Err(terminal_error(
-            "workspace_not_directory",
-            "Security analysis requires a project folder.",
-            &request.operation_id,
-        ));
-    }
-    let canonical_project = project_root.to_string_lossy().into_owned();
-    let mut is_trusted = trusted.contains(&project_root)?;
-    if !is_trusted {
-        let pool = open_domain_database(&app, &database).await?;
-        let row = sqlx::query("SELECT project_id FROM trusted_workspaces WHERE project_id = ?")
-            .bind(&canonical_project)
-            .fetch_optional(&pool)
-            .await
-            .map_err(|_| {
-                terminal_error(
-                    "trust_read_failed",
-                    "Workspace trust could not be checked.",
-                    &request.operation_id,
-                )
-            })?;
-        is_trusted = row.is_some();
-        if is_trusted {
-            trusted
-                .0
-                .lock()
-                .map_err(|_| {
-                    terminal_error(
-                        "trust_unavailable",
-                        "Workspace trust is temporarily unavailable.",
-                        &request.operation_id,
-                    )
-                })?
-                .insert(canonical_project);
-        }
-    }
-    if !is_trusted {
-        return Err(terminal_error(
-            "workspace_not_trusted",
-            "Trust this project before starting a local security scan.",
-            &request.operation_id,
-        ));
-    }
+    let (project_root, canonical_project) = require_trusted_project(
+        &app,
+        &database,
+        &trusted,
+        &request.project_id,
+        &request.operation_id,
+    )
+    .await?;
+
     let resource_root = app.path().resource_dir().unwrap_or_default();
     let security_root = app
         .path()
@@ -622,7 +1295,7 @@ pub(crate) async fn start_security_scan(
             .ok()
             .as_deref()
             != Some(TRIVY_SHA256)
-        || !rules_path.is_file()
+        || count_original_rules(&rules_path) == 0
         || !security_root.join("trivy-cache/db/trivy.db").is_file()
         || !security_root.join("trivy-cache/db/metadata.json").is_file()
     {
@@ -632,18 +1305,305 @@ pub(crate) async fn start_security_scan(
             &request.operation_id,
         ));
     }
+
+    let started_at = now_ms();
     let operation_id = request.operation_id.clone();
-    tokio::task::spawn_blocking(move || {
-        execute_full_scan(project_root, security_root, rules_path, operation_id)
+    let scan_request = request.clone();
+    let scan_result = tokio::task::spawn_blocking(move || {
+        execute_scan(project_root, security_root, rules_path, scan_request)
     })
     .await
     .map_err(|_| {
         terminal_error(
             "security_scan_interrupted",
             "The security scan was interrupted.",
+            &operation_id,
+        )
+    })?;
+
+    let pool = open_domain_database(&app, &database).await?;
+    match scan_result {
+        Ok(response) => {
+            persist_security_scan(&pool, &canonical_project, &response, &operation_id).await?;
+            Ok(response)
+        }
+        Err(error) => {
+            let failed = SecurityScanResponse {
+                scan_id: operation_id.clone(),
+                scope: request.scope,
+                lifecycle: "failed".to_owned(),
+                baseline_ref: None,
+                target_ref: None,
+                pr_head_ref: request.pr_head_ref,
+                pr_target_ref: request.pr_target_ref,
+                opengrep_version: "2.0.0".to_owned(),
+                trivy_version: "0.76.2".to_owned(),
+                snapshot_digest: String::new(),
+                file_count: 0,
+                total_bytes: 0,
+                baseline_file_count: 0,
+                skipped_symlinks: 0,
+                skipped_submodules: 0,
+                skipped_policy_files: 0,
+                skipped_ignored_files: 0,
+                skipped_oversized_files: 0,
+                opengrep: empty_opengrep_report(),
+                trivy: empty_trivy_report(),
+                baseline_opengrep: None,
+                baseline_trivy: None,
+                review_findings: serde_json::json!([]),
+                verification_overrides: serde_json::json!({}),
+                warnings: Vec::new(),
+                error_message: Some(error.message.clone()),
+                started_at,
+                completed_at: now_ms(),
+            };
+            let _ = persist_security_scan(&pool, &canonical_project, &failed, &operation_id).await;
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn list_security_scans(
+    app: tauri::AppHandle,
+    database: tauri::State<'_, DomainDatabase>,
+    trusted: tauri::State<'_, TrustedWorkspaces>,
+    request: SecurityCapabilitiesRequest,
+) -> Result<Vec<SecurityScanResponse>, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_security_request",
+            "The security history request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let (_, canonical_project) = require_trusted_project(
+        &app,
+        &database,
+        &trusted,
+        &request.project_id,
+        &request.operation_id,
+    )
+    .await?;
+    let pool = open_domain_database(&app, &database).await?;
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            id, scope, lifecycle, baseline_ref, target_ref, pr_head_ref, pr_target_ref,
+            opengrep_version, trivy_version, snapshot_digest,
+            file_count, total_bytes, baseline_file_count,
+            skipped_symlinks, skipped_submodules, skipped_policy_files,
+            skipped_ignored_files, skipped_oversized_files,
+            warnings_json, opengrep_json, trivy_json,
+            baseline_opengrep_json, baseline_trivy_json,
+            review_findings_json, verification_overrides_json,
+            error_message, started_at, completed_at
+        FROM security_scans
+        WHERE project_id = ?
+        ORDER BY completed_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(&canonical_project)
+    .fetch_all(&pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "security_history_read_failed",
+            "Saved security scan history could not be loaded.",
             &request.operation_id,
         )
-    })?
+    })?;
+
+    let mut scans = Vec::with_capacity(rows.len());
+    for row in rows {
+        let warnings: Vec<String> = row
+            .try_get::<String, _>("warnings_json")
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let opengrep: serde_json::Value = row
+            .try_get::<String, _>("opengrep_json")
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(empty_opengrep_report);
+        let trivy: serde_json::Value = row
+            .try_get::<String, _>("trivy_json")
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(empty_trivy_report);
+        let baseline_opengrep: Option<serde_json::Value> = row
+            .try_get::<Option<String>, _>("baseline_opengrep_json")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let baseline_trivy: Option<serde_json::Value> = row
+            .try_get::<Option<String>, _>("baseline_trivy_json")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let review_findings: serde_json::Value = row
+            .try_get::<String, _>("review_findings_json")
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(|| serde_json::json!([]));
+        let verification_overrides: serde_json::Value = row
+            .try_get::<String, _>("verification_overrides_json")
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+
+        scans.push(SecurityScanResponse {
+            scan_id: row.try_get("id").unwrap_or_default(),
+            scope: row.try_get("scope").unwrap_or_default(),
+            lifecycle: row.try_get("lifecycle").unwrap_or_default(),
+            baseline_ref: row.try_get("baseline_ref").ok().flatten(),
+            target_ref: row.try_get("target_ref").ok().flatten(),
+            pr_head_ref: row.try_get("pr_head_ref").ok().flatten(),
+            pr_target_ref: row.try_get("pr_target_ref").ok().flatten(),
+            opengrep_version: row.try_get("opengrep_version").unwrap_or_default(),
+            trivy_version: row.try_get("trivy_version").unwrap_or_default(),
+            snapshot_digest: row.try_get("snapshot_digest").unwrap_or_default(),
+            file_count: row.try_get::<i64, _>("file_count").unwrap_or(0).max(0) as usize,
+            total_bytes: row.try_get::<i64, _>("total_bytes").unwrap_or(0).max(0) as u64,
+            baseline_file_count: row
+                .try_get::<i64, _>("baseline_file_count")
+                .unwrap_or(0)
+                .max(0) as usize,
+            skipped_symlinks: row
+                .try_get::<i64, _>("skipped_symlinks")
+                .unwrap_or(0)
+                .max(0) as usize,
+            skipped_submodules: row
+                .try_get::<i64, _>("skipped_submodules")
+                .unwrap_or(0)
+                .max(0) as usize,
+            skipped_policy_files: row
+                .try_get::<i64, _>("skipped_policy_files")
+                .unwrap_or(0)
+                .max(0) as usize,
+            skipped_ignored_files: row
+                .try_get::<i64, _>("skipped_ignored_files")
+                .unwrap_or(0)
+                .max(0) as usize,
+            skipped_oversized_files: row
+                .try_get::<i64, _>("skipped_oversized_files")
+                .unwrap_or(0)
+                .max(0) as usize,
+            opengrep,
+            trivy,
+            baseline_opengrep,
+            baseline_trivy,
+            review_findings,
+            verification_overrides,
+            warnings,
+            error_message: row.try_get("error_message").ok().flatten(),
+            started_at: row.try_get("started_at").unwrap_or(0),
+            completed_at: row.try_get("completed_at").unwrap_or(0),
+        });
+    }
+    Ok(scans)
+}
+
+#[tauri::command]
+pub(crate) async fn save_security_review_state(
+    app: tauri::AppHandle,
+    database: tauri::State<'_, DomainDatabase>,
+    trusted: tauri::State<'_, TrustedWorkspaces>,
+    request: SecurityReviewSaveRequest,
+) -> Result<(), IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION
+        || !validate_operation_id(&request.operation_id)
+        || !validate_operation_id(&request.scan_id)
+    {
+        return Err(terminal_error(
+            "invalid_security_review_request",
+            "The security review update request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let Some(review_array) = request.review_findings.as_array() else {
+        return Err(terminal_error(
+            "invalid_security_review_request",
+            "Security review findings must be a list.",
+            &request.operation_id,
+        ));
+    };
+    if review_array.len() > 500
+        || review_array.iter().any(|item| {
+            item.get("origin").and_then(serde_json::Value::as_str) != Some("rook_review")
+                || !matches!(
+                    item.get("verification").and_then(serde_json::Value::as_str),
+                    Some("needs_review" | "reviewer_confirmed" | "disputed")
+                )
+        })
+    {
+        return Err(terminal_error(
+            "invalid_security_review_request",
+            "Rook review findings must keep valid review origin and verification state.",
+            &request.operation_id,
+        ));
+    }
+    let Some(overrides_map) = request.verification_overrides.as_object() else {
+        return Err(terminal_error(
+            "invalid_security_review_request",
+            "Finding verification overrides must be a mapping.",
+            &request.operation_id,
+        ));
+    };
+    if overrides_map.len() > 10_000
+        || overrides_map.values().any(|value| {
+            !matches!(
+                value.as_str(),
+                Some("scanner_reported" | "needs_review" | "reviewer_confirmed" | "disputed")
+            )
+        })
+    {
+        return Err(terminal_error(
+            "invalid_security_review_request",
+            "Finding verification overrides contain an unsupported state.",
+            &request.operation_id,
+        ));
+    }
+    let (_, canonical_project) = require_trusted_project(
+        &app,
+        &database,
+        &trusted,
+        &request.project_id,
+        &request.operation_id,
+    )
+    .await?;
+    let pool = open_domain_database(&app, &database).await?;
+    let review_json =
+        serde_json::to_string(&request.review_findings).unwrap_or_else(|_| "[]".to_owned());
+    let overrides_json =
+        serde_json::to_string(&request.verification_overrides).unwrap_or_else(|_| "{}".to_owned());
+    let result = sqlx::query(
+        "UPDATE security_scans SET review_findings_json = ?, verification_overrides_json = ? WHERE id = ? AND project_id = ?",
+    )
+    .bind(review_json)
+    .bind(overrides_json)
+    .bind(&request.scan_id)
+    .bind(&canonical_project)
+    .execute(&pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "security_review_save_failed",
+            "Security review updates could not be saved.",
+            &request.operation_id,
+        )
+    })?;
+    if result.rows_affected() == 0 {
+        return Err(terminal_error(
+            "security_scan_missing",
+            "The selected security scan was not found for this project.",
+            &request.operation_id,
+        ));
+    }
+    Ok(())
 }
 
 fn sanitize_trivy_output(
@@ -1036,51 +1996,14 @@ pub(crate) async fn get_security_capabilities(
             &request.operation_id,
         ));
     }
-    let project = fs::canonicalize(&request.project_id).map_err(|_| {
-        terminal_error(
-            "workspace_unavailable",
-            "The security workspace is no longer available.",
-            &request.operation_id,
-        )
-    })?;
-    if !project.is_dir() {
-        return Err(terminal_error(
-            "workspace_not_directory",
-            "Security analysis requires a project folder.",
-            &request.operation_id,
-        ));
-    }
-
-    let canonical_project = project.to_string_lossy().into_owned();
-    let mut is_trusted = trusted.contains(&project)?;
-    if !is_trusted {
-        let pool = open_domain_database(&app, &database).await?;
-        let row = sqlx::query("SELECT project_id FROM trusted_workspaces WHERE project_id = ?")
-            .bind(&canonical_project)
-            .fetch_optional(&pool)
-            .await
-            .map_err(|_| {
-                terminal_error(
-                    "trust_read_failed",
-                    "Workspace trust could not be checked.",
-                    &request.operation_id,
-                )
-            })?;
-        is_trusted = row.is_some();
-        if is_trusted {
-            trusted
-                .0
-                .lock()
-                .map_err(|_| {
-                    terminal_error(
-                        "trust_unavailable",
-                        "Workspace trust is temporarily unavailable.",
-                        &request.operation_id,
-                    )
-                })?
-                .insert(canonical_project);
-        }
-    }
+    let (project, _, is_trusted) = check_workspace_trust(
+        &app,
+        &database,
+        &trusted,
+        &request.project_id,
+        &request.operation_id,
+    )
+    .await?;
 
     let resource_root = app.path().resource_dir().unwrap_or_default();
     let security_root = app
@@ -1088,10 +2011,18 @@ pub(crate) async fn get_security_capabilities(
         .app_data_dir()
         .unwrap_or_default()
         .join("security");
+    let runtime_dir = security_root.join("runtime");
     let opengrep_path = pinned_asset_path(&security_root, "opengrep");
     let trivy_path = pinned_asset_path(&security_root, "trivy");
     let rules_path = resource_root.join("security").join("rules.yaml");
+    let rules_count = count_original_rules(&rules_path);
     let database_path = security_root.join("trivy-cache").join("db");
+    let (rook_available, rook_reason) =
+        match rook_runtime::resolve_rook_runtime_for_launch(&app, &request.operation_id) {
+            Ok(_) => (true, None),
+            Err(error) => (false, Some(error.message)),
+        };
+    let branch_info = snapshot::list_git_branches(&project);
 
     Ok(SecurityCapabilities {
         opengrep: engine_capability(
@@ -1103,9 +2034,18 @@ pub(crate) async fn get_security_capabilities(
             hash_file(&trivy_path).ok().as_deref() == Some(TRIVY_SHA256),
         ),
         platform_supported: cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        rules_available: rules_path.is_file(),
+        rules_available: rules_count > 0,
+        rules_count,
+        opengrep_license_available: runtime_dir.join("OPENGREP-LICENSE").is_file(),
+        trivy_license_available: runtime_dir.join("TRIVY-LICENSE").is_file(),
         database_available: database_path.join("trivy.db").is_file()
             && database_path.join("metadata.json").is_file(),
+        rook_available,
+        rook_reason,
+        rook_isolation_enforced: true,
+        git_branch: branch_info.current_branch,
+        git_branches: branch_info.branches,
+        default_target_branch: branch_info.default_target_branch,
         network_required: false,
         trust_required: !is_trusted,
     })
@@ -1210,5 +2150,25 @@ mod security_tests {
             "results": []
         });
         assert!(sanitize_opengrep_output(raw, Path::new("/private/snapshot")).is_err());
+    }
+
+    #[test]
+    fn original_rules_pack_validates_laplace_header_and_rule_count() {
+        let dir = std::env::temp_dir().join(format!("laplace-rules-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let valid = dir.join("rules.yaml");
+        fs::write(
+            &valid,
+            "# Laplace-authored original rules.\nrules:\n  - id: laplace.js.eval\n  - id: laplace.js.fn\n",
+        )
+        .unwrap();
+        assert_eq!(count_original_rules(&valid), 2);
+
+        let third_party = dir.join("third_party.yaml");
+        fs::write(&third_party, "rules:\n  - id: external.rule\n").unwrap();
+        assert_eq!(count_original_rules(&third_party), 0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

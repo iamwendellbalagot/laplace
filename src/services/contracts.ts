@@ -1010,6 +1010,12 @@ export interface SearchProjectResponse {
 
 export type SecurityEngineStatus = "available" | "missing" | "unsupported";
 
+export type SecurityScanScope =
+  | "full"
+  | "changes"
+  | "pull_request"
+  | "latest_commit";
+
 export interface SecurityEngineCapability {
   engine: "opengrep" | "trivy";
   status: SecurityEngineStatus;
@@ -1021,9 +1027,49 @@ export interface SecurityCapabilities {
   trivy: SecurityEngineCapability;
   platformSupported: boolean;
   rulesAvailable: boolean;
+  rulesCount?: number;
+  opengrepLicenseAvailable?: boolean;
+  trivyLicenseAvailable?: boolean;
   databaseAvailable: boolean;
+  rookAvailable?: boolean;
+  rookReason?: string | null;
+  rookIsolationEnforced?: boolean;
+  gitBranch?: string | null;
+  gitBranches?: string[];
+  defaultTargetBranch?: string | null;
   networkRequired: boolean;
   trustRequired: boolean;
+}
+
+export interface SecurityScanRecord {
+  scanId: string;
+  scope: SecurityScanScope;
+  lifecycle: "completed" | "failed";
+  baselineRef: string | null;
+  targetRef: string | null;
+  prHeadRef: string | null;
+  prTargetRef: string | null;
+  opengrepVersion: string;
+  trivyVersion: string;
+  snapshotDigest: string;
+  fileCount: number;
+  totalBytes: number;
+  baselineFileCount: number;
+  skippedSymlinks: number;
+  skippedSubmodules: number;
+  skippedPolicyFiles: number;
+  skippedIgnoredFiles: number;
+  skippedOversizedFiles: number;
+  opengrep: unknown;
+  trivy: unknown;
+  baselineOpengrep: unknown | null;
+  baselineTrivy: unknown | null;
+  reviewFindings: unknown[];
+  verificationOverrides: Record<string, string>;
+  warnings: string[];
+  errorMessage: string | null;
+  startedAt: number;
+  completedAt: number;
 }
 
 export interface ProjectSymbolEntry {

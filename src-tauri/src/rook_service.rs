@@ -78,19 +78,25 @@ pub(crate) fn ephemeral_rook_session_dir(session_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("laplace-rook-ephemeral-{session_id}"))
 }
 
+pub(crate) fn isolated_rook_review_dir(session_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("laplace-rook-security-{session_id}"))
+}
+
 pub(crate) fn cleanup_ephemeral_rook_session_dir(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
 pub(crate) struct RookProcess {
     pub(crate) child: std::process::Child,
-    pub(crate) stdin: std::process::ChildStdin,
+    pub(crate) stdin: Arc<Mutex<std::process::ChildStdin>>,
     pub(crate) pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<serde_json::Value>>>>,
     pub(crate) next_request: Arc<AtomicU64>,
     pub(crate) pending_auth_logins: HashSet<String>,
     pub(crate) workspace_path: PathBuf,
     pub(crate) session_storage: bool,
     pub(crate) ephemeral_session_dir: Option<PathBuf>,
+    pub(crate) isolated_review_dir: Option<PathBuf>,
+    pub(crate) isolated_review: bool,
     pub(crate) mode: RookMode,
     pub(crate) active_run: Arc<AtomicBool>,
 }
@@ -109,6 +115,9 @@ impl Drop for RookProcesses {
                     }
                     let _ = process.child.kill();
                     if let Some(dir) = process.ephemeral_session_dir.take() {
+                        cleanup_ephemeral_rook_session_dir(&dir);
+                    }
+                    if let Some(dir) = process.isolated_review_dir.take() {
                         cleanup_ephemeral_rook_session_dir(&dir);
                     }
                 }
@@ -138,11 +147,13 @@ impl RookProcesses {
                     operation_id,
                 )
             })?;
-            let _ = writeln!(
-                process.stdin,
-                "{}",
-                serde_json::json!({"jsonrpc":"2.0","id":99,"method":"shutdown"})
-            );
+            if let Ok(mut stdin) = process.stdin.lock() {
+                let _ = writeln!(
+                    stdin,
+                    "{}",
+                    serde_json::json!({"jsonrpc":"2.0","id":99,"method":"shutdown"})
+                );
+            }
             if let Ok(mut pending) = process.pending.lock() {
                 pending.clear();
             }
@@ -152,6 +163,9 @@ impl RookProcesses {
             }
             let _ = process.child.kill();
             if let Some(dir) = process.ephemeral_session_dir.take() {
+                cleanup_ephemeral_rook_session_dir(&dir);
+            }
+            if let Some(dir) = process.isolated_review_dir.take() {
                 cleanup_ephemeral_rook_session_dir(&dir);
             }
         }
@@ -201,6 +215,8 @@ pub(crate) struct RookRequest {
     pub(crate) worktree_path: Option<String>,
     #[serde(default)]
     pub(crate) ephemeral: bool,
+    #[serde(default)]
+    pub(crate) isolated_review: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -625,6 +641,16 @@ pub(crate) async fn start_rook_build(
     start_rook_session(app, processes, database, trusted, request, RookMode::Build).await
 }
 
+pub(crate) fn validate_rook_request_flags(request: &RookRequest, mode: RookMode) -> bool {
+    if request.ephemeral && mode != RookMode::Ask {
+        return false;
+    }
+    if request.isolated_review && (!request.ephemeral || mode != RookMode::Ask) {
+        return false;
+    }
+    true
+}
+
 pub(crate) async fn start_rook_session(
     app: tauri::AppHandle,
     processes: tauri::State<'_, RookProcesses>,
@@ -636,7 +662,7 @@ pub(crate) async fn start_rook_session(
     if request.schema_version != IPC_SCHEMA_VERSION
         || !validate_operation_id(&request.operation_id)
         || !validate_operation_id(&request.session_id)
-        || (request.ephemeral && mode != RookMode::Ask)
+        || !validate_rook_request_flags(&request, mode)
     {
         return Err(terminal_error(
             "invalid_rook_request",
@@ -688,22 +714,55 @@ pub(crate) async fn start_rook_session(
             ));
         }
     }
-    let effective_root = match request.worktree_path.as_deref() {
-        Some(wt) if !wt.trim().is_empty() => {
-            git_service::resolve_candidate_worktree_path(&app, &root, wt, &request.operation_id)?
-        }
-        _ => root.clone(),
-    };
-    let runtime = rook_runtime::resolve_rook_runtime_for_launch(&app, &request.operation_id)?;
-    struct EphemeralDirCleanup(Option<PathBuf>);
+    struct EphemeralDirCleanup(Option<PathBuf>, Option<PathBuf>);
     impl Drop for EphemeralDirCleanup {
         fn drop(&mut self) {
             if let Some(dir) = self.0.take() {
                 cleanup_ephemeral_rook_session_dir(&dir);
             }
+            if let Some(dir) = self.1.take() {
+                cleanup_ephemeral_rook_session_dir(&dir);
+            }
         }
     }
-    let mut ephemeral_cleanup = EphemeralDirCleanup(None);
+    let mut ephemeral_cleanup = EphemeralDirCleanup(None, None);
+    let effective_root = if request.isolated_review {
+        let isolated_dir = isolated_rook_review_dir(&request.session_id);
+        fs::create_dir_all(&isolated_dir).map_err(|_| {
+            terminal_error(
+                "rook_isolation_unavailable",
+                "Laplace could not prepare an isolated review directory for Rook.",
+                &request.operation_id,
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&isolated_dir, fs::Permissions::from_mode(0o700)).map_err(
+                |_| {
+                    cleanup_ephemeral_rook_session_dir(&isolated_dir);
+                    terminal_error(
+                        "rook_isolation_unavailable",
+                        "Laplace could not secure the isolated review directory for Rook.",
+                        &request.operation_id,
+                    )
+                },
+            )?;
+        }
+        ephemeral_cleanup.1 = Some(isolated_dir.clone());
+        isolated_dir
+    } else {
+        match request.worktree_path.as_deref() {
+            Some(wt) if !wt.trim().is_empty() => git_service::resolve_candidate_worktree_path(
+                &app,
+                &root,
+                wt,
+                &request.operation_id,
+            )?,
+            _ => root.clone(),
+        }
+    };
+    let runtime = rook_runtime::resolve_rook_runtime_for_launch(&app, &request.operation_id)?;
     let workspace_sessions_dir = if request.ephemeral {
         let dir = ephemeral_rook_session_dir(&request.session_id);
         ephemeral_cleanup.0 = Some(dir.clone());
@@ -912,10 +971,26 @@ pub(crate) async fn start_rook_session(
     let pending_events = Arc::clone(&pending);
     let active_run_events = Arc::clone(&active_run);
     let event_workspace_path = effective_root.clone();
+    let isolated_review = request.isolated_review;
+    let stdin = Arc::new(Mutex::new(stdin));
+    let reader_stdin = Arc::clone(&stdin);
     std::thread::spawn(move || {
         let mut line = String::new();
         while std::io::BufRead::read_line(&mut stdout, &mut line).unwrap_or(0) > 0 {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+                if isolated_review && value["method"] == "session/request_permission" {
+                    if let Some(permission_id) = value["id"].as_str() {
+                        if let Ok(mut stdin_guard) = reader_stdin.lock() {
+                            let _ = writeln!(
+                                stdin_guard,
+                                "{}",
+                                serde_json::json!({"jsonrpc":"2.0","id":permission_id,"result":{"choice":"deny"}})
+                            );
+                        }
+                    }
+                    line.clear();
+                    continue;
+                }
                 if value["method"] == "session/update" {
                     if value["params"]["event"]["type"] == "run_settled" {
                         active_run_events.store(false, Ordering::SeqCst);
@@ -1016,6 +1091,7 @@ pub(crate) async fn start_rook_session(
             .cloned(),
     };
     let ephemeral_session_dir = ephemeral_cleanup.0.take();
+    let isolated_review_dir = ephemeral_cleanup.1.take();
     processes
         .0
         .lock()
@@ -1037,6 +1113,8 @@ pub(crate) async fn start_rook_session(
                 workspace_path: effective_root.clone(),
                 session_storage: host_session_storage,
                 ephemeral_session_dir,
+                isolated_review_dir,
+                isolated_review: request.isolated_review,
                 mode,
                 active_run,
             })),
@@ -1244,7 +1322,7 @@ pub(crate) async fn prompt_rook_ask(
         .workspace_path
         .clone();
     validate_workspace_provider_config(&workspace_path)?;
-    let mut process = process.lock().map_err(|_| {
+    let process = process.lock().map_err(|_| {
         terminal_error(
             "rook_busy",
             "This Rook session is temporarily unavailable.",
@@ -1271,7 +1349,21 @@ pub(crate) async fn prompt_rook_ask(
     if process.mode == RookMode::Build {
         write_dev_rook_build_hmr_guard(&process.workspace_path, true);
     }
-    if writeln!(process.stdin, "{}", prompt).is_err() {
+    if writeln!(
+        process
+            .stdin
+            .lock()
+            .map_err(|_| terminal_error(
+                "rook_busy",
+                "This Rook session is temporarily unavailable.",
+                &request.operation_id,
+            ))?
+            .by_ref(),
+        "{}",
+        prompt
+    )
+    .is_err()
+    {
         process.active_run.store(false, Ordering::SeqCst);
         if process.mode == RookMode::Build {
             write_dev_rook_build_hmr_guard(&process.workspace_path, false);
@@ -1340,14 +1432,20 @@ pub(crate) async fn cancel_rook_ask(
             &request.operation_id,
         )
     })?;
-    let mut process = process.lock().map_err(|_| {
+    let process = process.lock().map_err(|_| {
         terminal_error(
             "rook_busy",
             "This Rook session is temporarily unavailable.",
             &request.operation_id,
         )
     })?;
-    let stdin = &mut process.stdin;
+    let mut stdin = process.stdin.lock().map_err(|_| {
+        terminal_error(
+            "rook_busy",
+            "This Rook session is temporarily unavailable.",
+            &request.operation_id,
+        )
+    })?;
     writeln!(
         stdin,
         "{}",
@@ -1404,14 +1502,27 @@ pub(crate) async fn respond_rook_permission(
             &request.operation_id,
         )
     })?;
-    let mut process = process.lock().map_err(|_| {
+    let process = process.lock().map_err(|_| {
         terminal_error(
             "rook_busy",
             "This Rook session is temporarily unavailable.",
             &request.operation_id,
         )
     })?;
-    let stdin = &mut process.stdin;
+    if process.isolated_review {
+        return Err(terminal_error(
+            "rook_isolated_review_denied",
+            "External access permissions cannot be granted in isolated security review mode.",
+            &request.operation_id,
+        ));
+    }
+    let mut stdin = process.stdin.lock().map_err(|_| {
+        terminal_error(
+            "rook_busy",
+            "This Rook session is temporarily unavailable.",
+            &request.operation_id,
+        )
+    })?;
     writeln!(
         stdin,
         "{}",
@@ -1473,7 +1584,7 @@ pub(crate) async fn rook_provider_request(
                 &request.operation_id,
             )
         })?;
-        let mut process = process.lock().map_err(|_| {
+        let process = process.lock().map_err(|_| {
             terminal_error(
                 "rook_busy",
                 "This Rook session is temporarily unavailable.",
@@ -1492,8 +1603,15 @@ pub(crate) async fn rook_provider_request(
         if !process.pending_auth_logins.contains(login_id) {
             return Ok(serde_json::json!({"accepted":false}));
         }
+        let mut stdin = process.stdin.lock().map_err(|_| {
+            terminal_error(
+                "rook_busy",
+                "This Rook session is temporarily unavailable.",
+                &request.operation_id,
+            )
+        })?;
         writeln!(
-            process.stdin,
+            stdin,
             "{}",
             serde_json::json!({"jsonrpc":"2.0","id":id,"method":"provider/auth_cancel","params":params})
         )
@@ -1573,7 +1691,12 @@ pub(crate) async fn rook_provider_request(
         }
         let message =
             serde_json::json!({"jsonrpc":"2.0","id":id,"method":request.method,"params":params});
-        if writeln!(process.stdin, "{message}").is_err() {
+        let write_failed = process
+            .stdin
+            .lock()
+            .map(|mut stdin| writeln!(stdin, "{message}").is_err())
+            .unwrap_or(true);
+        if write_failed {
             if request.method == "session/prompt" {
                 process.active_run.store(false, Ordering::SeqCst);
                 if process.mode == RookMode::Build {
@@ -1720,13 +1843,25 @@ pub(crate) async fn respond_rook_auth_prompt(
         )
     })?;
     process.pending_auth_logins.insert(login_id);
-    let result = writeln!(process.stdin, "{encoded}").map_err(|_| {
-        terminal_error(
-            "rook_protocol_failed",
-            "The sign-in response could not be sent.",
-            &request.operation_id,
-        )
-    });
+    let result = process
+        .stdin
+        .lock()
+        .map_err(|_| {
+            terminal_error(
+                "rook_busy",
+                "This Rook session is temporarily unavailable.",
+                &request.operation_id,
+            )
+        })
+        .and_then(|mut stdin| {
+            writeln!(stdin, "{encoded}").map_err(|_| {
+                terminal_error(
+                    "rook_protocol_failed",
+                    "The sign-in response could not be sent.",
+                    &request.operation_id,
+                )
+            })
+        });
     request.value.clear();
     result
 }
@@ -1813,5 +1948,22 @@ mod rook_build_hmr_guard_tests {
 
         cleanup_ephemeral_rook_session_dir(&dir);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn isolated_review_requires_ephemeral_ask_mode() {
+        let mut req = RookRequest {
+            schema_version: IPC_SCHEMA_VERSION,
+            operation_id: "op-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            workspace_id: "/tmp".to_owned(),
+            worktree_path: None,
+            ephemeral: false,
+            isolated_review: true,
+        };
+        assert!(!validate_rook_request_flags(&req, RookMode::Ask));
+        req.ephemeral = true;
+        assert!(!validate_rook_request_flags(&req, RookMode::Build));
+        assert!(validate_rook_request_flags(&req, RookMode::Ask));
     }
 }

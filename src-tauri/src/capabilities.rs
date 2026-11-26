@@ -715,7 +715,7 @@ async fn send_rook_workspace_rpc(
     };
 
     let (id, receiver) = {
-        let mut guard = process.lock().map_err(|_| {
+        let guard = process.lock().map_err(|_| {
             terminal_error(
                 "rook_busy",
                 "Rook session is temporarily unavailable.",
@@ -741,7 +741,12 @@ async fn send_rook_workspace_rpc(
             "method": method,
             "params": params,
         });
-        if writeln!(guard.stdin, "{message}").is_err() {
+        let write_failed = guard
+            .stdin
+            .lock()
+            .map(|mut stdin| writeln!(stdin, "{message}").is_err())
+            .unwrap_or(true);
+        if write_failed {
             let _ = guard.pending.lock().map(|mut m| m.remove(&id));
             return Err(terminal_error(
                 "rook_protocol_failed",

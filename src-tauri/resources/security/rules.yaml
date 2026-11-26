@@ -15,3 +15,33 @@ rules:
       cwe: "CWE-95"
       technology:
         - javascript
+  - id: laplace.javascript.dynamic-function-constructor
+    message: Constructing functions from strings can execute attacker-controlled JavaScript.
+    severity: ERROR
+    languages:
+      - javascript
+      - typescript
+    pattern: new Function(...)
+    metadata:
+      category: security
+      confidence: high
+      security_severity: medium
+      cwe: "CWE-95"
+      technology:
+        - javascript
+  - id: laplace.javascript.child-process-shell-exec
+    message: Shell execution via child_process.exec or execSync can allow command injection if arguments are unvalidated.
+    severity: ERROR
+    languages:
+      - javascript
+      - typescript
+    pattern-either:
+      - pattern: exec($CMD, ...)
+      - pattern: execSync($CMD, ...)
+    metadata:
+      category: security
+      confidence: medium
+      security_severity: high
+      cwe: "CWE-78"
+      technology:
+        - javascript

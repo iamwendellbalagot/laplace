@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) const EXPECTED_SCHEMA_VERSION: i64 = 9;
+pub(crate) const EXPECTED_SCHEMA_VERSION: i64 = 10;
 const MAX_RETAINED_BACKUPS: usize = 3;
 
 fn backup_dir_for(db_path: &Path) -> PathBuf {

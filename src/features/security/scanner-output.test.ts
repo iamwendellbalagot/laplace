@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  applySecurityReviewState,
+  classifySecurityComparison,
+  formatSecurityReportJson,
+  formatSecurityReportMarkdown,
   normalizeOpengrepReport,
   normalizeTrivyReport,
 } from "./scanner-output";
+import { summarizeSecurityFindings } from "./security-domain";
+import type { SecurityScanRecord } from "../../services/contracts";
 
 describe("scanner output normalization", () => {
   it("preserves Opengrep security metadata but not generic engine severity or source snippets", () => {
@@ -150,5 +156,144 @@ describe("scanner output normalization", () => {
     expect(trivy.warnings).toHaveLength(1);
     expect(malformed.findings).toEqual([]);
     expect(malformed.warnings).toHaveLength(1);
+  });
+
+  it("classifies introduced, existing, and resolved findings across comparison scopes", () => {
+    const compared = classifySecurityComparison({
+      scope: "changes",
+      projectRoot: "/workspace",
+      baselineOpengrep: {
+        results: [
+          {
+            check_id: "laplace.eval",
+            path: "/workspace/src/existing.ts",
+            start: { line: 4 },
+            extra: {
+              message: "Dynamic code evaluation",
+              metadata: { security_severity: "medium" },
+            },
+          },
+          {
+            check_id: "laplace.eval",
+            path: "/workspace/src/fixed.ts",
+            start: { line: 9 },
+            extra: {
+              message: "Dynamic code evaluation",
+              metadata: { security_severity: "medium" },
+            },
+          },
+        ],
+      },
+      baselineTrivy: { Results: [] },
+      targetOpengrep: {
+        results: [
+          {
+            check_id: "laplace.eval",
+            path: "/workspace/src/existing.ts",
+            start: { line: 12 },
+            extra: {
+              message: "Dynamic code evaluation",
+              metadata: { security_severity: "medium" },
+            },
+          },
+          {
+            check_id: "laplace.eval",
+            path: "/workspace/src/new.ts",
+            start: { line: 2 },
+            extra: {
+              message: "Dynamic code evaluation",
+              metadata: { security_severity: "medium" },
+            },
+          },
+        ],
+      },
+      targetTrivy: { Results: [] },
+    });
+
+    const byPath = new Map(
+      compared.findings.map((item) => [item.path, item.classification]),
+    );
+    expect(byPath.get("src/existing.ts")).toBe("existing");
+    expect(byPath.get("src/new.ts")).toBe("introduced");
+    expect(byPath.get("src/fixed.ts")).toBe("resolved");
+  });
+
+  it("applies persisted review overrides and formats sanitized exports", () => {
+    const base = classifySecurityComparison({
+      scope: "full",
+      projectRoot: "/workspace",
+      targetOpengrep: {
+        results: [
+          {
+            check_id: "laplace.eval",
+            path: "/workspace/src/app.ts",
+            start: { line: 3 },
+            extra: {
+              message: "Dynamic code evaluation",
+              metadata: { security_severity: "medium" },
+            },
+          },
+        ],
+      },
+      targetTrivy: { Results: [] },
+    });
+
+    const combined = applySecurityReviewState(
+      base.findings,
+      [
+        {
+          id: "rook-1",
+          origin: "rook_review",
+          category: "source",
+          title: "Unvalidated handler input",
+          severity: "high",
+          verification: "needs_review",
+        },
+      ],
+      { [base.findings[0].id]: "reviewer_confirmed" },
+    );
+
+    expect(combined).toHaveLength(2);
+    expect(combined[0].verification).toBe("reviewer_confirmed");
+    expect(combined[1].origin).toBe("rook_review");
+    expect(combined[1].verification).toBe("needs_review");
+
+    const scanRecord: SecurityScanRecord = {
+      scanId: "scan-1",
+      scope: "full",
+      lifecycle: "completed",
+      baselineRef: null,
+      targetRef: "WORKING_TREE",
+      prHeadRef: null,
+      prTargetRef: null,
+      opengrepVersion: "2.0.0",
+      trivyVersion: "0.76.2",
+      snapshotDigest: "abcd",
+      fileCount: 1,
+      totalBytes: 128,
+      baselineFileCount: 0,
+      skippedSymlinks: 0,
+      skippedSubmodules: 0,
+      skippedPolicyFiles: 0,
+      skippedIgnoredFiles: 0,
+      skippedOversizedFiles: 0,
+      opengrep: { results: [] },
+      trivy: { Results: [] },
+      baselineOpengrep: null,
+      baselineTrivy: null,
+      reviewFindings: [],
+      verificationOverrides: {},
+      warnings: [],
+      errorMessage: null,
+      startedAt: 1,
+      completedAt: 2,
+    };
+    const summary = summarizeSecurityFindings(combined);
+    expect(formatSecurityReportJson(scanRecord, combined, summary)).toContain(
+      "Unvalidated handler input",
+    );
+    expect(
+      formatSecurityReportMarkdown(scanRecord, combined, summary),
+    ).toContain("Detection is not certification");
   });
 });
