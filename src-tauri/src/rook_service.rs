@@ -74,6 +74,14 @@ impl RookMode {
 #[derive(Default)]
 pub(crate) struct RookProcesses(pub(crate) Mutex<HashMap<String, Arc<Mutex<RookProcess>>>>);
 
+pub(crate) fn ephemeral_rook_session_dir(session_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("laplace-rook-ephemeral-{session_id}"))
+}
+
+pub(crate) fn cleanup_ephemeral_rook_session_dir(dir: &Path) {
+    let _ = fs::remove_dir_all(dir);
+}
+
 pub(crate) struct RookProcess {
     pub(crate) child: std::process::Child,
     pub(crate) stdin: std::process::ChildStdin,
@@ -82,6 +90,7 @@ pub(crate) struct RookProcess {
     pub(crate) pending_auth_logins: HashSet<String>,
     pub(crate) workspace_path: PathBuf,
     pub(crate) session_storage: bool,
+    pub(crate) ephemeral_session_dir: Option<PathBuf>,
     pub(crate) mode: RookMode,
     pub(crate) active_run: Arc<AtomicBool>,
 }
@@ -99,6 +108,9 @@ impl Drop for RookProcesses {
                         write_dev_rook_build_hmr_guard(&process.workspace_path, false);
                     }
                     let _ = process.child.kill();
+                    if let Some(dir) = process.ephemeral_session_dir.take() {
+                        cleanup_ephemeral_rook_session_dir(&dir);
+                    }
                 }
             }
         }
@@ -139,6 +151,9 @@ impl RookProcesses {
                 write_dev_rook_build_hmr_guard(&process.workspace_path, false);
             }
             let _ = process.child.kill();
+            if let Some(dir) = process.ephemeral_session_dir.take() {
+                cleanup_ephemeral_rook_session_dir(&dir);
+            }
         }
         Ok(())
     }
@@ -184,6 +199,8 @@ pub(crate) struct RookRequest {
     pub(crate) workspace_id: String,
     #[serde(default)]
     pub(crate) worktree_path: Option<String>,
+    #[serde(default)]
+    pub(crate) ephemeral: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -619,6 +636,7 @@ pub(crate) async fn start_rook_session(
     if request.schema_version != IPC_SCHEMA_VERSION
         || !validate_operation_id(&request.operation_id)
         || !validate_operation_id(&request.session_id)
+        || (request.ephemeral && mode != RookMode::Ask)
     {
         return Err(terminal_error(
             "invalid_rook_request",
@@ -677,17 +695,32 @@ pub(crate) async fn start_rook_session(
         _ => root.clone(),
     };
     let runtime = rook_runtime::resolve_rook_runtime_for_launch(&app, &request.operation_id)?;
-    let app_data_dir = app.path().app_data_dir().map_err(|_| {
-        terminal_error(
-            "rook_session_path_unavailable",
-            "Laplace could not locate local Rook session storage.",
-            &request.operation_id,
-        )
-    })?;
-    let workspace_sessions_dir = app_data_dir.join("rook-sessions").join(format!(
-        "{:x}",
-        Sha256::digest(effective_root.to_string_lossy().as_bytes())
-    ));
+    struct EphemeralDirCleanup(Option<PathBuf>);
+    impl Drop for EphemeralDirCleanup {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.take() {
+                cleanup_ephemeral_rook_session_dir(&dir);
+            }
+        }
+    }
+    let mut ephemeral_cleanup = EphemeralDirCleanup(None);
+    let workspace_sessions_dir = if request.ephemeral {
+        let dir = ephemeral_rook_session_dir(&request.session_id);
+        ephemeral_cleanup.0 = Some(dir.clone());
+        dir
+    } else {
+        let app_data_dir = app.path().app_data_dir().map_err(|_| {
+            terminal_error(
+                "rook_session_path_unavailable",
+                "Laplace could not locate local Rook session storage.",
+                &request.operation_id,
+            )
+        })?;
+        app_data_dir.join("rook-sessions").join(format!(
+            "{:x}",
+            Sha256::digest(effective_root.to_string_lossy().as_bytes())
+        ))
+    };
     fs::create_dir_all(&workspace_sessions_dir).map_err(|_| {
         terminal_error(
             "rook_session_path_unavailable",
@@ -759,7 +792,8 @@ pub(crate) async fn start_rook_session(
             return Err(error);
         }
     };
-    let host_session_storage = result["capabilities"]["hostSessionStorage"] == true;
+    let host_session_storage =
+        !request.ephemeral && result["capabilities"]["hostSessionStorage"] == true;
     let mut session_summaries = serde_json::json!([]);
     let (active_session_id, history_messages) = if host_session_storage {
         let pool = open_domain_database(&app, &database).await?;
@@ -981,6 +1015,7 @@ pub(crate) async fn start_rook_session(
             .filter(|value| !value.is_null())
             .cloned(),
     };
+    let ephemeral_session_dir = ephemeral_cleanup.0.take();
     processes
         .0
         .lock()
@@ -1001,6 +1036,7 @@ pub(crate) async fn start_rook_session(
                 pending_auth_logins: HashSet::new(),
                 workspace_path: effective_root.clone(),
                 session_storage: host_session_storage,
+                ephemeral_session_dir,
                 mode,
                 active_run,
             })),
@@ -1761,5 +1797,21 @@ mod rook_build_hmr_guard_tests {
         assert_eq!(inactive_json["endedAtMs"], 2_500);
 
         let _ = fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn ephemeral_session_dir_is_isolated_and_cleaned_up() {
+        let session_id = format!("test-{}-{}", std::process::id(), now_ms());
+        let dir = ephemeral_rook_session_dir(&session_id);
+        assert!(dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("laplace-rook-ephemeral-")));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("session.json"), b"{}").unwrap();
+        assert!(dir.exists());
+
+        cleanup_ephemeral_rook_session_dir(&dir);
+        assert!(!dir.exists());
     }
 }

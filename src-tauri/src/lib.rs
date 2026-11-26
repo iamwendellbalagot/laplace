@@ -2268,6 +2268,7 @@ mod rook_start_tests {
                 pending_auth_logins: HashSet::new(),
                 workspace_path: workspace.clone(),
                 session_storage: false,
+                ephemeral_session_dir: None,
                 mode: RookMode::Build,
                 active_run: Arc::clone(&active_run),
             })),

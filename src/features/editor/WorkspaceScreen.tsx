@@ -28,6 +28,7 @@ import {
   type RightPanelTab,
 } from "../../state/app-store";
 import { useRookStore } from "../../state/rook-store";
+import { useXRayStore } from "../../state/xray-store";
 import type { EditorDocument } from "../../state/workspace-store";
 import { GitPanel } from "../git/GitPanel";
 import { RookPanel } from "../rook/RookPanel";
@@ -38,6 +39,8 @@ import {
   summarizeVerification,
 } from "../verify/VerifyDrawerPanel";
 import type { RevealTarget } from "./CodeEditor";
+import { FileXRayOverlay } from "./FileXRayOverlay";
+import { findActiveBlockForLine, xrayDocKey } from "./file-xray";
 import type {
   EditorCursorState,
   EditorSelection,
@@ -759,6 +762,8 @@ export function WorkspaceScreen({
   onRookBuildTargetChange,
   onApplyWorktree,
   onDiscardWorktree,
+  xrayTriggerNonce = 0,
+  onConfigureRookModel,
 }: {
   service: AppService;
   preferences: UiPreferences;
@@ -876,7 +881,10 @@ export function WorkspaceScreen({
   ) => Promise<void> | void;
   onApplyWorktree?: () => Promise<void>;
   onDiscardWorktree?: () => Promise<void>;
+  xrayTriggerNonce?: number;
+  onConfigureRookModel?: () => void;
 }) {
+  const xrayEntries = useXRayStore((s) => s.entries);
   const leftSidebarTab = useAppStore((s) => s.leftSidebarTab);
   const setLeftSidebarTab = useAppStore((s) => s.setLeftSidebarTab);
   const searchFocusNonce = useAppStore((s) => s.searchFocusNonce);
@@ -1137,6 +1145,40 @@ export function WorkspaceScreen({
     const gutterMarkers = groupActiveDoc
       ? (gutterMarkersByPath.get(groupActiveDoc.path) ?? [])
       : [];
+    const xrayEnabled = Boolean(
+      isFocused && groupActiveDoc && activeProject && !browserPreview,
+    );
+    const xrayEntry =
+      xrayEnabled && groupActiveDoc && activeProject
+        ? xrayEntries[xrayDocKey(activeProject.id, groupActiveDoc.path)]
+        : undefined;
+    const xrayCursorLine =
+      xrayEnabled &&
+      groupActiveDoc &&
+      editorCursor?.path === groupActiveDoc.path
+        ? editorCursor.line
+        : null;
+    const xrayResult = xrayEntry?.overlayOpen ? xrayEntry.result : null;
+    const xrayTargetBlock = xrayResult
+      ? (xrayResult.blocks.find((b) => b.id === xrayEntry?.hoveredBlockId) ??
+        (() => {
+          const cursorBlockId =
+            xrayCursorLine !== null
+              ? findActiveBlockForLine(xrayResult.blocks, xrayCursorLine)
+              : null;
+          const id = cursorBlockId ?? xrayEntry?.selectedBlockId;
+          return id ? xrayResult.blocks.find((b) => b.id === id) : undefined;
+        })())
+      : undefined;
+    const xrayHighlight = xrayTargetBlock
+      ? {
+          startLine: xrayTargetBlock.startLine,
+          endLine: xrayTargetBlock.endLine,
+          tone: (xrayEntry?.hoveredBlockId === xrayTargetBlock.id
+            ? "hover"
+            : "active") as "hover" | "active",
+        }
+      : null;
 
     return (
       <div
@@ -1398,6 +1440,7 @@ export function WorkspaceScreen({
                 service={service}
                 syncVersion={workspaceSyncVersion}
                 gutterMarkers={gutterMarkers}
+                xrayHighlight={xrayHighlight}
                 isFocusedPane={isFocused}
                 focusNonce={isFocused ? paneFocusNonce : 0}
                 revealTarget={
@@ -1460,6 +1503,44 @@ export function WorkspaceScreen({
                   : "Saved"}
               </span>
             </div>
+            {xrayEnabled && activeProject && (
+              <FileXRayOverlay
+                service={service}
+                projectId={activeProject.id}
+                filePath={groupActiveDoc.path}
+                content={groupActiveDoc.content}
+                cursorLine={xrayCursorLine}
+                triggerNonce={xrayTriggerNonce}
+                onJumpToLine={(line) =>
+                  onJumpToLocation(groupActiveDoc.path, line, 1, false)
+                }
+                onAskRookBlock={(block) => {
+                  const snippet = groupActiveDoc.content
+                    .split(/\r?\n/)
+                    .slice(
+                      Math.max(0, block.startLine - 1),
+                      Math.max(1, block.endLine),
+                    )
+                    .join("\n");
+                  const fileName =
+                    groupActiveDoc.path.split(/[\\/]/).at(-1) ??
+                    groupActiveDoc.path;
+                  onAttachContextChipToRook(
+                    {
+                      id: `xray-${Date.now()}`,
+                      kind: "selection",
+                      label: `${fileName}:${block.startLine}-${block.endLine}`,
+                      filePath: groupActiveDoc.path,
+                      startLine: block.startLine,
+                      endLine: block.endLine,
+                      content: snippet.slice(0, 3000),
+                    },
+                    "ask",
+                  );
+                }}
+                onConfigureRookModel={() => onConfigureRookModel?.()}
+              />
+            )}
           </>
         ) : (
           <div className="editor-group-empty">

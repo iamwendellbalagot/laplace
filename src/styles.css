@@ -4471,6 +4471,7 @@ kbd,
   overflow: hidden;
 }
 .editor-group {
+  position: relative;
   display: flex;
   flex: 1 1 0%;
   flex-direction: column;
@@ -10397,4 +10398,472 @@ dialog.anime-modal::backdrop {
   border-color: var(--red);
   background: color-mix(in srgb, var(--red) 24%, var(--surface));
   color: var(--text);
+}
+
+/* Editor X-Ray Floating Trigger, Tactical HUD Overlay & Monaco Highlights */
+.editor-xray-fab-group {
+  position: absolute;
+  right: 16px;
+  bottom: 40px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, var(--brass));
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 28%);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.app-shell[data-theme="light"] .editor-xray-fab-group {
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  box-shadow: 0 6px 18px rgb(15 23 42 / 12%);
+}
+.editor-xray-fab-group:hover,
+.editor-xray-fab-group.is-open {
+  border-color: color-mix(in srgb, var(--brass) 75%, var(--border));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--brass) 22%, transparent),
+    0 8px 22px rgb(0 0 0 / 34%);
+}
+.editor-xray-fab-group.is-error {
+  border-color: color-mix(in srgb, var(--amber) 72%, var(--border));
+}
+.editor-xray-fab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 600 10.5px/1 var(--mono);
+  letter-spacing: 0.3px;
+  cursor: pointer;
+}
+.editor-xray-fab-group:hover .editor-xray-fab,
+.editor-xray-fab-group.is-open .editor-xray-fab {
+  color: var(--text);
+}
+.editor-xray-fab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--muted);
+}
+.editor-xray-fab-group.is-ready .editor-xray-fab-dot,
+.editor-xray-fab-group.is-open .editor-xray-fab-dot {
+  background: var(--brass);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--brass) 55%, transparent);
+}
+.editor-xray-fab-group.is-running .editor-xray-fab-dot {
+  background: var(--cyan);
+  animation: xray-pulse 1.1s ease-in-out infinite;
+}
+.editor-xray-fab-group.is-error .editor-xray-fab-dot {
+  background: var(--amber);
+}
+.editor-xray-fab-stale {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+.editor-xray-fab-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: 13px/1 var(--mono);
+  cursor: pointer;
+}
+.editor-xray-fab-cancel:hover {
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--red);
+}
+
+.editor-xray-sheet {
+  position: absolute;
+  top: 44px;
+  right: 16px;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  width: min(380px, calc(100% - 32px));
+  max-height: calc(100% - 118px);
+  border: 1px solid color-mix(in srgb, var(--brass) 45%, var(--border));
+  border-left: 3px solid var(--brass);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--shell) 92%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--brass) 20%, transparent),
+    0 18px 42px rgb(0 0 0 / 48%);
+  overflow: hidden;
+}
+.app-shell[data-theme="light"] .editor-xray-sheet {
+  background: color-mix(in srgb, var(--surface) 95%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--brass) 16%, transparent),
+    0 16px 36px rgb(15 23 42 / 14%);
+}
+.editor-xray-sheet.is-error {
+  border-color: color-mix(in srgb, var(--amber) 58%, var(--border));
+  border-left-color: var(--amber);
+}
+.editor-xray-reticles {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+.editor-xray-reticles path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--brass) 52%, transparent);
+  stroke-width: 0.7;
+  vector-effect: non-scaling-stroke;
+}
+.editor-xray-sheet.is-error .editor-xray-reticles path {
+  stroke: color-mix(in srgb, var(--amber) 58%, transparent);
+}
+.editor-xray-header {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+}
+.editor-xray-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.editor-xray-beacon {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 1px;
+  background: var(--brass);
+}
+.editor-xray-sheet.is-error .editor-xray-beacon {
+  background: var(--amber);
+}
+.editor-xray-eyebrow {
+  flex: 0 0 auto;
+  color: var(--brass);
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0.6px;
+}
+.editor-xray-sheet.is-error .editor-xray-eyebrow {
+  color: var(--amber);
+}
+.editor-xray-title-wrap strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font: 600 11.5px/1.2 var(--mono);
+}
+.editor-xray-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.editor-xray-model-tag {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--muted);
+  font: 9.5px/1.2 var(--mono);
+}
+.editor-xray-mini-btn {
+  height: 21px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: 500 10px/1 var(--mono);
+  cursor: pointer;
+}
+.editor-xray-mini-btn:hover {
+  border-color: var(--brass);
+  color: var(--text);
+}
+.editor-xray-mini-btn.is-stale {
+  border-color: color-mix(in srgb, var(--amber) 65%, var(--border));
+  color: var(--amber);
+}
+.editor-xray-close {
+  width: 22px;
+  height: 22px;
+}
+.editor-xray-body {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.editor-xray-section-label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--cyan);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
+.editor-xray-overview {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--cyan);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--canvas) 76%, transparent);
+}
+.editor-xray-overview p {
+  margin: 0;
+  color: var(--text);
+  font: 12px/1.55 var(--sans);
+}
+.editor-xray-truncated {
+  margin-top: 6px !important;
+  color: var(--amber) !important;
+  font: 10.5px/1.4 var(--mono) !important;
+}
+.editor-xray-refreshing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--cyan) 48%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--cyan) 10%, transparent);
+  color: var(--cyan);
+  font: 10.5px/1.3 var(--mono);
+}
+.editor-xray-refreshing button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: 600 10px/1 var(--mono);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.editor-xray-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.editor-xray-block {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+.editor-xray-block:hover,
+.editor-xray-block.is-hovered {
+  border-color: color-mix(in srgb, var(--cyan) 65%, var(--border));
+  background: var(--surface-raised);
+}
+.editor-xray-block.is-active {
+  border-color: color-mix(in srgb, var(--brass) 68%, var(--border));
+  border-left: 2px solid var(--brass);
+  background: color-mix(in srgb, var(--brass) 8%, var(--surface));
+}
+.editor-xray-block-trigger {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.editor-xray-block-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.editor-xray-block-index {
+  flex: 0 0 auto;
+  color: var(--brass);
+  font: 600 10px/1 var(--mono);
+}
+.editor-xray-block-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font: 600 11.5px/1.25 var(--sans);
+}
+.editor-xray-block-kind {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  color: var(--muted);
+  font: 9.5px/1.25 var(--mono);
+  text-transform: uppercase;
+}
+.editor-xray-block-range {
+  flex: 0 0 auto;
+  color: var(--cyan);
+  font: 600 10px/1.2 var(--mono);
+}
+.editor-xray-block-summary {
+  margin: 0;
+  padding-right: 64px;
+  color: var(--text-secondary);
+  font: 11.5px/1.45 var(--sans);
+}
+.editor-xray-ask-btn {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--muted);
+  font: 500 9.5px/1.2 var(--mono);
+  opacity: 0;
+  cursor: pointer;
+  transition:
+    opacity 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+.editor-xray-block:hover .editor-xray-ask-btn,
+.editor-xray-block:focus-within .editor-xray-ask-btn {
+  opacity: 1;
+}
+.editor-xray-ask-btn:hover {
+  border-color: var(--brass);
+  color: var(--brass-light);
+}
+.editor-xray-scanning {
+  align-items: flex-start;
+  padding: 14px 12px;
+}
+.editor-xray-scanline {
+  width: 100%;
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--cyan),
+    var(--brass),
+    transparent
+  );
+  background-size: 200% 100%;
+  animation: xray-scan 1.4s linear infinite;
+}
+.editor-xray-scan-text {
+  margin: 0;
+  color: var(--text-secondary);
+  font: 12px/1.5 var(--sans);
+}
+.editor-xray-scan-text code {
+  color: var(--cyan);
+  font: 11px var(--mono);
+}
+.editor-xray-error-body {
+  padding: 12px;
+}
+.editor-xray-error-badge {
+  align-self: flex-start;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--amber) 60%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  color: var(--amber);
+  font: 600 9.5px/1.2 var(--mono);
+  letter-spacing: 0.5px;
+}
+.editor-xray-error-message {
+  margin: 0;
+  color: var(--text);
+  font: 12px/1.55 var(--sans);
+}
+.editor-xray-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.laplace-xray-line-active {
+  background: color-mix(in srgb, var(--brass) 8%, transparent);
+}
+.laplace-xray-line-hover {
+  background: color-mix(in srgb, var(--cyan) 10%, transparent);
+}
+.laplace-xray-rail-active {
+  border-left: 2px solid var(--brass);
+  margin-left: 3px;
+}
+.laplace-xray-rail-hover {
+  border-left: 2px solid var(--cyan);
+  margin-left: 3px;
+}
+
+@keyframes xray-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes xray-scan {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor-xray-fab-group.is-running .editor-xray-fab-dot,
+  .editor-xray-scanline {
+    animation: none;
+  }
 }

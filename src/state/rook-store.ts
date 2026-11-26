@@ -75,6 +75,7 @@ interface RookStoreState {
   cancelling: boolean;
   queuedSteering: QueuedSteering | null;
   permissionPending: boolean;
+  modelPickerRequestNonce: number;
 
   setSession: (session?: string) => void;
   setMode: (mode: RookMode) => void;
@@ -115,6 +116,7 @@ interface RookStoreState {
   setCancelling: (cancelling: boolean) => void;
   setQueuedSteering: (queued: QueuedSteering | null) => void;
   setPermissionPending: (pending: boolean) => void;
+  requestOpenModelPicker: () => void;
   resetForProjectSwitch: (draft: string) => void;
 }
 
@@ -141,6 +143,7 @@ export const useRookStore = create<RookStoreState>((set) => ({
   cancelling: false,
   queuedSteering: null,
   permissionPending: false,
+  modelPickerRequestNonce: 0,
 
   setSession: (session) => set({ session }),
   setMode: (mode) => set({ mode }),
@@ -199,6 +202,10 @@ export const useRookStore = create<RookStoreState>((set) => ({
   setCancelling: (cancelling) => set({ cancelling }),
   setQueuedSteering: (queuedSteering) => set({ queuedSteering }),
   setPermissionPending: (permissionPending) => set({ permissionPending }),
+  requestOpenModelPicker: () =>
+    set((state) => ({
+      modelPickerRequestNonce: state.modelPickerRequestNonce + 1,
+    })),
   resetForProjectSwitch: (draft) =>
     set({
       session: undefined,

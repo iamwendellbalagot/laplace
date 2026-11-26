@@ -46,6 +46,7 @@ import type {
 import type { PendingInlinePatch } from "./features/editor/InlinePatchOverlay";
 import { QuickOpenDialog } from "./features/editor/QuickOpenDialog";
 import { WorkspaceScreen } from "./features/editor/WorkspaceScreen";
+import { cancelProjectXRays } from "./features/editor/xray-runner";
 import {
   MAX_EDITOR_SPLITS,
   closeEditorGroup,
@@ -353,6 +354,7 @@ export function App({ service, browserPreview = false }: AppProps) {
   const [closeWindowError, setCloseWindowError] = useState<string>();
   const [shortcutLeader, setShortcutLeader] = useState<"ctrl-b" | null>(null);
   const [paneFocusNonce, setPaneFocusNonce] = useState(0);
+  const [xrayTriggerNonce, setXrayTriggerNonce] = useState(0);
   const [splitLimitNotice, setSplitLimitNotice] = useState<string | null>(null);
   const shortcutLeaderRef = useRef<"ctrl-b" | null>(null);
   const leaderTimerRef = useRef<number | undefined>(undefined);
@@ -675,6 +677,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     setRookExpanded(false);
 
     if (previousProjectId && previousProjectId !== nextProjectId) {
+      cancelProjectXRays(service, previousProjectId);
       window.requestAnimationFrame(() => {
         if (
           useWorkspaceStore.getState().activeProject?.id !== previousProjectId
@@ -839,6 +842,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     });
 
     if (!wasActive) {
+      cancelProjectXRays(service, windowId);
       if (useWorkspaceStore.getState().windows.length === 0) {
         setWindowSwitcherOpen(false);
       }
@@ -2716,6 +2720,17 @@ export function App({ service, browserPreview = false }: AppProps) {
         setRookExpanded(!useAppStore.getState().rookExpanded);
       } else if (
         (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        key === "x" &&
+        page === "editor" &&
+        activeProject &&
+        activeDocumentKey &&
+        !browserPreview
+      ) {
+        event.preventDefault();
+        setXrayTriggerNonce((n) => n + 1);
+      } else if (
+        (event.metaKey || event.ctrlKey) &&
         event.key === "\\" &&
         page === "editor" &&
         activeProject &&
@@ -3015,6 +3030,21 @@ export function App({ service, browserPreview = false }: AppProps) {
           }),
       },
       // Rook commands
+      ...(activeProject && activeDocumentKey && !browserPreview
+        ? [
+            {
+              id: "rook-xray-active-file",
+              label: "Rook: X-Ray Active File",
+              description:
+                "Summarize code blocks in background with Rook (⌘⇧X)",
+              category: "rook" as const,
+              run: () => {
+                setPage("editor");
+                setXrayTriggerNonce((n) => n + 1);
+              },
+            },
+          ]
+        : []),
       {
         id: "rook-focus-docked",
         label: "Focus Docked Rook Co-pilot",
@@ -3711,6 +3741,11 @@ export function App({ service, browserPreview = false }: AppProps) {
       onRookBuildTargetChange={switchRookBuildTarget}
       onApplyWorktree={applyActiveWorktree}
       onDiscardWorktree={discardActiveWorktree}
+      xrayTriggerNonce={xrayTriggerNonce}
+      onConfigureRookModel={() => {
+        focusDockedRook();
+        useRookStore.getState().requestOpenModelPicker();
+      }}
     />
   );
 

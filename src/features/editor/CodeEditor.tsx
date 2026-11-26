@@ -74,6 +74,12 @@ export interface CodeCursorChange {
   word: string | null;
 }
 
+export interface XRayLineHighlight {
+  startLine: number;
+  endLine: number;
+  tone: "hover" | "active";
+}
+
 export function CodeEditor({
   path,
   value,
@@ -83,6 +89,7 @@ export function CodeEditor({
   service,
   syncVersion = 0,
   gutterMarkers,
+  xrayHighlight,
   revealTarget,
   isFocusedPane = true,
   focusNonce = 0,
@@ -102,6 +109,7 @@ export function CodeEditor({
   service?: AppService;
   syncVersion?: number;
   gutterMarkers?: GutterLineMarker[];
+  xrayHighlight?: XRayLineHighlight | null;
   revealTarget?: RevealTarget | null;
   isFocusedPane?: boolean;
   focusNonce?: number;
@@ -116,6 +124,8 @@ export function CodeEditor({
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
   const decorationsRef =
+    useRef<MonacoEditor.IEditorDecorationsCollection | null>(null);
+  const xrayDecorationsRef =
     useRef<MonacoEditor.IEditorDecorationsCollection | null>(null);
   const selectionCbRef = useRef(onSelectionChange);
   const cursorCbRef = useRef(onCursorChange);
@@ -190,6 +200,39 @@ export function CodeEditor({
   }, [gutterMarkers, path]);
 
   useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco) return;
+    if (!xrayDecorationsRef.current) {
+      xrayDecorationsRef.current = editor.createDecorationsCollection();
+    }
+    const model = editor.getModel();
+    if (!xrayHighlight || !model) {
+      xrayDecorationsRef.current.set([]);
+      return;
+    }
+    const maxLine = Math.max(1, model.getLineCount());
+    const start = Math.max(1, Math.min(xrayHighlight.startLine, maxLine));
+    const end = Math.max(start, Math.min(xrayHighlight.endLine, maxLine));
+    const cls = xrayHighlight.tone === "hover" ? "hover" : "active";
+    xrayDecorationsRef.current.set([
+      {
+        range: new monaco.Range(start, 1, end, 1),
+        options: {
+          isWholeLine: true,
+          className: `laplace-xray-line-${cls}`,
+          linesDecorationsClassName: `laplace-xray-rail-${cls}`,
+        },
+      },
+    ]);
+  }, [
+    xrayHighlight?.startLine,
+    xrayHighlight?.endLine,
+    xrayHighlight?.tone,
+    path,
+  ]);
+
+  useEffect(() => {
     const monaco = monacoRef.current;
     if (!monaco || !service || !projectId) return;
     const prevVersion = hydratedVersions.get(projectId);
@@ -256,6 +299,26 @@ export function CodeEditor({
         monaco.editor.setTheme(monacoThemeFor(theme));
         if (!decorationsRef.current) {
           decorationsRef.current = editor.createDecorationsCollection();
+        }
+        if (!xrayDecorationsRef.current) {
+          xrayDecorationsRef.current = editor.createDecorationsCollection();
+        }
+        if (xrayHighlight) {
+          const model = editor.getModel();
+          const maxLine = Math.max(1, model?.getLineCount() ?? 1);
+          const start = Math.max(1, Math.min(xrayHighlight.startLine, maxLine));
+          const end = Math.max(start, Math.min(xrayHighlight.endLine, maxLine));
+          const cls = xrayHighlight.tone === "hover" ? "hover" : "active";
+          xrayDecorationsRef.current.set([
+            {
+              range: new monaco.Range(start, 1, end, 1),
+              options: {
+                isWholeLine: true,
+                className: `laplace-xray-line-${cls}`,
+                linesDecorationsClassName: `laplace-xray-rail-${cls}`,
+              },
+            },
+          ]);
         }
         editor.addAction({
           id: "laplace.inlineCommand",
@@ -369,6 +432,9 @@ export const MemoCodeEditor = memo(
     previous.service === next.service &&
     previous.syncVersion === next.syncVersion &&
     previous.gutterMarkers === next.gutterMarkers &&
+    previous.xrayHighlight?.startLine === next.xrayHighlight?.startLine &&
+    previous.xrayHighlight?.endLine === next.xrayHighlight?.endLine &&
+    previous.xrayHighlight?.tone === next.xrayHighlight?.tone &&
     previous.revealTarget === next.revealTarget &&
     previous.isFocusedPane === next.isFocusedPane &&
     previous.focusNonce === next.focusNonce,

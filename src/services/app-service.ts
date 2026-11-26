@@ -364,6 +364,7 @@ export interface AppService {
   startRookAsk(
     sessionId: string,
     workspaceId: string,
+    options?: { ephemeral?: boolean },
   ): Promise<RookInitResponse>;
   startRookBuild(
     sessionId: string,
@@ -1151,12 +1152,14 @@ export class TauriAppService implements AppService {
   async startRookAsk(
     sessionId: string,
     workspaceId: string,
+    options?: { ephemeral?: boolean },
   ): Promise<RookInitResponse> {
     const request = {
       schemaVersion: IPC_SCHEMA_VERSION,
       operationId: crypto.randomUUID(),
       sessionId,
       workspaceId,
+      ...(options?.ephemeral ? { ephemeral: true } : {}),
     };
     try {
       return await invoke("start_rook_ask", { request });

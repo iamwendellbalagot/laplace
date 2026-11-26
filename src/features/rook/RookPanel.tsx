@@ -157,6 +157,9 @@ export function RookPanel({
   const rookQueuedSteering = useRookStore((s) => s.queuedSteering);
   const rookContextChips = useRookStore((s) => s.contextChips);
   const prompt = useRookStore((s) => s.draft);
+  const modelPickerRequestNonce = useRookStore(
+    (s) => s.modelPickerRequestNonce,
+  );
 
   const setPrompt = useRookStore((s) => s.setDraft);
   const setMessages = useRookStore((s) => s.setMessages);
@@ -192,6 +195,8 @@ export function RookPanel({
   const shouldAutoScrollRef = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const lastModelPickerNonceRef = useRef(modelPickerRequestNonce);
+  const pendingModelPickerOpenRef = useRef(false);
   const [setupModel, setSetupModel] = useState<RookModel>();
   const [authPrompt, setAuthPrompt] = useState<{
     id: string;
@@ -230,6 +235,32 @@ export function RookPanel({
       promptRef.current?.focus();
     }
   }, [focusNonce]);
+
+  useEffect(() => {
+    if (modelPickerRequestNonce > lastModelPickerNonceRef.current) {
+      lastModelPickerNonceRef.current = modelPickerRequestNonce;
+      pendingModelPickerOpenRef.current = true;
+      if (!session && !rookPending && activeProject && !browserPreview) {
+        onRookStart();
+      }
+    }
+    if (
+      pendingModelPickerOpenRef.current &&
+      session &&
+      providerControlsAvailable
+    ) {
+      pendingModelPickerOpenRef.current = false;
+      setModelPickerOpen(true);
+    }
+  }, [
+    activeProject,
+    browserPreview,
+    modelPickerRequestNonce,
+    onRookStart,
+    providerControlsAvailable,
+    rookPending,
+    session,
+  ]);
 
   useEffect(() => setError(conversationError), [conversationError]);
   useEffect(() => {
