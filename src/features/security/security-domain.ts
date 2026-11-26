@@ -31,6 +31,7 @@ export interface SecurityFinding {
   title: string;
   severity: SecuritySeverity;
   severityScore: 1 | 2 | 3 | 4 | 5 | null;
+  reportedSeverity?: string;
   confidence: "high" | "medium" | "low" | "unknown";
   verification: ReviewVerification;
   classification: ChangeClassification;
@@ -41,6 +42,12 @@ export interface SecurityFinding {
   endLine?: number;
   cve?: string;
   cvss?: { score: number; version?: string; vector?: string; source?: string };
+  package?: {
+    name: string;
+    installedVersion?: string;
+    fixedVersion?: string;
+  };
+  secretRedacted?: boolean;
   linkedFindingIds: string[];
 }
 
