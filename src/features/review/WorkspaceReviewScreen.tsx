@@ -65,6 +65,16 @@ function fileBadge(indexStatus: string, worktreeStatus: string): string {
   return "MOD";
 }
 
+function fileBadgeTone(
+  indexStatus: string,
+  worktreeStatus: string,
+): "new" | "del" | "add" | "mod" {
+  if (indexStatus === "?" && worktreeStatus === "?") return "new";
+  if (indexStatus === "D" || worktreeStatus === "D") return "del";
+  if (indexStatus === "A") return "add";
+  return "mod";
+}
+
 export function WorkspaceReviewScreen({
   service,
   project,
@@ -1024,7 +1034,9 @@ export function WorkspaceReviewScreen({
                             className="review-file-select"
                             onClick={() => setSelectedFile(file.path)}
                           >
-                            <span className="review-file-badge">
+                            <span
+                              className={`review-file-badge is-${fileBadgeTone(file.indexStatus, file.worktreeStatus)}`}
+                            >
                               {fileBadge(file.indexStatus, file.worktreeStatus)}
                             </span>
                             <span className="review-file-name">
@@ -1140,7 +1152,7 @@ export function WorkspaceReviewScreen({
                       </button>
                       <button
                         type="button"
-                        className="button button-primary"
+                        className="button button-primary anime-cta-chamfer"
                         title="Mark reviewed and jump to next unreviewed step (r)"
                         onClick={handleMarkReviewedAndNext}
                       >
@@ -1386,7 +1398,7 @@ export function WorkspaceReviewScreen({
                 {unresolvedCount > 0 && (
                   <button
                     type="button"
-                    className="button button-primary"
+                    className="button button-primary anime-cta-chamfer"
                     disabled={actionPending}
                     onClick={handleSendNotesToRook}
                   >
@@ -1720,7 +1732,7 @@ export function WorkspaceReviewScreen({
               )}
               <button
                 type="button"
-                className="button button-primary"
+                className="button button-primary anime-cta-chamfer"
                 disabled={
                   actionPending ||
                   snapshot.gitOperationInProgress ||

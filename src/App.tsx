@@ -225,6 +225,20 @@ function headerNavIcon(id: PageId, fallbackSymbol: string) {
   }
 }
 
+function renderAnimeEmptyEmblem() {
+  return (
+    <div className="editor-empty-emblem" aria-hidden="true">
+      <svg className="editor-empty-reticles" viewBox="0 0 64 64" fill="none">
+        <path d="M2 12V2H12" />
+        <path d="M52 2H62V12" />
+        <path d="M2 52V62H12" />
+        <path d="M52 62H62V52" />
+      </svg>
+      <img className="editor-placeholder-logo" src={laplaceLogo} alt="" />
+    </div>
+  );
+}
+
 export function App({ service, browserPreview = false }: AppProps) {
   const page = useAppStore((s) => s.page);
   const preferences = useAppStore((s) => s.preferences);
@@ -2469,7 +2483,8 @@ export function App({ service, browserPreview = false }: AppProps) {
             <p className="eyebrow">{activeProject?.name ?? "Review"}</p>
             <h1 id="screen-title">Review</h1>
           </header>
-          <div className="empty-state">
+          <div className="empty-state anime-empty-panel">
+            {renderAnimeEmptyEmblem()}
             <span className="empty-state-index">
               {browserPreview ? "Desktop only" : "Git required"}
             </span>
@@ -2568,7 +2583,8 @@ export function App({ service, browserPreview = false }: AppProps) {
             <p className="eyebrow">System understanding</p>
             <h1 id="screen-title">System Map</h1>
           </header>
-          <div className="empty-state">
+          <div className="empty-state anime-empty-panel">
+            {renderAnimeEmptyEmblem()}
             <span className="empty-state-index">
               {browserPreview ? "Desktop only" : "Project required"}
             </span>

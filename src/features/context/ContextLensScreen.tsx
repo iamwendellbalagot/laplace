@@ -551,12 +551,15 @@ export function ContextLensScreen({
         </div>
 
         <div className="causal-pivot-wrap">
+          <kbd className="causal-search-kbd" aria-hidden="true">
+            /
+          </kbd>
           <input
             ref={searchInputRef}
             type="search"
             className="causal-pivot-input mono"
             aria-label="Pivot anchor by file, symbol, or guardrail"
-            placeholder="/ Pivot file or symbol…"
+            placeholder="Pivot file or symbol…"
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -700,7 +703,7 @@ export function ContextLensScreen({
           </button>
           <button
             type="button"
-            className="button button-primary causal-mini-btn"
+            className="button button-primary causal-mini-btn anime-cta-chamfer"
             disabled={
               compilingMode !== null ||
               (budget.fullCount === 0 && budget.sigCount === 0)
@@ -739,7 +742,7 @@ export function ContextLensScreen({
             </button>
             <button
               type="button"
-              className="button button-primary causal-mini-btn"
+              className="button button-primary causal-mini-btn anime-cta-chamfer"
               onClick={handleFeedBlindspots}
             >
               Feed blindspots to Rook
