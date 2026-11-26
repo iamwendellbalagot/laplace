@@ -37,6 +37,7 @@ mod rook_runtime;
 mod rook_service;
 mod runs;
 mod search;
+mod security;
 mod walkthrough;
 mod watcher;
 mod workspace_state;
@@ -1691,6 +1692,7 @@ pub fn run() {
             context::save_context_pinned_link,
             context::delete_context_pinned_link,
             get_workspace_trust,
+            security::get_security_capabilities,
             trust_workspace,
             untrust_workspace,
             list_changes,

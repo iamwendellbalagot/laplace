@@ -78,9 +78,11 @@ import {
   type ProjectEntry,
   type SearchProjectRequest,
   type SearchProjectResponse,
+  type SecurityCapabilities,
 } from "./contracts";
 
 export interface AppService {
+  getSecurityCapabilities(projectId: string): Promise<SecurityCapabilities>;
   ping(): Promise<PingResponse>;
   listen(listener: (event: AppEvent) => void): Promise<UnlistenFn>;
   getPreferences(): Promise<UiPreferences>;
@@ -459,6 +461,19 @@ export class AppServiceError extends Error implements IpcError {
 }
 
 export class TauriAppService implements AppService {
+  async getSecurityCapabilities(
+    projectId: string,
+  ): Promise<SecurityCapabilities> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<SecurityCapabilities>("get_security_capabilities", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
   async gitStatus(projectId: string): Promise<GitStatus> {
     return invoke("git_status", { request: this.workspaceRequest(projectId) });
   }

@@ -84,6 +84,7 @@ import {
   extractTouchedFileFromToolSummary,
 } from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
+import { SecurityScreen } from "./features/security/SecurityScreen";
 import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
 import {
   CommandPalette,
@@ -187,6 +188,30 @@ function headerNavIcon(id: PageId, fallbackSymbol: string) {
             strokeLinejoin="round"
           />
           <circle cx="8" cy="8" r="1.45" fill="currentColor" />
+        </svg>
+      );
+    case "security":
+      return (
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M8 1.75 13 3.6v3.75c0 3.12-2.14 5.57-5 6.9-2.86-1.33-5-3.78-5-6.9V3.6L8 1.75Z"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            strokeLinejoin="round"
+          />
+          <path
+            d="m5.8 7.9 1.45 1.45 3-3.1"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         </svg>
       );
     case "tools":
@@ -1082,6 +1107,7 @@ export function App({ service, browserPreview = false }: AppProps) {
           continuity.layout?.activePage === "editor" ||
           continuity.layout?.activePage === "changes" ||
           continuity.layout?.activePage === "context" ||
+          continuity.layout?.activePage === "security" ||
           continuity.layout?.activePage === "tools"
         ) {
           restoredPage = continuity.layout.activePage;
@@ -3376,6 +3402,15 @@ export function App({ service, browserPreview = false }: AppProps) {
         />
       );
     }
+  } else if (page === "security") {
+    nonEditorView = (
+      <SecurityScreen
+        service={service}
+        project={activeProject ?? null}
+        workspaceTrusted={workspaceTrusted}
+        browserPreview={browserPreview}
+      />
+    );
   } else if (page === "context") {
     if (browserPreview || !activeProject) {
       nonEditorView = (

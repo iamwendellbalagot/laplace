@@ -64,6 +64,22 @@ const textPreview: ProjectFileRead = {
 function serviceFixture(overrides: Partial<AppService> = {}) {
   let receiveEvent: ((event: AppEvent) => void) | undefined;
   const service: AppService = {
+    getSecurityCapabilities: vi.fn(async () => ({
+      opengrep: {
+        engine: "opengrep" as const,
+        status: "missing" as const,
+        reason: "Scanner not provisioned in test fixture.",
+      },
+      trivy: {
+        engine: "trivy" as const,
+        status: "missing" as const,
+        reason: "Scanner not provisioned in test fixture.",
+      },
+      rulesAvailable: false,
+      databaseAvailable: false,
+      networkRequired: false,
+      trustRequired: true,
+    })),
     ping: vi.fn(async () => response),
     listen: vi.fn(async (listener) => {
       receiveEvent = listener;

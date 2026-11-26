@@ -316,7 +316,16 @@ pub(crate) async fn save_workspace_layout_with_pool(
         _ => "terminal",
     };
     let safe_page = match active_page {
-        "home" | "editor" | "changes" | "context" | "verify" | "rook" | "tools" | "settings" => {
+        "home"
+        | "editor"
+        | "changes"
+        | "context"
+        | "verify"
+        | "security"
+        | "rook"
+        | "tools"
+        | "settings" =>
+        {
             active_page
         }
         _ => "editor",

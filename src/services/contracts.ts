@@ -1008,6 +1008,23 @@ export interface SearchProjectResponse {
   truncated: boolean;
 }
 
+export type SecurityEngineStatus = "available" | "missing" | "unsupported";
+
+export interface SecurityEngineCapability {
+  engine: "opengrep" | "trivy";
+  status: SecurityEngineStatus;
+  reason: string | null;
+}
+
+export interface SecurityCapabilities {
+  opengrep: SecurityEngineCapability;
+  trivy: SecurityEngineCapability;
+  rulesAvailable: boolean;
+  databaseAvailable: boolean;
+  networkRequired: boolean;
+  trustRequired: boolean;
+}
+
 export interface ProjectSymbolEntry {
   name: string;
   kind: string;

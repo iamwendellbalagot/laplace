@@ -20,6 +20,7 @@ export type PageId =
   | "changes"
   | "context"
   | "verify"
+  | "security"
   | "rook"
   | "tools"
   | "settings";

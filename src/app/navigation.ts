@@ -38,6 +38,13 @@ export const navigationItems: NavigationItem[] = [
     available: true,
   },
   {
+    id: "security",
+    label: "Security",
+    description: "Evidence-based vulnerability review",
+    symbol: "⛨",
+    available: true,
+  },
+  {
     id: "settings",
     label: "Settings",
     description: "Appearance, runtime, and layout preferences",
@@ -52,6 +59,7 @@ export const screenTitles: Record<PageId, string> = {
   changes: "Review",
   context: "System Map",
   verify: "Verification",
+  security: "Security",
   rook: "Rook",
   tools: "Skills & MCP",
   settings: "Settings",

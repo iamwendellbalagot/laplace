@@ -36,6 +36,31 @@ beforeEach(() => {
 });
 
 describe("TauriAppService", () => {
+  it("reads security runtime capability without starting a scan", async () => {
+    mocks.invoke.mockResolvedValue({
+      opengrep: {
+        engine: "opengrep",
+        status: "missing",
+        reason: "not installed",
+      },
+      trivy: { engine: "trivy", status: "missing", reason: "not installed" },
+      rulesAvailable: false,
+      databaseAvailable: false,
+      networkRequired: false,
+      trustRequired: true,
+    });
+
+    await new TauriAppService().getSecurityCapabilities("/work/project");
+
+    expect(mocks.invoke).toHaveBeenCalledWith("get_security_capabilities", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+      },
+    });
+  });
+
   it("sends a versioned command with a correlation ID", async () => {
     mocks.invoke.mockResolvedValue(response);
 
