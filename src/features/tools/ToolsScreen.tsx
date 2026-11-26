@@ -230,9 +230,9 @@ export function ToolsScreen({
     <section className="content-page tools-page" aria-labelledby="screen-title">
       <header className="tools-header">
         <div>
-          <span className="eyebrow">06 / Agent capabilities</span>
+          <span className="eyebrow">Agent capabilities</span>
           <h1 id="screen-title" className="tools-title">
-            Tools &amp; capabilities.
+            Tools &amp; capabilities
           </h1>
           <p className="tools-subtitle">
             Inspect what Rook can access, where each capability comes from, and
@@ -257,7 +257,7 @@ export function ToolsScreen({
           </button>
           <button
             type="button"
-            className="button button-primary"
+            className="button button-primary anime-cta-chamfer"
             onClick={() => {
               setTab("mcp");
               setShowAddMcp((open) => !open);
@@ -294,7 +294,7 @@ export function ToolsScreen({
             )}
             <button
               type="button"
-              className="button button-primary"
+              className="button button-primary anime-cta-chamfer"
               disabled={pending}
               onClick={() => void handleAcknowledgeProjectCaps()}
             >
@@ -476,7 +476,7 @@ export function ToolsScreen({
                 <div className="tools-inspector-actions">
                   <button
                     type="button"
-                    className="button button-primary"
+                    className="button button-primary anime-cta-chamfer"
                     disabled={inspectLoading}
                     onClick={() => void handleInspectSkill()}
                   >
@@ -603,7 +603,7 @@ export function ToolsScreen({
                 <div className="tools-add-actions">
                   <button
                     type="submit"
-                    className="button button-primary"
+                    className="button button-primary anime-cta-chamfer"
                     disabled={pending}
                   >
                     {pending ? "Saving…" : "Save to mcp.json"}

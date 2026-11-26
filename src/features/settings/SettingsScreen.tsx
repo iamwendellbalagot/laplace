@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { AppService, AppServiceError } from "../../services/app-service";
 import type {
   AppEvent,
@@ -58,24 +58,42 @@ export function SettingsScreen({
   onTestNative: () => void;
   browserPreview: boolean;
 }) {
+  const [activeSection, setActiveSection] = useState("appearance");
+  const navSections = [
+    { id: "appearance", label: "Appearance" },
+    { id: "layout", label: "Layout" },
+    { id: "runtime", label: "Runtime" },
+    { id: "native-check", label: "Native connection" },
+    ...(rookDevSettings?.enabled
+      ? [{ id: "developer", label: "Developer" }]
+      : []),
+  ];
+
   return (
     <section
       className="content-page settings-page"
       aria-labelledby="screen-title"
     >
-      <header className="page-heading">
+      <header className="page-heading settings-header">
         <p className="eyebrow">Workspace preferences</p>
         <h1 id="screen-title">Settings</h1>
       </header>
       <div className="settings-layout">
         <nav className="settings-menu" aria-label="Settings sections">
-          <a className="settings-menu-active" href="#appearance">
-            Appearance
-          </a>
-          <a href="#layout">Layout</a>
-          <a href="#runtime">Runtime</a>
-          <a href="#native-check">Native connection</a>
-          {rookDevSettings?.enabled && <a href="#developer">Developer</a>}
+          {navSections.map((section) => (
+            <a
+              key={section.id}
+              className={
+                activeSection === section.id
+                  ? "settings-menu-active"
+                  : undefined
+              }
+              href={`#${section.id}`}
+              onClick={() => setActiveSection(section.id)}
+            >
+              {section.label}
+            </a>
+          ))}
         </nav>
         <div className="settings-content">
           <section
@@ -169,10 +187,19 @@ export function SettingsScreen({
               </label>
             </PreferenceRow>
             <div className="preference-preview" aria-label="Appearance preview">
-              <span className="eyebrow">Preview</span>
-              <h3>Quietly capable.</h3>
+              <div className="preference-preview-head">
+                <span className="eyebrow">Preview</span>
+                <span className="preference-preview-meta mono">
+                  {preferences.theme.toUpperCase()} ·{" "}
+                  {preferences.density.toUpperCase()} ·{" "}
+                  {preferences.editorFontSize}px
+                </span>
+              </div>
+              <h3>Live editor sample</h3>
               <code>
-                <span>const</span> workspace = <em>"thoughtful"</em>;
+                <span>const</span> ui = &#123; theme:{" "}
+                <em>&quot;{preferences.theme}&quot;</em>, font:{" "}
+                {preferences.editorFontSize} &#125;;
               </code>
             </div>
           </section>
@@ -329,7 +356,7 @@ export function SettingsScreen({
             </p>
             <div className="native-check-row">
               <button
-                className="button button-primary"
+                className="button button-primary anime-cta-chamfer"
                 type="button"
                 disabled={nativePending || browserPreview}
                 onClick={onTestNative}

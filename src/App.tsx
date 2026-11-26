@@ -2650,7 +2650,8 @@ export function App({ service, browserPreview = false }: AppProps) {
             <p className="eyebrow">Agent capabilities</p>
             <h1 id="screen-title">Tools &amp; capabilities</h1>
           </header>
-          <div className="empty-state">
+          <div className="empty-state anime-empty-panel">
+            {renderAnimeEmptyEmblem()}
             <span className="empty-state-index">Capabilities</span>
             <h2>{browserPreview ? "Not available yet" : "Open a project"}</h2>
             <p>
