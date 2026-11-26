@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) const EXPECTED_SCHEMA_VERSION: i64 = 8;
+pub(crate) const EXPECTED_SCHEMA_VERSION: i64 = 9;
 const MAX_RETAINED_BACKUPS: usize = 3;
 
 fn backup_dir_for(db_path: &Path) -> PathBuf {
@@ -187,5 +187,11 @@ mod db_recovery_tests {
 
         pool.close().await;
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expected_schema_version_matches_latest_migration() {
+        let latest = MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0);
+        assert_eq!(EXPECTED_SCHEMA_VERSION, latest);
     }
 }
