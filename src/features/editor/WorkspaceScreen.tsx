@@ -1211,7 +1211,9 @@ export function WorkspaceScreen({
             </>
           ) : (
             <>
-              <span className="eyebrow">Source workspace</span>
+              <span className="eyebrow">
+                {activeProject ? activeProject.name : "Workspace"}
+              </span>
               <div className="editor-top-actions">
                 <span className="status-pill">
                   {activeProject
@@ -1546,14 +1548,22 @@ export function WorkspaceScreen({
               <p role="status">Reading selected file…</p>
             ) : (
               <>
-                <img
-                  className="editor-placeholder-logo"
-                  src={laplaceLogo}
-                  alt=""
-                  width={40}
-                  height={40}
-                  aria-hidden="true"
-                />
+                <div className="editor-empty-emblem" aria-hidden="true">
+                  <svg
+                    className="editor-empty-reticles"
+                    viewBox="0 0 56 56"
+                    fill="none"
+                  >
+                    <path d="M1 10 V1 H10 M46 1 H55 V10 M1 46 V55 H10 M46 55 H55 V46" />
+                  </svg>
+                  <img
+                    className="editor-placeholder-logo"
+                    src={laplaceLogo}
+                    alt=""
+                    width={36}
+                    height={36}
+                  />
+                </div>
                 <h1 id="screen-title">
                   {activeProject
                     ? "Project files are ready."
@@ -1561,9 +1571,40 @@ export function WorkspaceScreen({
                 </h1>
                 <p>
                   {activeProject
-                    ? "Open a UTF-8 text file to edit it, or press ⌘L to ask Rook alongside your code."
-                    : "Open a local project to browse its folders. Opening never runs project code or agent tools."}
+                    ? "Select a file from the tree or press ⌘P to jump straight in."
+                    : "Open a local folder to browse files. Opening never runs code or scripts."}
                 </p>
+                {activeProject && (
+                  <dl
+                    className="editor-shortcut-ledger"
+                    aria-label="Workspace shortcuts"
+                  >
+                    <div>
+                      <dt>Quick open</dt>
+                      <dd>
+                        <kbd>⌘P</kbd>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Ask Rook</dt>
+                      <dd>
+                        <kbd>⌘L</kbd>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Search files</dt>
+                      <dd>
+                        <kbd>⌘⇧F</kbd>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Toggle drawer</dt>
+                      <dd>
+                        <kbd>⌘J</kbd>
+                      </dd>
+                    </div>
+                  </dl>
+                )}
                 <button
                   className="button button-quiet"
                   type="button"
