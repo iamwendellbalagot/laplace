@@ -1693,6 +1693,8 @@ pub fn run() {
             context::delete_context_pinned_link,
             get_workspace_trust,
             security::get_security_capabilities,
+            security::download_security_scanners,
+            security::download_security_database,
             trust_workspace,
             untrust_workspace,
             list_changes,

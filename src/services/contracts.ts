@@ -1019,6 +1019,7 @@ export interface SecurityEngineCapability {
 export interface SecurityCapabilities {
   opengrep: SecurityEngineCapability;
   trivy: SecurityEngineCapability;
+  platformSupported: boolean;
   rulesAvailable: boolean;
   databaseAvailable: boolean;
   networkRequired: boolean;

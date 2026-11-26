@@ -57,6 +57,11 @@ export function SecurityScreen({
   );
   const [capabilityError, setCapabilityError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [setupAction, setSetupAction] = useState<
+    "scanners" | "database" | null
+  >(null);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [capabilityRevision, setCapabilityRevision] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -89,10 +94,11 @@ export function SecurityScreen({
     return () => {
       current = false;
     };
-  }, [browserPreview, project, service]);
+  }, [browserPreview, capabilityRevision, project, service]);
 
   const scannerReady = Boolean(
-    capabilities?.opengrep.status === "available" &&
+    capabilities?.platformSupported &&
+      capabilities.opengrep.status === "available" &&
       capabilities.trivy.status === "available" &&
       capabilities.rulesAvailable &&
       capabilities.databaseAvailable,
@@ -109,15 +115,33 @@ export function SecurityScreen({
       ? "Open a project to prepare a security scan."
       : !workspaceTrusted || capabilities?.trustRequired === true
         ? "Trust this project before launching local scanners."
-        : scannersMissing
-          ? "Pinned scanner runtimes are not available. No scan will be started."
-          : capabilities && !capabilities.rulesAvailable
-            ? "The reviewed original security rule pack is not installed. No scan will be started."
-            : capabilities && !capabilities.databaseAvailable
-              ? "The local vulnerability database is missing. No download will start without your approval."
-              : scopeNeedsGit && !project.isGitRepository
-                ? "This scan scope requires a Git repository."
-                : "Scan execution is not enabled until all coverage and safety gates pass.";
+        : capabilities && !capabilities.platformSupported
+          ? "Verified scanner setup is currently available only on Apple Silicon macOS."
+          : scannersMissing
+            ? "Pinned scanner runtimes are not available. No scan will be started."
+            : capabilities && !capabilities.rulesAvailable
+              ? "The reviewed original security rule pack is not installed. No scan will be started."
+              : capabilities && !capabilities.databaseAvailable
+                ? "The local vulnerability database is missing. No download will start without your approval."
+                : scopeNeedsGit && !project.isGitRepository
+                  ? "This scan scope requires a Git repository."
+                  : "The safe snapshot scan pipeline is not available yet.";
+
+  async function runSetup(action: "scanners" | "database") {
+    setSetupAction(action);
+    setSetupError(null);
+    try {
+      if (action === "scanners") await service.installSecurityScanners();
+      else await service.downloadSecurityDatabase();
+      setCapabilityRevision((revision) => revision + 1);
+    } catch (error) {
+      setSetupError(
+        error instanceof Error ? error.message : "Security setup failed.",
+      );
+    } finally {
+      setSetupAction(null);
+    }
+  }
 
   return (
     <section className="security-page" aria-labelledby="screen-title">
@@ -135,7 +159,7 @@ export function SecurityScreen({
           <span
             className={`security-state-lamp${scannerReady ? " is-ready" : ""}`}
           />
-          <span>{scannerReady ? "SCANNERS READY" : "SCANNER GATE CLOSED"}</span>
+          <span>{scannerReady ? "RUNTIME READY" : "SETUP REQUIRED"}</span>
         </div>
       </header>
 
@@ -247,11 +271,11 @@ export function SecurityScreen({
                 </span>
                 <div>
                   <strong>
-                    {capabilityError
-                      ? "Runtime check failed"
+                    {setupError || capabilityError
+                      ? "Security setup failed"
                       : "Scan gate closed"}
                   </strong>
-                  <p>{capabilityError ?? disabledReason}</p>
+                  <p>{setupError ?? capabilityError ?? disabledReason}</p>
                   {capabilities?.databaseAvailable === false ? (
                     <small>
                       Vulnerability data is not downloaded. Laplace will not
@@ -260,6 +284,54 @@ export function SecurityScreen({
                   ) : null}
                 </div>
               </div>
+              {capabilities?.platformSupported && scannersMissing ? (
+                <div className="security-setup-row">
+                  <div>
+                    <strong>Install verified scanner tools</strong>
+                    <p>
+                      Downloads Opengrep 2.0.0 and Trivy 0.76.2 from official
+                      releases (~225 MiB), verifies pinned SHA-256 checksums,
+                      and stores them locally. Opengrep is LGPL-2.1 and Trivy is
+                      Apache-2.0. No project files are uploaded or scanned.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="security-secondary-button"
+                    disabled={setupAction !== null || loading}
+                    onClick={() => void runSetup("scanners")}
+                  >
+                    {setupAction === "scanners"
+                      ? "Installing…"
+                      : "Download tools"}
+                  </button>
+                </div>
+              ) : null}
+              {capabilities?.platformSupported &&
+              capabilities.opengrep.status === "available" &&
+              capabilities.trivy.status === "available" &&
+              !capabilities.databaseAvailable ? (
+                <div className="security-setup-row">
+                  <div>
+                    <strong>Vulnerability database not installed</strong>
+                    <p>
+                      Downloads Trivy’s official vulnerability database (~138
+                      MiB transfer; about 1.7 GiB local storage). This action
+                      does not scan the project.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="security-secondary-button"
+                    disabled={setupAction !== null || loading}
+                    onClick={() => void runSetup("database")}
+                  >
+                    {setupAction === "database"
+                      ? "Downloading…"
+                      : "Download database"}
+                  </button>
+                </div>
+              ) : null}
               <div className="security-action-row">
                 <button
                   type="button"
@@ -270,7 +342,8 @@ export function SecurityScreen({
                   Run standard scan <span aria-hidden="true">↗</span>
                 </button>
                 <span className="security-hint">
-                  No scan starts until the runtime is validated.
+                  Scan execution remains gated until snapshot isolation and the
+                  report pipeline are validated.
                 </span>
               </div>
             </>

@@ -11249,6 +11249,34 @@ dialog.anime-modal::backdrop {
   gap: 10px;
   margin-top: auto;
 }
+.security-setup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 12px;
+  border: 1px solid color-mix(in srgb, var(--cyan) 32%, var(--line));
+  background: color-mix(in srgb, var(--cyan) 4%, var(--canvas));
+}
+.security-setup-row strong {
+  display: block;
+  color: var(--cyan);
+  font: 600 11px/1.35 var(--mono);
+}
+.security-setup-row p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font: 10px/1.5 var(--sans);
+}
+.security-setup-row .security-secondary-button {
+  flex: 0 0 auto;
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+.security-setup-row .security-secondary-button:disabled {
+  border-color: var(--line);
+  color: var(--muted);
+}
 .security-run-button,
 .security-secondary-button {
   min-height: 34px;
@@ -11402,6 +11430,10 @@ dialog.anime-modal::backdrop {
     font-size: 10px;
   }
   .security-action-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .security-setup-row {
     align-items: flex-start;
     flex-direction: column;
   }

@@ -75,11 +75,14 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
         status: "missing" as const,
         reason: "Scanner not provisioned in test fixture.",
       },
+      platformSupported: true,
       rulesAvailable: false,
       databaseAvailable: false,
       networkRequired: false,
       trustRequired: true,
     })),
+    installSecurityScanners: vi.fn(async () => undefined),
+    downloadSecurityDatabase: vi.fn(async () => undefined),
     ping: vi.fn(async () => response),
     listen: vi.fn(async (listener) => {
       receiveEvent = listener;

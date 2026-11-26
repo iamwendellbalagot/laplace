@@ -36,6 +36,32 @@ beforeEach(() => {
 });
 
 describe("TauriAppService", () => {
+  it("starts scanner installation only through the explicit setup command", async () => {
+    mocks.invoke.mockResolvedValue(undefined);
+
+    await new TauriAppService().installSecurityScanners();
+
+    expect(mocks.invoke).toHaveBeenCalledWith("download_security_scanners", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+      },
+    });
+  });
+
+  it("downloads vulnerability data through its separate explicit command", async () => {
+    mocks.invoke.mockResolvedValue(undefined);
+
+    await new TauriAppService().downloadSecurityDatabase();
+
+    expect(mocks.invoke).toHaveBeenCalledWith("download_security_database", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+      },
+    });
+  });
+
   it("reads security runtime capability without starting a scan", async () => {
     mocks.invoke.mockResolvedValue({
       opengrep: {
@@ -44,6 +70,7 @@ describe("TauriAppService", () => {
         reason: "not installed",
       },
       trivy: { engine: "trivy", status: "missing", reason: "not installed" },
+      platformSupported: true,
       rulesAvailable: false,
       databaseAvailable: false,
       networkRequired: false,

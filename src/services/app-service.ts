@@ -83,6 +83,8 @@ import {
 
 export interface AppService {
   getSecurityCapabilities(projectId: string): Promise<SecurityCapabilities>;
+  installSecurityScanners(): Promise<void>;
+  downloadSecurityDatabase(): Promise<void>;
   ping(): Promise<PingResponse>;
   listen(listener: (event: AppEvent) => void): Promise<UnlistenFn>;
   getPreferences(): Promise<UiPreferences>;
@@ -469,6 +471,24 @@ export class TauriAppService implements AppService {
       return await invoke<SecurityCapabilities>("get_security_capabilities", {
         request,
       });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async installSecurityScanners(): Promise<void> {
+    const request = { schemaVersion: 1, operationId: crypto.randomUUID() };
+    try {
+      await invoke("download_security_scanners", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async downloadSecurityDatabase(): Promise<void> {
+    const request = { schemaVersion: 1, operationId: crypto.randomUUID() };
+    try {
+      await invoke("download_security_database", { request });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }
