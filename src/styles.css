@@ -11125,7 +11125,7 @@ dialog.anime-modal::backdrop {
   border-radius: 2px;
   background: transparent;
   color: var(--muted);
-  font: 500 11px/1 var(--mono);
+  font: 500 12px/1 var(--sans);
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -11168,7 +11168,7 @@ dialog.anime-modal::backdrop {
 .security-runtime-toggle {
   min-height: 30px;
   padding: 0 10px;
-  font: 500 11px/1 var(--mono);
+  font: 500 11.5px/1 var(--sans);
 }
 
 .security-runtime-toggle.is-open {
@@ -11179,7 +11179,7 @@ dialog.anime-modal::backdrop {
 .security-scan-cta {
   min-height: 30px;
   padding: 0 14px;
-  font: 600 11px/1 var(--mono);
+  font: 600 12px/1 var(--sans);
 }
 
 .security-pr-bar {
@@ -11208,8 +11208,7 @@ dialog.anime-modal::backdrop {
 
 .security-pr-field span {
   color: var(--muted);
-  font: 600 10px/1 var(--mono);
-  text-transform: uppercase;
+  font: 600 11px/1 var(--sans);
 }
 
 .security-pr-field input {
@@ -11220,12 +11219,12 @@ dialog.anime-modal::backdrop {
   border-radius: 2px;
   background: var(--canvas);
   color: var(--text);
-  font: 11px/1.3 var(--mono);
+  font: 12px/1.3 var(--sans);
 }
 
 .security-pr-arrow {
   color: var(--muted);
-  font: 12px var(--mono);
+  font: 12px var(--sans);
 }
 
 .security-runtime-drawer {
@@ -11255,12 +11254,12 @@ dialog.anime-modal::backdrop {
 }
 
 .security-engine-tile-head strong {
-  font: 600 11px/1.25 var(--mono);
+  font: 600 12px/1.25 var(--sans);
 }
 
 .security-engine-tile > span {
   color: var(--muted);
-  font: 10px/1.35 var(--mono);
+  font: 11px/1.35 var(--sans);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -11317,7 +11316,7 @@ dialog.anime-modal::backdrop {
 
 .security-gate-body strong {
   display: block;
-  font: 600 12px/1.3 var(--mono);
+  font: 600 13px/1.3 var(--sans);
 }
 
 .security-gate-body p {
@@ -11369,7 +11368,7 @@ dialog.anime-modal::backdrop {
 .security-scan-progress-copy strong {
   display: block;
   color: var(--cyan);
-  font: 600 11px/1.3 var(--mono);
+  font: 600 12px/1.3 var(--sans);
 }
 
 .security-scan-progress-copy p {
@@ -11532,7 +11531,7 @@ dialog.anime-modal::backdrop {
   border-radius: 2px;
   background: var(--canvas);
   color: var(--text);
-  font: 11px/1.3 var(--mono);
+  font: 12px/1.3 var(--sans);
 }
 
 .security-history-wrap .security-select {
@@ -11584,7 +11583,7 @@ dialog.anime-modal::backdrop {
 .security-compact-btn {
   min-height: 28px;
   padding: 0 10px;
-  font: 500 11px/1 var(--mono);
+  font: 500 11.5px/1 var(--sans);
 }
 
 .security-warnings-drawer {
@@ -11600,7 +11599,7 @@ dialog.anime-modal::backdrop {
 .security-export-notice {
   margin: 0;
   color: var(--green);
-  font: 11px/1.3 var(--mono);
+  font: 12px/1.3 var(--sans);
 }
 
 .security-kpi-filter-row {
@@ -11629,7 +11628,7 @@ dialog.anime-modal::backdrop {
   border-radius: 2px;
   background: var(--surface);
   color: var(--text-secondary);
-  font: 500 11px/1 var(--mono);
+  font: 500 12px/1 var(--sans);
   cursor: pointer;
   transition:
     border-color 120ms ease,
@@ -11699,7 +11698,7 @@ dialog.anime-modal::backdrop {
   border-radius: 2px;
   background: color-mix(in srgb, var(--cyan) 7%, var(--surface));
   color: var(--text);
-  font: 500 11px/1 var(--mono);
+  font: 500 12px/1 var(--sans);
   cursor: pointer;
 }
 
@@ -11771,7 +11770,7 @@ dialog.anime-modal::backdrop {
   border: 0;
   background: transparent;
   color: var(--cyan);
-  font: 600 10px/1 var(--mono);
+  font: 600 11px/1 var(--sans);
   cursor: pointer;
   text-transform: none;
   letter-spacing: 0;
@@ -11938,7 +11937,7 @@ dialog.anime-modal::backdrop {
 }
 
 .security-empty-findings strong {
-  font: 600 12px/1.35 var(--mono);
+  font: 600 13px/1.35 var(--sans);
 }
 
 .security-empty-findings p {
@@ -11975,7 +11974,7 @@ dialog.anime-modal::backdrop {
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted);
-  font: 600 11px/1 var(--mono);
+  font: 600 12px/1 var(--sans);
   cursor: pointer;
 }
 
@@ -12063,7 +12062,7 @@ dialog.anime-modal::backdrop {
 .security-redacted-note strong {
   display: block;
   color: var(--cyan);
-  font: 600 11px/1.3 var(--mono);
+  font: 600 12px/1.3 var(--sans);
 }
 
 .security-redacted-note p {
@@ -12116,7 +12115,7 @@ dialog.anime-modal::backdrop {
   border-right: 1px solid var(--border);
   background: transparent;
   color: var(--text-secondary);
-  font: 600 11px/1 var(--mono);
+  font: 600 12px/1 var(--sans);
   cursor: pointer;
 }
 
@@ -12153,7 +12152,7 @@ dialog.anime-modal::backdrop {
   gap: 7px;
   min-height: 24px;
   color: var(--text-secondary);
-  font: 11px/1.2 var(--mono);
+  font: 12px/1.2 var(--sans);
   cursor: pointer;
 }
 
@@ -12170,7 +12169,7 @@ dialog.anime-modal::backdrop {
 
 .security-inspector-empty strong {
   display: block;
-  font: 600 12px/1.35 var(--mono);
+  font: 600 13px/1.35 var(--sans);
 }
 
 .security-inspector-empty p {
@@ -12236,7 +12235,7 @@ dialog.anime-modal::backdrop {
 .security-review-locked strong {
   display: block;
   color: var(--cyan);
-  font: 600 11px/1.3 var(--mono);
+  font: 600 12px/1.3 var(--sans);
 }
 
 .security-review-locked p {
@@ -12257,7 +12256,7 @@ dialog.anime-modal::backdrop {
   justify-content: space-between;
   gap: 8px;
   color: var(--muted);
-  font: 11px/1.3 var(--mono);
+  font: 12px/1.3 var(--sans);
 }
 
 .security-snippet-chips {
@@ -12330,7 +12329,7 @@ dialog.anime-modal::backdrop {
   border-color: var(--cyan);
   background: var(--cyan);
   color: #05181b;
-  font: 600 11px/1 var(--mono);
+  font: 600 12px/1 var(--sans);
 }
 
 .app-shell[data-theme="light"] .security-deep-cta {
