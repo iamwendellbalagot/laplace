@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type {
   ExecutionRecord,
@@ -100,16 +100,35 @@ export function VerifyDrawerPanel({
   const [statusFilter, setStatusFilter] = useState<
     "all" | "passed" | "failed" | "stale" | "inconclusive" | "other"
   >("all");
+  const [showCustomForm, setShowCustomForm] = useState(
+    () => projectRecipes.length === 0,
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [compareCandidateId, setCompareCandidateId] = useState<string>();
   const [showCompare, setShowCompare] = useState(false);
   const [highlightedExecutionId, setHighlightedExecutionId] =
     useState<string>();
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  const checks = activeProject
+    ? executions.filter((record) => record.projectId === activeProject.id)
+    : [];
+  const latestCheck = checks[0];
+  const latestFailedCheck = checks.find((check) => check.status === "failed");
+
+  useEffect(() => {
+    if (!latestCheck && !latestFailedCheck) return;
+    setExpandedIds((current) => {
+      const autoId = latestFailedCheck?.id ?? latestCheck?.id;
+      if (!autoId || autoId in current) return current;
+      return { ...current, [autoId]: true };
+    });
+  }, [latestCheck, latestFailedCheck]);
 
   if (browserPreview || !activeProject) {
     return (
-      <div className="verify-drawer-empty">
+      <div className="workspace-drawer-empty">
         <p role="status">
           Verification requires the native desktop app and an open project.
         </p>
@@ -117,9 +136,6 @@ export function VerifyDrawerPanel({
     );
   }
 
-  const checks = executions.filter(
-    (record) => record.projectId === activeProject.id,
-  );
   const dirtyDocuments = documents.filter(
     (document) =>
       document.projectId === activeProject.id &&
@@ -163,175 +179,201 @@ export function VerifyDrawerPanel({
     }
   }
 
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((current) => ({ ...current, [id]: !current[id] }));
+  };
+
   return (
     <div className="verify-drawer">
-      {dirtyDocuments.length > 0 && (
-        <div
-          className="verify-dirty-banner"
-          role="status"
-          aria-label="Unsaved editor files"
-        >
-          <p>
-            <strong>
-              {dirtyDocuments.length} open file
-              {dirtyDocuments.length === 1 ? "" : "s"} ha
-              {dirtyDocuments.length === 1 ? "s" : "ve"} unsaved edits.
-            </strong>{" "}
-            Checks run against saved disk source.
-          </p>
-          {workspaceTrusted && (
+      <div className="verify-console-bar">
+        <div className="verify-console-left">
+          {!workspaceTrusted && (
             <button
               type="button"
-              className="button button-primary"
-              disabled={pending || savingFiles || !program.trim()}
-              onClick={() =>
-                void executeWithOptionalSave(true, () =>
-                  onRunCheck(
-                    program,
-                    argsText.trim().split(/\s+/).filter(Boolean),
-                    verifyChangeId || undefined,
+              className="button button-primary workspace-bar-btn"
+              disabled={pending}
+              onClick={() => {
+                setError(undefined);
+                void onTrustWorkspace().catch((failure) =>
+                  setError(
+                    failure instanceof Error
+                      ? failure.message
+                      : "Project trust could not be saved.",
                   ),
-                )
-              }
+                );
+              }}
             >
-              Save all &amp; run check
+              Trust project to run checks
+            </button>
+          )}
+          {dirtyDocuments.length > 0 && (
+            <div
+              className="verify-dirty-pill"
+              role="status"
+              aria-label="Unsaved editor files"
+              title="Checks run against saved disk source"
+            >
+              <span>{dirtyDocuments.length} unsaved</span>
+              {workspaceTrusted && (
+                <button
+                  type="button"
+                  className="verify-dirty-action"
+                  disabled={pending || savingFiles || !program.trim()}
+                  onClick={() =>
+                    void executeWithOptionalSave(true, () =>
+                      onRunCheck(
+                        program,
+                        argsText.trim().split(/\s+/).filter(Boolean),
+                        verifyChangeId || undefined,
+                      ),
+                    )
+                  }
+                >
+                  Save &amp; run
+                </button>
+              )}
+            </div>
+          )}
+          {projectRecipes.length > 0 && (
+            <div
+              className="verify-recipe-strip"
+              aria-label="Project verification recipes"
+            >
+              {projectRecipes.map((recipe) => (
+                <button
+                  key={recipe.name}
+                  type="button"
+                  className="verify-recipe-chip"
+                  disabled={!workspaceTrusted || pending || savingFiles}
+                  title={`${recipe.program} ${recipe.args.join(" ")}${recipe.cwd ? ` (cwd: ${recipe.cwd})` : ""}`}
+                  onClick={() =>
+                    void executeWithOptionalSave(
+                      dirtyDocuments.length > 0,
+                      () =>
+                        onRunProjectRecipe(
+                          recipe.name,
+                          verifyChangeId || undefined,
+                        ),
+                    )
+                  }
+                >
+                  <span className="verify-recipe-play" aria-hidden="true">
+                    ▶
+                  </span>
+                  <span>{recipe.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            className={`workspace-mini-btn${showCustomForm ? " is-active" : ""}`}
+            aria-expanded={showCustomForm}
+            onClick={() => setShowCustomForm((v) => !v)}
+          >
+            + Custom cmd
+          </button>
+        </div>
+
+        <div className="verify-console-right">
+          <div
+            className="verify-filter-pills"
+            role="group"
+            aria-label="Filter verification status"
+          >
+            {(
+              [
+                ["all", `All (${checks.length})`],
+                ["passed", "Passed"],
+                ["failed", "Failed"],
+                ["stale", "Stale"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={`verify-filter-pill${statusFilter === value ? " is-active" : ""}`}
+                aria-pressed={statusFilter === value}
+                onClick={() => setStatusFilter(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {checks.length >= 2 && (
+            <button
+              type="button"
+              className={`workspace-mini-btn${showCompare ? " is-active" : ""}`}
+              onClick={() => setShowCompare((v) => !v)}
+            >
+              {showCompare ? "Hide compare" : "Compare"}
+            </button>
+          )}
+          {checks.length > 50 && onPruneExecutions && (
+            <button
+              type="button"
+              className="workspace-mini-btn"
+              onClick={() => void onPruneExecutions()}
+            >
+              Prune ({checks.length}→50)
             </button>
           )}
         </div>
-      )}
+      </div>
 
-      {projectRecipes.length > 0 && (
-        <div
-          className="verify-recipe-list"
-          aria-label="Project verification recipes"
+      {showCustomForm && (
+        <form
+          className="verify-custom-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void executeWithOptionalSave(false, () =>
+              onRunCheck(
+                program,
+                argsText.trim().split(/\s+/).filter(Boolean),
+                verifyChangeId || undefined,
+              ),
+            );
+          }}
         >
-          {projectRecipes.map((recipe) => (
-            <button
-              key={recipe.name}
-              type="button"
-              className="button button-quiet"
-              disabled={!workspaceTrusted || pending || savingFiles}
-              title={`${recipe.program} ${recipe.args.join(" ")}${recipe.cwd ? ` (cwd: ${recipe.cwd})` : ""}`}
-              onClick={() =>
-                void executeWithOptionalSave(dirtyDocuments.length > 0, () =>
-                  onRunProjectRecipe(recipe.name, verifyChangeId || undefined),
-                )
-              }
-            >
-              <span>{recipe.name}</span>
-              <code>
-                {recipe.program} {recipe.args.join(" ")}
-              </code>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <form
-        className="check-run-form verify-drawer-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void executeWithOptionalSave(false, () =>
-            onRunCheck(
-              program,
-              argsText.trim().split(/\s+/).filter(Boolean),
-              verifyChangeId || undefined,
-            ),
-          );
-        }}
-      >
-        <label>
-          Executable{" "}
+          <span className="verify-custom-prompt" aria-hidden="true">
+            $
+          </span>
           <input
+            className="verify-custom-program"
+            aria-label="Executable"
+            placeholder="pnpm"
             value={program}
             onChange={(event) => setProgram(event.target.value)}
           />
-        </label>
-        <label>
-          Arguments{" "}
           <input
+            className="verify-custom-args"
+            aria-label="Arguments"
+            placeholder="test"
             value={argsText}
             onChange={(event) => setArgsText(event.target.value)}
           />
-        </label>
-        {!workspaceTrusted ? (
-          <button
-            type="button"
-            className="button button-quiet"
-            disabled={pending}
-            onClick={() => {
-              setError(undefined);
-              void onTrustWorkspace().catch((failure) =>
-                setError(
-                  failure instanceof Error
-                    ? failure.message
-                    : "Project trust could not be saved.",
-                ),
-              );
-            }}
-          >
-            Trust project to run checks
-          </button>
-        ) : pending ? (
-          <button
-            type="button"
-            className="button button-quiet"
-            onClick={() => void service.cancelCheck()}
-          >
-            Cancel check
-          </button>
-        ) : (
-          <button
-            className="button button-primary"
-            disabled={pending || !program.trim()}
-          >
-            {dirtyDocuments.length > 0 ? "Run on saved disk" : "Run check"}
-          </button>
-        )}
-        <select
-          aria-label="Filter verification status"
-          value={statusFilter}
-          onChange={(event) =>
-            setStatusFilter(
-              event.target.value as
-                | "all"
-                | "passed"
-                | "failed"
-                | "stale"
-                | "inconclusive"
-                | "other",
-            )
-          }
-        >
-          <option value="all">All ({checks.length})</option>
-          <option value="passed">Passed</option>
-          <option value="failed">Failed</option>
-          <option value="stale">Stale</option>
-          <option value="inconclusive">Inconclusive</option>
-          <option value="other">Other</option>
-        </select>
-        {checks.length >= 2 && (
-          <button
-            type="button"
-            className="button button-quiet"
-            onClick={() => setShowCompare((v) => !v)}
-          >
-            {showCompare ? "Hide compare" : "Compare runs"}
-          </button>
-        )}
-        {checks.length > 50 && onPruneExecutions && (
-          <button
-            type="button"
-            className="button button-quiet"
-            onClick={() => void onPruneExecutions()}
-          >
-            Prune ({checks.length} → 50)
-          </button>
-        )}
-      </form>
+          {pending ? (
+            <button
+              type="button"
+              className="workspace-mini-btn"
+              onClick={() => void service.cancelCheck()}
+            >
+              Cancel check
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="button button-primary workspace-bar-btn"
+              disabled={!workspaceTrusted || pending || !program.trim()}
+            >
+              {dirtyDocuments.length > 0 ? "Run on saved disk" : "Run check"}
+            </button>
+          )}
+        </form>
+      )}
 
       {error && (
-        <p className="inline-error" role="alert">
+        <p className="inline-error workspace-drawer-error" role="alert">
           {error}
         </p>
       )}
@@ -345,39 +387,72 @@ export function VerifyDrawerPanel({
           requestedCandidateId={compareCandidateId}
           onJumpToExecution={(executionId) => {
             setHighlightedExecutionId(executionId);
+            setExpandedIds((current) => ({ ...current, [executionId]: true }));
             const el = document.getElementById(`execution-${executionId}`);
             el?.scrollIntoView({ behavior: "auto", block: "center" });
           }}
         />
       )}
 
-      <div className="execution-list verify-drawer-list">
+      <div className="verify-check-list">
         {filteredChecks.map((check) => {
           const durationMs =
             check.finishedAt !== null
               ? Math.max(0, check.finishedAt - check.startedAt)
               : null;
+          const isExpanded = Boolean(expandedIds[check.id]);
+          const cmd = `${check.program} ${check.args.join(" ")}`.trim();
           return (
             <article
               key={check.id}
               id={`execution-${check.id}`}
-              className={
-                highlightedExecutionId === check.id
-                  ? "is-highlighted-execution"
-                  : undefined
-              }
+              className={`verify-check-row${isExpanded ? " is-expanded" : ""}${highlightedExecutionId === check.id ? " is-highlighted-execution" : ""}`}
             >
-              <div>
-                <div className="verify-record-header">
+              <div className="verify-check-summary">
+                <button
+                  type="button"
+                  className="verify-check-toggle"
+                  aria-expanded={isExpanded}
+                  onClick={() => toggleExpanded(check.id)}
+                >
+                  <svg
+                    className="verify-check-chevron"
+                    width="11"
+                    height="11"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="m6 4 4 4-4 4"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                   <span
                     className={`verify-status-pill verify-status-${check.status}`}
                   >
                     {executionStatusLabel(check.status)}
                   </span>
+                  <code className="verify-check-cmd" title={cmd}>
+                    {cmd}
+                  </code>
+                  <span className="verify-check-meta">
+                    {check.sourceDigest.slice(0, 8)} · exit{" "}
+                    {check.exitCode ?? "—"}
+                    {durationMs !== null
+                      ? ` · ${(durationMs / 1000).toFixed(1)}s`
+                      : ""}
+                  </span>
+                </button>
+
+                <div className="verify-check-actions">
                   {checks.length >= 2 && (
                     <button
                       type="button"
-                      className="button button-quiet"
+                      className="workspace-mini-btn"
                       onClick={() => {
                         setCompareCandidateId(check.id);
                         setShowCompare(true);
@@ -388,7 +463,7 @@ export function VerifyDrawerPanel({
                   )}
                   <button
                     type="button"
-                    className="button button-quiet"
+                    className="workspace-mini-btn"
                     disabled={!workspaceTrusted || pending}
                     onClick={() =>
                       void executeWithOptionalSave(
@@ -407,19 +482,15 @@ export function VerifyDrawerPanel({
                   {check.status === "failed" && (
                     <button
                       type="button"
-                      className="button button-quiet"
+                      className="workspace-mini-btn"
                       onClick={() =>
                         onAttachContextChipToRook(
                           {
                             id: `verify-${check.id}`,
                             kind: "verify_failure",
-                            label:
-                              `Verify failure · ${check.program} ${check.args.join(" ")}`.slice(
-                                0,
-                                64,
-                              ),
+                            label: `Verify failure · ${cmd}`.slice(0, 64),
                             content: formatFailureContextExcerpt(
-                              `${check.program} ${check.args.join(" ")}`,
+                              cmd,
                               check.output,
                               activeProject.path,
                             ),
@@ -428,36 +499,31 @@ export function VerifyDrawerPanel({
                         )
                       }
                     >
-                      Investigate in Rook ↗
+                      Ask Rook ↗
                     </button>
                   )}
                 </div>
-                <strong>
-                  {check.program} {check.args.join(" ")}
-                </strong>
-                <span>
-                  Digest {check.sourceDigest.slice(0, 12)} · exit{" "}
-                  {check.exitCode ?? "—"}
-                  {durationMs !== null
-                    ? ` · ${(durationMs / 1000).toFixed(1)}s`
-                    : ""}
-                </span>
               </div>
-              <LinkedStackOutput
-                output={check.output}
-                projectPath={activeProject.path}
-                onJump={(relativePath, line, column) =>
-                  onJumpToLocation(relativePath, line, column)
-                }
-              />
+
+              {isExpanded && (
+                <div className="verify-check-output">
+                  <LinkedStackOutput
+                    output={check.output}
+                    projectPath={activeProject.path}
+                    onJump={(relativePath, line, column) =>
+                      onJumpToLocation(relativePath, line, column)
+                    }
+                  />
+                </div>
+              )}
             </article>
           );
         })}
         {filteredChecks.length === 0 && (
-          <p className="inspector-muted">
+          <p className="verify-check-empty">
             {checks.length === 0
-              ? "No verification records yet."
-              : "No verification records match the current filter."}
+              ? "No verification checks recorded yet."
+              : "No verification checks match this filter."}
           </p>
         )}
       </div>

@@ -7,6 +7,7 @@ import type { TerminalEvent } from "../../services/contracts";
 interface Props {
   service: AppService;
   workspaceId: string;
+  projectPath?: string;
   browserPreview: boolean;
   trusted: boolean;
   theme?: "dark" | "light";
@@ -67,6 +68,7 @@ function terminalColors(theme: "dark" | "light") {
 export function TerminalPanel({
   service,
   workspaceId,
+  projectPath,
   browserPreview,
   trusted,
   theme = "dark",
@@ -78,6 +80,10 @@ export function TerminalPanel({
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const [error, setError] = useState<string>();
+  const [restartNonce, setRestartNonce] = useState(0);
+  const [trusting, setTrusting] = useState(false);
+  const workspaceLabel =
+    projectPath?.split(/[\\/]/).filter(Boolean).at(-1) || workspaceId;
 
   useEffect(() => {
     if (terminalRef.current) {
@@ -131,7 +137,7 @@ export function TerminalPanel({
         await service.startTerminal(id, workspaceId);
       })
       .then(() => {
-        terminal.write(`Laplace terminal · ${workspaceId}\r\n`);
+        terminal.write(`Laplace terminal · ${workspaceLabel}\r\n`);
         sendResize();
         terminal.onData(
           (data) =>
@@ -155,7 +161,14 @@ export function TerminalPanel({
       void service.stopTerminal(id, workspaceId).catch(() => undefined);
       terminal.dispose();
     };
-  }, [browserPreview, service, trusted, workspaceId]);
+  }, [
+    browserPreview,
+    restartNonce,
+    service,
+    trusted,
+    workspaceId,
+    workspaceLabel,
+  ]);
 
   return (
     <section
@@ -163,39 +176,103 @@ export function TerminalPanel({
       aria-label="Workspace terminal"
     >
       {browserPreview ? (
-        <p role="status">Terminal requires the native desktop app.</p>
+        <div className="workspace-drawer-empty">
+          <p role="status">Terminal requires the native desktop app.</p>
+        </div>
       ) : !trusted ? (
-        <div>
-          <p>Starting a shell can execute project-controlled commands.</p>
+        <div className="terminal-trust-card">
+          <div className="terminal-trust-head">
+            <span className="terminal-trust-prompt" aria-hidden="true">
+              $
+            </span>
+            <div>
+              <strong>Trust {workspaceLabel} to start interactive shell</strong>
+              <p>
+                Project config scripts and local binaries may run in this
+                workspace directory.
+              </p>
+            </div>
+          </div>
           <button
             type="button"
             className="button button-primary"
-            onClick={() =>
+            disabled={trusting}
+            onClick={() => {
+              setTrusting(true);
               void onTrust()
-                .then(() => {
-                  setError(undefined);
-                })
+                .then(() => setError(undefined))
                 .catch((failure) => setError(String(failure)))
-            }
+                .finally(() => setTrusting(false));
+            }}
           >
-            Trust project and start terminal
+            {trusting ? "Starting shell…" : "Trust & start shell"}
           </button>
         </div>
       ) : (
         <>
-          {onUntrust && (
-            <div className="terminal-toolbar">
+          <div className="terminal-session-bar">
+            <div className="terminal-session-meta">
+              <span className="terminal-session-dot" aria-hidden="true" />
+              <span className="terminal-session-cwd" title={projectPath}>
+                {workspaceLabel}
+              </span>
+            </div>
+            <div className="terminal-session-actions">
               <button
                 type="button"
-                className="button button-quiet"
-                onClick={() =>
-                  void onUntrust().catch((failure) => setError(String(failure)))
-                }
+                className="workspace-mini-btn"
+                title="Clear terminal buffer"
+                onClick={() => terminalRef.current?.clear()}
               >
-                Revoke project trust
+                Clear
               </button>
+              <button
+                type="button"
+                className="workspace-mini-btn"
+                title="Restart shell session"
+                onClick={() => setRestartNonce((n) => n + 1)}
+              >
+                Restart
+              </button>
+              {onUntrust && (
+                <button
+                  type="button"
+                  className="workspace-mini-btn workspace-mini-btn-icon"
+                  aria-label="Revoke project trust"
+                  title="Revoke project trust"
+                  onClick={() =>
+                    void onUntrust().catch((failure) =>
+                      setError(String(failure)),
+                    )
+                  }
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <rect
+                      x="3.5"
+                      y="7.25"
+                      width="9"
+                      height="6.25"
+                      rx="1.25"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                    />
+                    <path
+                      d="M5.5 7.25V5.25a2.5 2.5 0 0 1 5 0v2"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </button>
+              )}
             </div>
-          )}
+          </div>
           <div ref={hostRef} className="terminal-host" />
         </>
       )}

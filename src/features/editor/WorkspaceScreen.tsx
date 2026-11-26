@@ -131,12 +131,97 @@ function EdgeBracketTab({
   );
 }
 
+function WorkspaceToolIcon({ kind }: { kind: BottomDrawerTab }) {
+  switch (kind) {
+    case "terminal":
+      return (
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M2.75 4.25 6.5 8l-3.75 3.75M8 11.75h5.25"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "run":
+      return (
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M4.5 3.25 12.25 8 4.5 12.75V3.25Z"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "git":
+      return (
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M5 4.5v7M5 10.25c0-2.5 5.5-2.1 5.5-4.75"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
+          <circle cx="5" cy="3.25" r="1.35" fill="currentColor" />
+          <circle cx="5" cy="12.25" r="1.35" fill="currentColor" />
+          <circle cx="10.5" cy="4.75" r="1.35" fill="currentColor" />
+        </svg>
+      );
+    case "verify":
+      return (
+        <svg
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M8 2.25 13 4.4v3.85c0 3.05-2.1 5.2-5 6.1-2.9-.9-5-3.05-5-6.1V4.4L8 2.25Z"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+          <path
+            d="m5.85 8.15 1.55 1.55 3-3.1"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+  }
+}
+
 function WorkspaceTools({
   service,
   activeProject,
   documents,
   tab,
   collapsed,
+  resizing,
   theme,
   onTabChange,
   onToggleCollapse,
@@ -165,6 +250,7 @@ function WorkspaceTools({
   documents: EditorDocument[];
   tab: BottomDrawerTab;
   collapsed: boolean;
+  resizing: boolean;
   theme: "dark" | "light";
   onTabChange: (next: BottomDrawerTab) => void;
   onToggleCollapse: () => void;
@@ -200,13 +286,17 @@ function WorkspaceTools({
   browserPreview: boolean;
 }) {
   const verifySummary = summarizeVerification(executions);
-  const [terminalStarted, setTerminalStarted] = useState(false);
-  const [terminalActive, setTerminalActive] = useState(false);
+  const [terminalMounted, setTerminalMounted] = useState(false);
 
   useEffect(() => {
-    setTerminalStarted(false);
-    setTerminalActive(false);
+    setTerminalMounted(false);
   }, [activeProject.id]);
+
+  useEffect(() => {
+    if (!collapsed && tab === "terminal") {
+      setTerminalMounted(true);
+    }
+  }, [collapsed, tab]);
 
   useEffect(() => {
     if (browserPreview || tab !== "git") return;
@@ -223,7 +313,7 @@ function WorkspaceTools({
 
   return (
     <section
-      className={`workspace-tools${collapsed ? " workspace-tools-collapsed" : ""}`}
+      className={`workspace-tools${collapsed ? " workspace-tools-collapsed" : ""}${resizing ? " is-resizing" : ""}`}
       aria-label="Workspace tools"
     >
       <div
@@ -236,51 +326,76 @@ function WorkspaceTools({
           aria-selected={!collapsed && tab === "terminal"}
           onClick={() => selectToolTab("terminal")}
         >
-          Terminal
+          <WorkspaceToolIcon kind="terminal" />
+          <span>Terminal</span>
         </button>
         <button
           role="tab"
           aria-selected={!collapsed && tab === "run"}
           onClick={() => selectToolTab("run")}
         >
-          Run
+          <WorkspaceToolIcon kind="run" />
+          <span>Run</span>
         </button>
         <button
           role="tab"
           aria-selected={!collapsed && tab === "git"}
           onClick={() => selectToolTab("git")}
         >
-          Git changes
-          {gitStatus?.files.length ? ` (${gitStatus.files.length})` : ""}
+          <WorkspaceToolIcon kind="git" />
+          <span>Git changes</span>
+          {gitStatus?.files.length ? (
+            <span className="workspace-tab-count">
+              {gitStatus.files.length}
+            </span>
+          ) : null}
         </button>
         <button
           role="tab"
           aria-selected={!collapsed && tab === "verify"}
           onClick={() => selectToolTab("verify")}
         >
-          Verify
+          <WorkspaceToolIcon kind="verify" />
+          <span>Verify</span>
         </button>
         <div className="workspace-tools-verify">
-          <span
-            className={`verify-status-pill verify-status-${verifySummary.status}`}
+          <button
+            type="button"
+            className={`verify-status-pill verify-status-${verifySummary.status} workspace-tools-verify-badge`}
             title={
               verifySummary.latest
-                ? `${verifySummary.latest.program} ${verifySummary.latest.args.join(" ")}`
-                : "No verification checks recorded yet"
+                ? `${verifySummary.latest.program} ${verifySummary.latest.args.join(" ")} — click to open Verify`
+                : "Open Verify tab"
             }
+            onClick={() => selectToolTab("verify")}
           >
             {verifySummary.label}
-          </span>
+          </button>
           <button
             type="button"
             className="workspace-drawer-toggle"
             aria-label={
               collapsed ? "Expand tools drawer" : "Collapse tools drawer"
             }
+            aria-expanded={!collapsed}
             title={collapsed ? "Expand drawer (⌘J)" : "Collapse drawer (⌘J)"}
             onClick={onToggleCollapse}
           >
-            {collapsed ? "⌃" : "⌄"}
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="m4 6 4 4 4-4"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
         </div>
       </div>
@@ -290,38 +405,16 @@ function WorkspaceTools({
           !collapsed && tab === "terminal" ? "workspace-tool-body" : "is-hidden"
         }
       >
-        {!terminalStarted ? (
-          <div className="terminal-panel">
-            <p>Starting a shell can execute project-controlled commands.</p>
-            <button
-              type="button"
-              className="button button-primary"
-              disabled={browserPreview}
-              onClick={() => {
-                setTerminalStarted(true);
-                if (workspaceTrusted) setTerminalActive(true);
-              }}
-            >
-              Start terminal
-            </button>
-          </div>
-        ) : (
+        {terminalMounted && (
           <TerminalPanel
             service={service}
             workspaceId={activeProject.id}
+            projectPath={activeProject.path}
             browserPreview={browserPreview}
-            trusted={workspaceTrusted && terminalActive}
+            trusted={workspaceTrusted}
             theme={theme}
-            onTrust={async () => {
-              if (!workspaceTrusted) {
-                await onTrustWorkspace();
-              }
-              setTerminalActive(true);
-            }}
-            onUntrust={async () => {
-              await onUntrustWorkspace();
-              setTerminalActive(false);
-            }}
+            onTrust={onTrustWorkspace}
+            onUntrust={onUntrustWorkspace}
           />
         )}
       </div>
@@ -346,7 +439,9 @@ function WorkspaceTools({
       {!collapsed && tab === "git" && (
         <div className="workspace-tool-body">
           {browserPreview ? (
-            <p role="status">Git access requires the native desktop app.</p>
+            <div className="workspace-drawer-empty">
+              <p role="status">Git access requires the native desktop app.</p>
+            </div>
           ) : (
             <GitPanel
               service={service}
@@ -615,6 +710,7 @@ export function WorkspaceScreen({
     useState(resolvedDrawerHeight);
   const [isResizingInspector, setIsResizingInspector] = useState(false);
   const [isResizingExplorer, setIsResizingExplorer] = useState(false);
+  const [isResizingDrawer, setIsResizingDrawer] = useState(false);
   const [gitDiffText, setGitDiffText] = useState("");
   const [inlineCommandTarget, setInlineCommandTarget] = useState<{
     filePath: string;
@@ -1536,6 +1632,7 @@ export function WorkspaceScreen({
                   }
                 }}
                 onPointerDown={(event) => {
+                  setIsResizingDrawer(true);
                   drawerDrag.current = {
                     y: event.clientY,
                     height: draftDrawerHeight,
@@ -1552,6 +1649,7 @@ export function WorkspaceScreen({
                   }
                 }}
                 onPointerUp={() => {
+                  setIsResizingDrawer(false);
                   if (!drawerDrag.current) return;
                   drawerDrag.current = undefined;
                   void onPreferencesChange({
@@ -1560,6 +1658,7 @@ export function WorkspaceScreen({
                   });
                 }}
                 onPointerCancel={() => {
+                  setIsResizingDrawer(false);
                   drawerDrag.current = undefined;
                 }}
               />
@@ -1570,6 +1669,7 @@ export function WorkspaceScreen({
               documents={documents}
               tab={bottomDrawerTab}
               collapsed={bottomDrawerCollapsed}
+              resizing={isResizingDrawer}
               theme={preferences.theme}
               onTabChange={setBottomDrawerTab}
               onToggleCollapse={() =>

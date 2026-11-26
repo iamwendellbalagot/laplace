@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type {
   RookContextChip,
@@ -51,7 +51,7 @@ export function LinkedStackOutput({
     [output, projectPath],
   );
   if (!output) {
-    return <pre className="stack-output">(no output)</pre>;
+    return <pre className="stack-output is-empty">(waiting for output)</pre>;
   }
   if (frames.length === 0) {
     return <pre className="stack-output">{output}</pre>;
@@ -98,8 +98,14 @@ export function RunPanel({
   const [portOverrides, setPortOverrides] = useState<Record<string, string>>(
     {},
   );
+  const [editingPortFor, setEditingPortFor] = useState<string | null>(null);
+  const [clearedOffsets, setClearedOffsets] = useState<Record<string, number>>(
+    {},
+  );
+  const [autoScroll, setAutoScroll] = useState(true);
   const [pendingName, setPendingName] = useState<string>();
   const [error, setError] = useState<string>();
+  const logBodyRef = useRef<HTMLDivElement>(null);
 
   const loadConfigsAndInstances = useCallback(async () => {
     if (browserPreview) return;
@@ -167,6 +173,18 @@ export function RunPanel({
     };
   }, [browserPreview, projectId, service]);
 
+  const activeInstance =
+    instances.find((item) => item.id === selectedInstanceId) ?? instances[0];
+
+  const displayedOutput = activeInstance
+    ? activeInstance.output.slice(clearedOffsets[activeInstance.id] ?? 0)
+    : "";
+
+  useEffect(() => {
+    if (!autoScroll || !logBodyRef.current) return;
+    logBodyRef.current.scrollTop = logBodyRef.current.scrollHeight;
+  }, [autoScroll, displayedOutput, activeInstance?.id]);
+
   async function handleStart(config: RunConfigSummary) {
     setPendingName(config.name);
     setError(undefined);
@@ -192,6 +210,7 @@ export function RunPanel({
         ...current.filter((item) => item.id !== started.id),
       ]);
       setSelectedInstanceId(started.id);
+      setEditingPortFor(null);
     } catch (failure) {
       setError(errorText(failure, `Could not start "${config.name}".`));
     } finally {
@@ -214,13 +233,14 @@ export function RunPanel({
     }
   }
 
-  const activeInstance =
-    instances.find((item) => item.id === selectedInstanceId) ?? instances[0];
-
   if (browserPreview) {
     return (
       <section className="run-panel" aria-label="Workspace runs">
-        <p role="status">Run configurations require the native desktop app.</p>
+        <div className="workspace-drawer-empty">
+          <p role="status">
+            Run configurations require the native desktop app.
+          </p>
+        </div>
       </section>
     );
   }
@@ -229,20 +249,22 @@ export function RunPanel({
     <section className="run-panel" aria-label="Workspace runs">
       <div className="run-panel-bar">
         <div className="run-layout-meta">
-          <span className="status-pill">
+          <span className="status-pill run-layout-pill">
             {layout?.packageManager
               ? `${layout.packageManager} · ${layout.layout.replaceAll("_", " ")}`
               : (layout?.layout.replaceAll("_", " ") ?? "Workspace")}
           </span>
-          <span className="run-workspace-id" title={projectPath}>
-            Workspace: {projectPath.split(/[\\/]/).at(-1)}
-          </span>
+          {layout?.warnings.map((warning) => (
+            <span key={warning} className="run-warning-pill" role="status">
+              {warning}
+            </span>
+          ))}
         </div>
         <div className="run-panel-bar-actions">
           {!workspaceTrusted && (
             <button
               type="button"
-              className="button button-primary"
+              className="button button-primary workspace-bar-btn"
               onClick={() =>
                 void onTrustWorkspace().catch((failure) =>
                   setError(
@@ -256,7 +278,7 @@ export function RunPanel({
           )}
           <button
             type="button"
-            className="button button-quiet"
+            className="workspace-mini-btn"
             onClick={() => void loadConfigsAndInstances()}
           >
             Refresh
@@ -264,13 +286,8 @@ export function RunPanel({
         </div>
       </div>
 
-      {layout?.warnings.map((warning) => (
-        <p key={warning} className="run-warning-note" role="status">
-          {warning}
-        </p>
-      ))}
       {error && (
-        <p className="inline-error" role="alert">
+        <p className="inline-error workspace-drawer-error" role="alert">
           {error}
         </p>
       )}
@@ -288,73 +305,118 @@ export function RunPanel({
                 (item) =>
                   item.name === config.name && item.status === "running",
               );
+              const isPortOpen = editingPortFor === config.name;
+              const effectivePort =
+                portOverrides[config.name]?.trim() ||
+                (config.port ? String(config.port) : undefined);
               return (
-                <div className="run-config-row" key={config.name}>
-                  <div className="run-config-info">
-                    <strong>{config.name}</strong>
-                    <code>
-                      {config.program} {config.args.join(" ")}
-                    </code>
-                    <span className="run-config-source">
-                      {config.source}
-                      {config.cwd ? ` · ${config.cwd}` : ""}
-                      {config.port ? ` · :${config.port}` : ""}
-                    </span>
-                    {config.sharedServices.length > 0 && (
-                      <span
-                        className="run-shared-badge"
-                        title="Shared external or local services declared by this Run config"
+                <div
+                  className={`run-config-row${running ? " is-running" : ""}`}
+                  key={config.name}
+                >
+                  <div className="run-config-top">
+                    <div className="run-config-info">
+                      <div className="run-config-title-line">
+                        <span
+                          className={`run-config-dot${running ? " is-running" : ""}`}
+                          aria-hidden="true"
+                        />
+                        <strong>{config.name}</strong>
+                        {effectivePort && (
+                          <span className="run-port-tag">:{effectivePort}</span>
+                        )}
+                      </div>
+                      <code
+                        className="run-config-cmd"
+                        title={`${config.program} ${config.args.join(" ")}`}
                       >
-                        Shared: {config.sharedServices.join(", ")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="run-config-actions">
-                    <input
-                      className="run-port-input"
-                      inputMode="numeric"
-                      aria-label={`Port override for ${config.name}`}
-                      placeholder={config.port ? `:${config.port}` : "PORT"}
-                      value={portOverrides[config.name] ?? ""}
-                      onChange={(event) =>
-                        setPortOverrides((current) => ({
-                          ...current,
-                          [config.name]: event.target.value,
-                        }))
-                      }
-                    />
-                    {running ? (
-                      <>
-                        <button
-                          type="button"
-                          className="button button-quiet"
-                          disabled={pendingName === config.name}
-                          onClick={() => void handleStart(config)}
-                        >
-                          Restart
-                        </button>
-                        <button
-                          type="button"
-                          className="button button-quiet"
-                          disabled={pendingName === config.name}
-                          onClick={() => void handleStop(running)}
-                        >
-                          Stop
-                        </button>
-                      </>
-                    ) : (
+                        {config.program} {config.args.join(" ")}
+                      </code>
+                      {(config.cwd || config.sharedServices.length > 0) && (
+                        <span className="run-config-source">
+                          {config.cwd ?? config.source}
+                          {config.sharedServices.length > 0
+                            ? ` · ${config.sharedServices.join(", ")}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                    <div className="run-config-actions">
                       <button
                         type="button"
-                        className="button button-primary"
-                        disabled={
-                          !workspaceTrusted || pendingName === config.name
+                        className={`workspace-mini-btn workspace-mini-btn-icon${isPortOpen ? " is-active" : ""}`}
+                        aria-label={`Set port override for ${config.name}`}
+                        aria-expanded={isPortOpen}
+                        title="Port override"
+                        onClick={() =>
+                          setEditingPortFor((cur) =>
+                            cur === config.name ? null : config.name,
+                          )
                         }
-                        onClick={() => void handleStart(config)}
                       >
-                        Start
+                        #
                       </button>
-                    )}
+                      {running ? (
+                        <>
+                          <button
+                            type="button"
+                            className="workspace-mini-btn workspace-mini-btn-icon"
+                            aria-label={`Restart ${config.name}`}
+                            title={`Restart ${config.name}`}
+                            disabled={pendingName === config.name}
+                            onClick={() => void handleStart(config)}
+                          >
+                            ↻
+                          </button>
+                          <button
+                            type="button"
+                            className="workspace-mini-btn workspace-mini-btn-icon is-danger"
+                            aria-label={`Stop ${config.name}`}
+                            title={`Stop ${config.name}`}
+                            disabled={pendingName === config.name}
+                            onClick={() => void handleStop(running)}
+                          >
+                            ■
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="workspace-mini-btn workspace-mini-btn-play"
+                          aria-label={`Start ${config.name}`}
+                          title={`Start ${config.name}`}
+                          disabled={
+                            !workspaceTrusted || pendingName === config.name
+                          }
+                          onClick={() => void handleStart(config)}
+                        >
+                          ▶
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {isPortOpen && (
+                    <div className="run-port-popover">
+                      <label>
+                        <span>Port</span>
+                        <input
+                          className="run-port-input"
+                          inputMode="numeric"
+                          aria-label={`Port override for ${config.name}`}
+                          placeholder={
+                            config.port ? String(config.port) : "PORT"
+                          }
+                          value={portOverrides[config.name] ?? ""}
+                          onChange={(event) =>
+                            setPortOverrides((current) => ({
+                              ...current,
+                              [config.name]: event.target.value,
+                            }))
+                          }
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -362,7 +424,7 @@ export function RunPanel({
         </div>
 
         <div className="run-output-pane" aria-label="Run output">
-          {instances.length > 0 && (
+          <div className="run-output-header">
             <div className="run-instance-tabs">
               {instances.slice(0, 6).map((inst) => (
                 <button
@@ -371,73 +433,98 @@ export function RunPanel({
                   className={`run-instance-tab${activeInstance?.id === inst.id ? " is-active" : ""}`}
                   onClick={() => setSelectedInstanceId(inst.id)}
                 >
-                  <span>{inst.name}</span>
                   <span
-                    className={`verify-status-pill verify-status-${inst.status === "running" ? "running" : inst.status === "failed" ? "failed" : "passed"}`}
-                  >
-                    {inst.status}
+                    className={`run-config-dot${inst.status === "running" ? " is-running" : inst.status === "failed" ? " is-failed" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>{inst.name}</span>
+                  <span className="run-instance-status">
+                    {inst.exitCode !== null
+                      ? `exit ${inst.exitCode}`
+                      : inst.status}
                   </span>
                 </button>
               ))}
-            </div>
-          )}
-          {activeInstance ? (
-            <>
-              <div className="run-output-meta">
-                <span>
-                  {activeInstance.name} ·{" "}
-                  {activeInstance.exitCode !== null
-                    ? `exit ${activeInstance.exitCode}`
-                    : activeInstance.status}
+              {instances.length === 0 && (
+                <span className="run-output-placeholder-title">
+                  Process log
                 </span>
-                <div className="run-output-actions">
-                  {activeInstance.detectedUrl && (
-                    <button
-                      type="button"
-                      className="workspace-tools-verify-link"
-                      onClick={() =>
-                        void service
-                          .openRookAuthUrl(activeInstance.detectedUrl!)
-                          .catch(() => undefined)
-                      }
-                    >
-                      Open {activeInstance.detectedUrl} ↗
-                    </button>
-                  )}
-                  {activeInstance.status === "failed" && (
-                    <button
-                      type="button"
-                      className="button button-quiet"
-                      onClick={() =>
-                        onInvestigateInRook({
-                          id: `run-${activeInstance.id}`,
-                          kind: "run_failure",
-                          label: `Run failure · ${activeInstance.name}`,
-                          content: formatFailureContextExcerpt(
-                            `${activeInstance.program} ${activeInstance.args.join(" ")}`,
-                            activeInstance.output,
-                            projectPath,
-                          ),
-                        })
-                      }
-                    >
-                      Investigate in Rook ↗
-                    </button>
-                  )}
-                </div>
+              )}
+            </div>
+            {activeInstance && (
+              <div className="run-output-actions">
+                {activeInstance.detectedUrl && (
+                  <button
+                    type="button"
+                    className="workspace-tools-verify-link"
+                    onClick={() =>
+                      void service
+                        .openRookAuthUrl(activeInstance.detectedUrl!)
+                        .catch(() => undefined)
+                    }
+                  >
+                    Open {activeInstance.detectedUrl} ↗
+                  </button>
+                )}
+                {activeInstance.status === "failed" && (
+                  <button
+                    type="button"
+                    className="workspace-mini-btn"
+                    onClick={() =>
+                      onInvestigateInRook({
+                        id: `run-${activeInstance.id}`,
+                        kind: "run_failure",
+                        label: `Run failure · ${activeInstance.name}`,
+                        content: formatFailureContextExcerpt(
+                          `${activeInstance.program} ${activeInstance.args.join(" ")}`,
+                          activeInstance.output,
+                          projectPath,
+                        ),
+                      })
+                    }
+                  >
+                    Investigate in Rook ↗
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`workspace-mini-btn${autoScroll ? " is-active" : ""}`}
+                  aria-pressed={autoScroll}
+                  title="Follow log output"
+                  onClick={() => setAutoScroll((v) => !v)}
+                >
+                  Follow
+                </button>
+                <button
+                  type="button"
+                  className="workspace-mini-btn"
+                  title="Clear log output"
+                  onClick={() =>
+                    setClearedOffsets((current) => ({
+                      ...current,
+                      [activeInstance.id]: activeInstance.output.length,
+                    }))
+                  }
+                >
+                  Clear
+                </button>
               </div>
+            )}
+          </div>
+          <div ref={logBodyRef} className="run-output-scroll">
+            {activeInstance ? (
               <LinkedStackOutput
-                output={activeInstance.output}
+                output={displayedOutput}
                 projectPath={projectPath}
                 onJump={onJumpToLocation}
               />
-            </>
-          ) : (
-            <p className="run-empty">
-              Start a Run configuration to stream output and clickable stack
-              traces here.
-            </p>
-          )}
+            ) : (
+              <p className="run-empty">
+                Start a script on the left to stream logs and clickable stack
+                traces.
+              </p>
+            )}
+          </div>
         </div>
       </div>
     </section>
