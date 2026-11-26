@@ -27,8 +27,14 @@ const DEFAULT_ENTRY: FileXRayEntry = {
   selectedBlockId: null,
 };
 
+export interface XRaySheetPosition {
+  x: number;
+  y: number;
+}
+
 interface XRayStoreState {
   entries: Record<string, FileXRayEntry>;
+  sheetPosition: XRaySheetPosition | null;
   startRun: (docKey: string, sessionId: string) => number;
   completeRun: (
     docKey: string,
@@ -41,12 +47,14 @@ interface XRayStoreState {
   toggleOverlay: (docKey: string) => void;
   setHoveredBlock: (docKey: string, blockId: string | null) => void;
   setSelectedBlock: (docKey: string, blockId: string | null) => void;
+  setSheetPosition: (position: XRaySheetPosition | null) => void;
   clearError: (docKey: string) => void;
   clearProject: (projectId: string) => void;
 }
 
 export const useXRayStore = create<XRayStoreState>((set) => ({
   entries: {},
+  sheetPosition: null,
 
   startRun: (docKey, sessionId) => {
     let nextNonce = 1;
@@ -181,6 +189,8 @@ export const useXRayStore = create<XRayStoreState>((set) => ({
         },
       };
     }),
+
+  setSheetPosition: (sheetPosition) => set({ sheetPosition }),
 
   clearError: (docKey) =>
     set((state) => {
