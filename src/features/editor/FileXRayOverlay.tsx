@@ -14,22 +14,6 @@ const isMac =
   /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
 const XRAY_SHORTCUT = isMac ? "⌘⇧X" : "Ctrl+Shift+X";
 
-function HudCornerReticles() {
-  return (
-    <svg
-      className="editor-xray-reticles"
-      viewBox="0 0 100 100"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      <path d="M1 7 V1 H7" />
-      <path d="M93 1 H99 V7" />
-      <path d="M1 93 V99 H7" />
-      <path d="M93 99 H99 V93" />
-    </svg>
-  );
-}
-
 export function FileXRayOverlay({
   service,
   projectId,
@@ -139,11 +123,13 @@ export function FileXRayOverlay({
           className={`editor-xray-sheet${status === "error" ? " is-error" : ""}`}
           aria-label={`X-Ray summary for ${fileName}`}
         >
-          <HudCornerReticles />
           <header className="editor-xray-header">
             <div className="editor-xray-title-wrap">
               <span className="editor-xray-beacon" aria-hidden="true" />
-              <span className="editor-xray-eyebrow">X-RAY //</span>
+              <span className="editor-xray-eyebrow">X-RAY</span>
+              <span className="editor-xray-sep" aria-hidden="true">
+                //
+              </span>
               <strong title={filePath}>{fileName}</strong>
             </div>
             <div className="editor-xray-header-actions">
@@ -171,7 +157,7 @@ export function FileXRayOverlay({
               )}
               <button
                 type="button"
-                className="icon-button editor-xray-close"
+                className="anime-modal-close editor-xray-close"
                 aria-label="Close X-Ray overlay"
                 title="Close X-Ray (Esc)"
                 onClick={() => setOverlayOpen(docKey, false)}
@@ -310,9 +296,6 @@ export function FileXRayOverlay({
                           <span className="editor-xray-block-title">
                             {block.title}
                           </span>
-                          <span className="editor-xray-block-kind">
-                            {block.kind}
-                          </span>
                           <span className="editor-xray-block-range">
                             L{block.startLine}
                             {block.endLine > block.startLine
@@ -324,22 +307,36 @@ export function FileXRayOverlay({
                           {block.summary}
                         </p>
                       </button>
-                      <button
-                        type="button"
-                        className="editor-xray-ask-btn"
-                        title={`Attach L${block.startLine}–${block.endLine} to Rook`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onAskRookBlock(block);
-                        }}
-                      >
-                        Ask Rook ↗
-                      </button>
+                      <div className="editor-xray-block-foot">
+                        <span className="editor-xray-block-kind">
+                          {block.kind}
+                        </span>
+                        <button
+                          type="button"
+                          className="editor-xray-ask-btn"
+                          title={`Attach L${block.startLine}–${block.endLine} to Rook`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onAskRookBlock(block);
+                          }}
+                        >
+                          Ask Rook ↗
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
               </section>
             </div>
+          )}
+
+          {result && (status === "ready" || status === "running") && (
+            <footer className="editor-xray-foot">
+              <span>Click block to jump</span>
+              <span>
+                <kbd>Esc</kbd> close · <kbd>{XRAY_SHORTCUT}</kbd> toggle
+              </span>
+            </footer>
           )}
         </aside>
       )}
