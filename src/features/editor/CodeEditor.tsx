@@ -23,6 +23,9 @@ self.MonacoEnvironment = {
 };
 
 const hydratedVersions = new Map<string, number>();
+const supportsWebGpu =
+  typeof navigator !== "undefined" &&
+  Boolean((navigator as Navigator & { gpu?: unknown }).gpu);
 
 function projectModelUri(projectId: string | undefined, path: string): string {
   const normalizedRel = path.replaceAll("\\", "/").replace(/^\/+/, "");
@@ -340,6 +343,7 @@ export function CodeEditor({
       }}
       options={{
         automaticLayout: true,
+        experimentalGpuAcceleration: supportsWebGpu ? "on" : "off",
         minimap: { enabled: false },
         fontSize,
         fontFamily: '"JetBrains Mono", monospace',
