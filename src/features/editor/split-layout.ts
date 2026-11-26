@@ -1,6 +1,7 @@
 export const MAX_EDITOR_SPLITS = 8;
 
 export type SplitDirection = "vertical" | "horizontal";
+export type SplitNavDirection = "left" | "right" | "up" | "down";
 
 export interface EditorGroupNode {
   kind: "leaf";
@@ -454,6 +455,114 @@ export function cycleFocusedGroup(
   if (idx < 0) return leaves[0].id;
   const nextIndex = (idx + step + leaves.length) % leaves.length;
   return leaves[nextIndex].id;
+}
+
+interface VirtualLeafRect {
+  id: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  cx: number;
+  cy: number;
+}
+
+function collectLeafRects(
+  node: EditorLayoutNode,
+  x0 = 0,
+  y0 = 0,
+  x1 = 100,
+  y1 = 100,
+  out: VirtualLeafRect[] = [],
+): VirtualLeafRect[] {
+  if (node.kind === "leaf") {
+    out.push({
+      id: node.id,
+      x0,
+      y0,
+      x1,
+      y1,
+      cx: (x0 + x1) / 2,
+      cy: (y0 + y1) / 2,
+    });
+    return out;
+  }
+
+  const weights = normalizeSizes(node.sizes, node.children.length);
+  const width = x1 - x0;
+  const height = y1 - y0;
+  let offset = 0;
+
+  for (let i = 0; i < node.children.length; i++) {
+    const frac = (weights[i] ?? 100 / node.children.length) / 100;
+    if (node.direction === "vertical") {
+      const childX0 = x0 + offset * width;
+      const childX1 =
+        i === node.children.length - 1 ? x1 : childX0 + frac * width;
+      collectLeafRects(node.children[i], childX0, y0, childX1, y1, out);
+    } else {
+      const childY0 = y0 + offset * height;
+      const childY1 =
+        i === node.children.length - 1 ? y1 : childY0 + frac * height;
+      collectLeafRects(node.children[i], x0, childY0, x1, childY1, out);
+    }
+    offset += frac;
+  }
+  return out;
+}
+
+export function findAdjacentEditorGroup(
+  root: EditorLayoutNode,
+  focusedGroupId: string,
+  direction: SplitNavDirection,
+): string {
+  const rects = collectLeafRects(root);
+  const current = rects.find((r) => r.id === focusedGroupId);
+  if (!current || rects.length <= 1) return focusedGroupId;
+
+  const eps = 0.05;
+  const candidates = rects.filter((r) => {
+    if (r.id === current.id) return false;
+    switch (direction) {
+      case "left":
+        return r.x1 <= current.x0 + eps;
+      case "right":
+        return r.x0 >= current.x1 - eps;
+      case "up":
+        return r.y1 <= current.y0 + eps;
+      case "down":
+        return r.y0 >= current.y1 - eps;
+    }
+  });
+
+  if (candidates.length === 0) return focusedGroupId;
+
+  const isHorizontalNav = direction === "left" || direction === "right";
+  candidates.sort((a, b) => {
+    const score = (c: VirtualLeafRect) => {
+      const overlap = isHorizontalNav
+        ? Math.min(c.y1, current.y1) - Math.max(c.y0, current.y0)
+        : Math.min(c.x1, current.x1) - Math.max(c.x0, current.x0);
+      const hasOverlap = overlap > eps ? 0 : 1;
+      const primaryGap =
+        direction === "left"
+          ? Math.max(0, current.x0 - c.x1)
+          : direction === "right"
+            ? Math.max(0, c.x0 - current.x1)
+            : direction === "up"
+              ? Math.max(0, current.y0 - c.y1)
+              : Math.max(0, c.y0 - current.y1);
+      const perpDist = isHorizontalNav
+        ? Math.abs(c.cy - current.cy)
+        : Math.abs(c.cx - current.cx);
+      return [hasOverlap, Math.round(primaryGap * 100), perpDist];
+    };
+    const [ao, ag, ap] = score(a);
+    const [bo, bg, bp] = score(b);
+    return ao - bo || ag - bg || ap - bp;
+  });
+
+  return candidates[0].id;
 }
 
 export function serializeSplitLayout(

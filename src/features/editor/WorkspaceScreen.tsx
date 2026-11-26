@@ -776,7 +776,7 @@ export function WorkspaceScreen({
   activeDocumentKey?: string;
   editorLayout: EditorLayoutNode;
   focusedGroupId: string;
-  shortcutLeader?: "ctrl-b" | "space" | null;
+  shortcutLeader?: "ctrl-b" | null;
   splitLimitNotice?: string | null;
   onDismissSplitLimitNotice?: () => void;
   onFocusGroup: (groupId: string) => void;
@@ -1510,7 +1510,7 @@ export function WorkspaceScreen({
                   type="button"
                   className="icon-button"
                   aria-label="Hide file explorer"
-                  title="Hide file explorer (Space+E)"
+                  title="Hide file explorer (Ctrl+E)"
                   onClick={() =>
                     void onPreferencesChange({
                       ...preferences,
@@ -1651,7 +1651,7 @@ export function WorkspaceScreen({
             ariaHidden={!explorerCollapsed}
             tabIndex={explorerCollapsed ? 0 : -1}
             ariaLabel="Show file explorer"
-            title="Show file explorer (Space+E)"
+            title="Show file explorer (Ctrl+E)"
             onClick={() =>
               void onPreferencesChange({
                 ...preferences,
@@ -1697,16 +1697,11 @@ export function WorkspaceScreen({
                     </button>
                   )}
                 </span>
-              ) : shortcutLeader === "ctrl-b" ? (
-                <span className="editor-chord-pill">
-                  <strong>Ctrl+B</strong> → <kbd>|</kbd> Split Right ·{" "}
-                  <kbd>_</kbd> Split Down · <kbd>-</kbd> Close Pane ·{" "}
-                  <kbd>Esc</kbd> Cancel
-                </span>
               ) : (
                 <span className="editor-chord-pill">
-                  <strong>Space</strong> → <kbd>E</kbd> Explorer · <kbd>R</kbd>{" "}
-                  Rook dock · <kbd>Esc</kbd> Cancel
+                  <strong>Ctrl+B</strong> → <kbd>|</kbd> Split Right ·{" "}
+                  <kbd>_</kbd> Split Down · <kbd>-</kbd> Close ·{" "}
+                  <kbd>h/j/k/l</kbd> Move · <kbd>Esc</kbd> Cancel
                 </span>
               )}
             </div>
@@ -2028,8 +2023,8 @@ export function WorkspaceScreen({
           }
           title={
             preferences.inspectorCollapsed
-              ? "Show Rook dock (Space+R)"
-              : "Hide Rook dock (Space+R)"
+              ? "Show Rook dock (Ctrl+R)"
+              : "Hide Rook dock (Ctrl+R)"
           }
           onClick={() =>
             void onPreferencesChange({

@@ -279,7 +279,7 @@ export function SettingsScreen({
             </PreferenceRow>
             <PreferenceRow
               title="File explorer"
-              description="Show or hide the workspace file tree and search sidebar (Space+E)."
+              description="Show or hide the workspace file tree and search sidebar (Ctrl+E)."
             >
               <button
                 type="button"

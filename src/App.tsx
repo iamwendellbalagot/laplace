@@ -45,6 +45,7 @@ import {
   cycleFocusedGroup,
   deserializeSplitLayout,
   equalizeSplitBranch,
+  findAdjacentEditorGroup,
   findEditorGroup,
   listEditorGroups,
   openDocumentInGroup,
@@ -56,6 +57,7 @@ import {
   serializeSplitLayout,
   splitEditorGroup,
   type SplitDirection,
+  type SplitNavDirection,
 } from "./features/editor/split-layout";
 import {
   applyExternalReload,
@@ -331,11 +333,9 @@ export function App({ service, browserPreview = false }: AppProps) {
   const rookPermissionPending = useRookStore((s) => s.permissionPending);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [shortcutLeader, setShortcutLeader] = useState<
-    "ctrl-b" | "space" | null
-  >(null);
+  const [shortcutLeader, setShortcutLeader] = useState<"ctrl-b" | null>(null);
   const [splitLimitNotice, setSplitLimitNotice] = useState<string | null>(null);
-  const shortcutLeaderRef = useRef<"ctrl-b" | "space" | null>(null);
+  const shortcutLeaderRef = useRef<"ctrl-b" | null>(null);
   const leaderTimerRef = useRef<number | undefined>(undefined);
   const splitLimitTimerRef = useRef<number | undefined>(undefined);
   const [paletteFiles, setPaletteFiles] = useState<string[]>([]);
@@ -1576,20 +1576,17 @@ export function App({ service, browserPreview = false }: AppProps) {
     setShortcutLeader(null);
   }
 
-  function armShortcutLeader(leader: "ctrl-b" | "space") {
+  function armShortcutLeader(leader: "ctrl-b") {
     if (leaderTimerRef.current) {
       window.clearTimeout(leaderTimerRef.current);
     }
     shortcutLeaderRef.current = leader;
     setShortcutLeader(leader);
-    leaderTimerRef.current = window.setTimeout(
-      () => {
-        shortcutLeaderRef.current = null;
-        setShortcutLeader(null);
-        leaderTimerRef.current = undefined;
-      },
-      leader === "ctrl-b" ? 1600 : 1200,
-    );
+    leaderTimerRef.current = window.setTimeout(() => {
+      shortcutLeaderRef.current = null;
+      setShortcutLeader(null);
+      leaderTimerRef.current = undefined;
+    }, 1600);
   }
 
   function notifySplitLimitReached() {
@@ -1646,6 +1643,35 @@ export function App({ service, browserPreview = false }: AppProps) {
         content: nextDoc.savedContent,
       });
     }
+  }
+
+  function focusAdjacentSplitPane(direction: SplitNavDirection) {
+    const { editorLayout: currentLayout, focusedGroupId: currentFocus } =
+      useWorkspaceStore.getState();
+    const nextGroupId = findAdjacentEditorGroup(
+      currentLayout,
+      currentFocus,
+      direction,
+    );
+    if (nextGroupId === currentFocus) return;
+    setFocusedGroupId(nextGroupId);
+    const nextGroup = findEditorGroup(currentLayout, nextGroupId);
+    const nextDoc = documentsRef.current.find(
+      (doc) => doc.key === nextGroup?.activeTabKey,
+    );
+    if (nextDoc) {
+      setSelectedFile(nextDoc.path, {
+        kind: "text",
+        sizeBytes: new TextEncoder().encode(nextDoc.savedContent).length,
+        content: nextDoc.savedContent,
+      });
+    }
+    window.requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(
+        `[data-group-id="${nextGroupId}"] .monaco-editor textarea.inputarea, [data-group-id="${nextGroupId}"]`,
+      );
+      target?.focus();
+    });
   }
 
   async function openProjectFile(
@@ -2169,6 +2195,16 @@ export function App({ service, browserPreview = false }: AppProps) {
           (event.key === "-" && !event.shiftKey) ||
           (!event.shiftKey && event.code === "Minus") ||
           event.code === "NumpadSubtract";
+        const navDir: SplitNavDirection | null =
+          key === "h"
+            ? "left"
+            : key === "l"
+              ? "right"
+              : key === "k"
+                ? "up"
+                : key === "j"
+                  ? "down"
+                  : null;
 
         clearShortcutLeader();
         if (isVerticalSplit && page === "editor" && activeProject) {
@@ -2189,44 +2225,16 @@ export function App({ service, browserPreview = false }: AppProps) {
           closeEditorSplitPane();
           return;
         }
+        if (navDir && page === "editor" && activeProject) {
+          event.preventDefault();
+          event.stopPropagation();
+          focusAdjacentSplitPane(navDir);
+          return;
+        }
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
           return;
-        }
-      }
-
-      if (shortcutLeaderRef.current === "space") {
-        clearShortcutLeader();
-        if (!isTextEntry && activeProject) {
-          if (key === "e") {
-            event.preventDefault();
-            event.stopPropagation();
-            setPage("editor");
-            void savePreferences({
-              ...preferences,
-              explorerCollapsed: !preferences.explorerCollapsed,
-            });
-            return;
-          }
-          if (key === "r") {
-            event.preventDefault();
-            event.stopPropagation();
-            setPage("editor");
-            if (preferences.inspectorCollapsed) {
-              setRightPanelTab("rook");
-            }
-            void savePreferences({
-              ...preferences,
-              inspectorCollapsed: !preferences.inspectorCollapsed,
-            });
-            return;
-          }
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-          }
         }
       }
 
@@ -2247,18 +2255,43 @@ export function App({ service, browserPreview = false }: AppProps) {
       }
 
       if (
-        event.code === "Space" &&
-        !event.ctrlKey &&
+        event.ctrlKey &&
         !event.metaKey &&
         !event.altKey &&
         !event.shiftKey &&
+        key === "e" &&
         activeProject &&
-        !isTextEntry &&
-        !paletteOpen
+        !isNonEditorTextEntry
       ) {
         event.preventDefault();
         event.stopPropagation();
-        armShortcutLeader("space");
+        setPage("editor");
+        void savePreferences({
+          ...preferences,
+          explorerCollapsed: !preferences.explorerCollapsed,
+        });
+        return;
+      }
+
+      if (
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        key === "r" &&
+        activeProject &&
+        !isNonEditorTextEntry
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPage("editor");
+        if (preferences.inspectorCollapsed) {
+          setRightPanelTab("rook");
+        }
+        void savePreferences({
+          ...preferences,
+          inspectorCollapsed: !preferences.inspectorCollapsed,
+        });
         return;
       }
 
@@ -2488,7 +2521,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         label: preferences.explorerCollapsed
           ? "Show file explorer"
           : "Hide file explorer",
-        description: "Toggle the Workspace left sidebar (Space+E)",
+        description: "Toggle the Workspace left sidebar (Ctrl+E)",
         category: "action",
         run: () =>
           void savePreferences({
@@ -2516,7 +2549,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         label: preferences.inspectorCollapsed
           ? "Show Rook dock"
           : "Hide Rook dock",
-        description: "Toggle the Workspace Rook & context dock (Space+R)",
+        description: "Toggle the Workspace Rook & context dock (Ctrl+R)",
         category: "action",
         run: () =>
           void savePreferences({
@@ -2557,7 +2590,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "focus-next-split-group",
         label: "Focus next split pane",
-        description: "Move focus across open editor split groups",
+        description: "Navigate splits with Ctrl+B h/j/k/l",
         category: "action",
         run: () => {
           setPage("editor");
@@ -3503,16 +3536,13 @@ export function App({ service, browserPreview = false }: AppProps) {
         <div className="statusbar-group statusbar-secondary">
           {shortcutLeader === "ctrl-b" ? (
             <span className="statusbar-chord-badge" role="status">
-              Ctrl+B → | Split V · _ Split H · - Close · Esc cancel
-            </span>
-          ) : shortcutLeader === "space" ? (
-            <span className="statusbar-chord-badge" role="status">
-              Space → e Explorer · r Rook dock · Esc cancel
+              Ctrl+B → | Split V · _ Split H · - Close · h/j/k/l Move · Esc
+              cancel
             </span>
           ) : (
             <span>
-              Space+E Files · Space+R Rook · Ctrl+B |/_/- Split · ⌘J Drawer ·
-              ⌘⇧P Commands
+              Ctrl+E Files · Ctrl+R Rook · Ctrl+B |/_/- Split · Ctrl+B h/j/k/l
+              Move · ⌘J Drawer
             </span>
           )}
           <span className="status-separator" />

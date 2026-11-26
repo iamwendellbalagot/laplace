@@ -145,7 +145,7 @@ export function WorkspaceRightPanel({
           className="icon-button"
           type="button"
           aria-label="Hide right panel"
-          title="Hide Rook dock (Space+R)"
+          title="Hide Rook dock (Ctrl+R)"
           onClick={onHide}
         >
           ×

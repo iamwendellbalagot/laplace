@@ -8,6 +8,7 @@ import {
   cycleFocusedGroup,
   deserializeSplitLayout,
   equalizeSplitBranch,
+  findAdjacentEditorGroup,
   listEditorGroups,
   openDocumentInGroup,
   pruneLayoutKeys,
@@ -150,5 +151,36 @@ describe("split-layout engine", () => {
     );
     expect(restored.focusedGroupId).toBe(s1.newGroupId);
     expect(countEditorGroups(restored.layout)).toBe(2);
+  });
+
+  it("navigates left/right/up/down across nested vertical and horizontal splits", () => {
+    // [ group-1 (left) | [ group-2 (top-right) / group-3 (bottom-right) ] ]
+    let layout: EditorLayoutNode = createDefaultSplitLayout(
+      ["/p\0a.ts"],
+      "/p\0a.ts",
+    );
+    const right = splitEditorGroup(layout, "group-1", "vertical");
+    layout = right.layout;
+    const rightGroup = right.newGroupId!;
+    const bottomRight = splitEditorGroup(layout, rightGroup, "horizontal");
+    layout = bottomRight.layout;
+    const bottomRightGroup = bottomRight.newGroupId!;
+
+    expect(findAdjacentEditorGroup(layout, "group-1", "right")).toBe(
+      rightGroup,
+    );
+    expect(findAdjacentEditorGroup(layout, "group-1", "left")).toBe("group-1");
+    expect(findAdjacentEditorGroup(layout, rightGroup, "down")).toBe(
+      bottomRightGroup,
+    );
+    expect(findAdjacentEditorGroup(layout, bottomRightGroup, "up")).toBe(
+      rightGroup,
+    );
+    expect(findAdjacentEditorGroup(layout, bottomRightGroup, "left")).toBe(
+      "group-1",
+    );
+    expect(findAdjacentEditorGroup(layout, rightGroup, "right")).toBe(
+      rightGroup,
+    );
   });
 });
