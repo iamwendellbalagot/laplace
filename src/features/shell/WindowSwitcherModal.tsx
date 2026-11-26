@@ -34,22 +34,48 @@ export function WindowSwitcherModal({
   onOpenNewProject: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const pressedOutsideRef = useRef(false);
+  const wasOpenRef = useRef(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
+
+  function focusRow(index: number) {
+    const row = rowRefs.current[index];
+    if (row) {
+      row.focus();
+    } else {
+      listRef.current?.focus();
+    }
+  }
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (open) {
-      const activeIdx = items.findIndex((item) => item.isActive);
-      setSelectedIndex(activeIdx >= 0 ? activeIdx : 0);
-      if (!dialog.open) {
-        dialog.showModal();
+      if (!wasOpenRef.current) {
+        const activeIdx = items.findIndex((item) => item.isActive);
+        const initialIndex = activeIdx >= 0 ? activeIdx : 0;
+        setSelectedIndex(initialIndex);
+        if (!dialog.open) {
+          dialog.showModal();
+        }
+        // Move focus off header buttons (e.g. "+ Open project") onto the active row.
+        focusRow(initialIndex);
+        queueMicrotask(() => {
+          if (dialogRef.current?.open) {
+            focusRow(initialIndex);
+          }
+        });
       }
-    } else if (dialog.open) {
-      dialog.close();
+      wasOpenRef.current = true;
+    } else {
+      wasOpenRef.current = false;
+      if (dialog.open) {
+        dialog.close();
+      }
     }
-  }, [open, items.length]);
+  }, [open, items]);
 
   useEffect(() => {
     if (selectedIndex >= items.length && items.length > 0) {
@@ -71,49 +97,63 @@ export function WindowSwitcherModal({
     );
   }
 
+  function selectAndClose(windowId: string) {
+    onSelectWindow(windowId);
+    onOpenChange(false);
+  }
+
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDialogElement>) {
-    if (event.key === "ArrowDown" || event.key.toLowerCase() === "j") {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const lower = event.key.toLowerCase();
+    if (event.key === "ArrowDown" || lower === "j") {
       if (items.length === 0) return;
       event.preventDefault();
-      setSelectedIndex((idx) => (idx + 1) % items.length);
+      event.stopPropagation();
+      const next = (selectedIndex + 1) % items.length;
+      setSelectedIndex(next);
+      focusRow(next);
       return;
     }
-    if (event.key === "ArrowUp" || event.key.toLowerCase() === "k") {
+    if (event.key === "ArrowUp" || lower === "k") {
       if (items.length === 0) return;
       event.preventDefault();
-      setSelectedIndex((idx) => (idx - 1 + items.length) % items.length);
+      event.stopPropagation();
+      const next = (selectedIndex - 1 + items.length) % items.length;
+      setSelectedIndex(next);
+      focusRow(next);
       return;
     }
     if (event.key >= "1" && event.key <= "9") {
       const target = items[Number(event.key) - 1];
       if (!target) return;
       event.preventDefault();
-      onSelectWindow(target.id);
-      onOpenChange(false);
+      event.stopPropagation();
+      selectAndClose(target.id);
       return;
     }
-    if (event.key.toLowerCase() === "c" && !browserPreview) {
+    if (lower === "c" && !browserPreview) {
       event.preventDefault();
+      event.stopPropagation();
       onOpenChange(false);
       onOpenNewProject();
       return;
     }
     if (
-      (event.key.toLowerCase() === "x" ||
-        event.key === "Delete" ||
-        event.key === "Backspace") &&
+      (lower === "x" || event.key === "Delete" || event.key === "Backspace") &&
       items[selectedIndex]
     ) {
       event.preventDefault();
+      event.stopPropagation();
       onRequestCloseWindow(items[selectedIndex].id);
       return;
     }
-    if (event.key === "Enter" && items[selectedIndex]) {
+    if ((event.key === "Enter" || event.key === " ") && items[selectedIndex]) {
       const target = event.target as HTMLElement | null;
       if (target?.closest("[data-modal-action]")) return;
       event.preventDefault();
-      onSelectWindow(items[selectedIndex].id);
-      onOpenChange(false);
+      event.stopPropagation();
+      selectAndClose(items[selectedIndex].id);
     }
   }
 
@@ -192,6 +232,8 @@ export function WindowSwitcherModal({
         </header>
 
         <div
+          ref={listRef}
+          tabIndex={-1}
           className="window-switcher-list"
           role="listbox"
           aria-label="Open workspace windows"
@@ -213,15 +255,24 @@ export function WindowSwitcherModal({
                   role="option"
                   aria-selected={selected}
                   className={`window-switcher-row${selected ? " is-selected" : ""}${item.isActive ? " is-active-window" : ""}`}
-                  onMouseMove={() => setSelectedIndex(index)}
+                  onMouseMove={() => {
+                    setSelectedIndex(index);
+                    const active = document.activeElement as HTMLElement | null;
+                    if (active?.closest("[data-modal-action]")) {
+                      focusRow(index);
+                    }
+                  }}
                 >
                   <button
+                    ref={(el) => {
+                      rowRefs.current[index] = el;
+                    }}
                     type="button"
                     className="window-switcher-select"
-                    autoFocus={selected}
-                    onClick={() => {
-                      onSelectWindow(item.id);
-                      onOpenChange(false);
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      selectAndClose(item.id);
                     }}
                   >
                     <kbd className="window-switcher-index" aria-hidden="true">
