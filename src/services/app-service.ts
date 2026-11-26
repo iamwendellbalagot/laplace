@@ -103,6 +103,7 @@ export interface AppService {
       openTabs: string[];
       activeTab: string | null;
       splitTab: string | null;
+      splitLayoutJson?: string | null;
       bottomTab: string;
       activePage: string;
     },
@@ -1596,6 +1597,7 @@ export class TauriAppService implements AppService {
       openTabs: string[];
       activeTab: string | null;
       splitTab: string | null;
+      splitLayoutJson?: string | null;
       bottomTab: string;
       activePage: string;
     },

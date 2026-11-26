@@ -37,10 +37,30 @@ import type { PendingInlinePatch } from "./features/editor/InlinePatchOverlay";
 import { QuickOpenDialog } from "./features/editor/QuickOpenDialog";
 import { WorkspaceScreen } from "./features/editor/WorkspaceScreen";
 import {
+  MAX_EDITOR_SPLITS,
+  closeEditorGroup,
+  closeTabInGroup,
+  countEditorGroups,
+  createDefaultSplitLayout,
+  cycleFocusedGroup,
+  deserializeSplitLayout,
+  equalizeSplitBranch,
+  findEditorGroup,
+  listEditorGroups,
+  openDocumentInGroup,
+  pruneLayoutKeys,
+  remapLayoutKeys,
+  removeDocumentFromLayout,
+  resizeSplitBranch,
+  selectTabInGroup,
+  serializeSplitLayout,
+  splitEditorGroup,
+  type SplitDirection,
+} from "./features/editor/split-layout";
+import {
   applyExternalReload,
   dismissExternalChangeKeepingEdits,
   isMutatingRookTool,
-  nextActiveDocumentAfterClose,
   pruneDocumentsForDelete,
   reconcileDocumentWithDisk,
   remapDocumentsForRename,
@@ -262,8 +282,8 @@ export function App({ service, browserPreview = false }: AppProps) {
   const selectedFile = useWorkspaceStore((s) => s.selectedFile);
   const documents = useWorkspaceStore((s) => s.documents);
   const activeDocumentKey = useWorkspaceStore((s) => s.activeDocumentKey);
-  const splitDocumentKey = useWorkspaceStore((s) => s.splitDocumentKey);
-  const activeEditorPane = useWorkspaceStore((s) => s.activeEditorPane);
+  const editorLayout = useWorkspaceStore((s) => s.editorLayout);
+  const focusedGroupId = useWorkspaceStore((s) => s.focusedGroupId);
   const savingFiles = useWorkspaceStore((s) => s.savingFiles);
   const projectPending = useWorkspaceStore((s) => s.projectPending);
   const projectError = useWorkspaceStore((s) => s.projectError);
@@ -287,8 +307,8 @@ export function App({ service, browserPreview = false }: AppProps) {
   const setSelectedFile = useWorkspaceStore((s) => s.setSelectedFile);
   const setDocuments = useWorkspaceStore((s) => s.setDocuments);
   const setActiveDocumentKey = useWorkspaceStore((s) => s.setActiveDocumentKey);
-  const setSplitDocumentKey = useWorkspaceStore((s) => s.setSplitDocumentKey);
-  const setActiveEditorPane = useWorkspaceStore((s) => s.setActiveEditorPane);
+  const setEditorLayout = useWorkspaceStore((s) => s.setEditorLayout);
+  const setFocusedGroupId = useWorkspaceStore((s) => s.setFocusedGroupId);
   const setSavingFiles = useWorkspaceStore((s) => s.setSavingFiles);
   const setProjectPending = useWorkspaceStore((s) => s.setProjectPending);
   const setProjectError = useWorkspaceStore((s) => s.setProjectError);
@@ -311,6 +331,13 @@ export function App({ service, browserPreview = false }: AppProps) {
   const rookPermissionPending = useRookStore((s) => s.permissionPending);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutLeader, setShortcutLeader] = useState<
+    "ctrl-b" | "space" | null
+  >(null);
+  const [splitLimitNotice, setSplitLimitNotice] = useState<string | null>(null);
+  const shortcutLeaderRef = useRef<"ctrl-b" | "space" | null>(null);
+  const leaderTimerRef = useRef<number | undefined>(undefined);
+  const splitLimitTimerRef = useRef<number | undefined>(undefined);
   const [paletteFiles, setPaletteFiles] = useState<string[]>([]);
   const [paletteSymbols, setPaletteSymbols] = useState<ProjectSymbolEntry[]>(
     [],
@@ -629,7 +656,9 @@ export function App({ service, browserPreview = false }: AppProps) {
       );
       setVerifyChangeId("");
       setReviewTarget(undefined, "head");
-      setSplitDocumentKey(undefined);
+      const freshLayout = createDefaultSplitLayout();
+      setEditorLayout(freshLayout);
+      setFocusedGroupId(freshLayout.id);
       setInlinePatch(null);
       setRecoveredDraftNotice(undefined);
       setRookExpanded(false);
@@ -703,17 +732,27 @@ export function App({ service, browserPreview = false }: AppProps) {
           const activeKey = continuity.layout?.activeTab
             ? `${project.id}\0${continuity.layout.activeTab}`
             : restoredDocs[0].key;
+          const legacySplitKey = continuity.layout?.splitTab
+            ? `${project.id}\0${continuity.layout.splitTab}`
+            : undefined;
+          const validKeys = new Set(restoredDocs.map((doc) => doc.key));
+          const restoredTree = deserializeSplitLayout(
+            continuity.layout?.splitLayoutJson,
+            project.id,
+            validKeys,
+            activeKey,
+            legacySplitKey,
+          );
+          setEditorLayout(restoredTree.layout);
+          setFocusedGroupId(restoredTree.focusedGroupId);
+          const focused =
+            findEditorGroup(restoredTree.layout, restoredTree.focusedGroupId) ??
+            listEditorGroups(restoredTree.layout)[0];
           const resolvedActive =
-            restoredDocs.find((doc) => doc.key === activeKey) ??
+            restoredDocs.find((doc) => doc.key === focused?.activeTabKey) ??
             restoredDocs[0];
           setActiveDocumentKey(resolvedActive.key);
           setSelectedFile(resolvedActive.path, undefined);
-          if (continuity.layout?.splitTab) {
-            const splitKey = `${project.id}\0${continuity.layout.splitTab}`;
-            if (restoredDocs.some((doc) => doc.key === splitKey)) {
-              setSplitDocumentKey(splitKey);
-            }
-          }
         }
         if (continuity.drafts.length > 0) {
           setRecoveredDraftNotice(
@@ -1528,23 +1567,132 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
   }
 
+  function clearShortcutLeader() {
+    if (leaderTimerRef.current) {
+      window.clearTimeout(leaderTimerRef.current);
+      leaderTimerRef.current = undefined;
+    }
+    shortcutLeaderRef.current = null;
+    setShortcutLeader(null);
+  }
+
+  function armShortcutLeader(leader: "ctrl-b" | "space") {
+    if (leaderTimerRef.current) {
+      window.clearTimeout(leaderTimerRef.current);
+    }
+    shortcutLeaderRef.current = leader;
+    setShortcutLeader(leader);
+    leaderTimerRef.current = window.setTimeout(
+      () => {
+        shortcutLeaderRef.current = null;
+        setShortcutLeader(null);
+        leaderTimerRef.current = undefined;
+      },
+      leader === "ctrl-b" ? 1600 : 1200,
+    );
+  }
+
+  function notifySplitLimitReached() {
+    if (splitLimitTimerRef.current) {
+      window.clearTimeout(splitLimitTimerRef.current);
+    }
+    setSplitLimitNotice(`Maximum ${MAX_EDITOR_SPLITS} split panes reached.`);
+    splitLimitTimerRef.current = window.setTimeout(() => {
+      setSplitLimitNotice(null);
+      splitLimitTimerRef.current = undefined;
+    }, 2400);
+  }
+
+  function splitEditorPane(
+    direction: SplitDirection,
+    targetGroupId = useWorkspaceStore.getState().focusedGroupId,
+    initialTabKey?: string,
+  ): string | undefined {
+    const { editorLayout: currentLayout } = useWorkspaceStore.getState();
+    const res = splitEditorGroup(
+      currentLayout,
+      targetGroupId,
+      direction,
+      initialTabKey,
+    );
+    if (res.limitReached) {
+      notifySplitLimitReached();
+      return undefined;
+    }
+    setSplitLimitNotice(null);
+    setEditorLayout(res.layout);
+    if (res.newGroupId) {
+      setFocusedGroupId(res.newGroupId);
+    }
+    return res.newGroupId;
+  }
+
+  function closeEditorSplitPane(
+    targetGroupId = useWorkspaceStore.getState().focusedGroupId,
+  ) {
+    const { editorLayout: currentLayout } = useWorkspaceStore.getState();
+    const res = closeEditorGroup(currentLayout, targetGroupId);
+    if (!res.closed) return;
+    setEditorLayout(res.layout);
+    setFocusedGroupId(res.nextFocusGroupId);
+    const nextGroup = findEditorGroup(res.layout, res.nextFocusGroupId);
+    const nextDoc = documentsRef.current.find(
+      (doc) => doc.key === nextGroup?.activeTabKey,
+    );
+    if (nextDoc) {
+      setSelectedFile(nextDoc.path, {
+        kind: "text",
+        sizeBytes: new TextEncoder().encode(nextDoc.savedContent).length,
+        content: nextDoc.savedContent,
+      });
+    }
+  }
+
   async function openProjectFile(
     relativePath: string,
-    options?: { split?: boolean; line?: number; column?: number },
+    options?: {
+      split?: boolean;
+      groupId?: string;
+      line?: number;
+      column?: number;
+    },
   ) {
     if (browserPreview || !activeProject) return;
     const fullRelativePath = relativePath;
     const key = `${activeProject.id}\0${fullRelativePath}`;
     const assignPane = (docKey: string) => {
+      const storeState = useWorkspaceStore.getState();
+      const targetGroup = options?.groupId ?? storeState.focusedGroupId;
       if (
-        options?.split ||
-        (activeEditorPane === "secondary" && splitDocumentKey)
+        options?.split &&
+        countEditorGroups(storeState.editorLayout) < MAX_EDITOR_SPLITS
       ) {
-        setSplitDocumentKey(docKey);
-        setActiveEditorPane("secondary");
+        const createdGroup = splitEditorPane("vertical", targetGroup, docKey);
+        if (createdGroup) {
+          setActiveDocumentKey(docKey);
+        } else {
+          const opened = openDocumentInGroup(
+            storeState.editorLayout,
+            targetGroup,
+            docKey,
+          );
+          setEditorLayout(opened.layout);
+          setFocusedGroupId(opened.resolvedGroupId);
+        }
       } else {
-        setActiveDocumentKey(docKey);
-        setActiveEditorPane("primary");
+        if (
+          options?.split &&
+          countEditorGroups(storeState.editorLayout) >= MAX_EDITOR_SPLITS
+        ) {
+          notifySplitLimitReached();
+        }
+        const opened = openDocumentInGroup(
+          storeState.editorLayout,
+          targetGroup,
+          docKey,
+        );
+        setEditorLayout(opened.layout);
+        setFocusedGroupId(opened.resolvedGroupId);
       }
       if (options?.line) {
         setRevealTarget({
@@ -1603,12 +1751,12 @@ export function App({ service, browserPreview = false }: AppProps) {
   }
 
   function captureReturnSourceAnchor() {
+    const focusedGroup = findEditorGroup(
+      useWorkspaceStore.getState().editorLayout,
+      useWorkspaceStore.getState().focusedGroupId,
+    );
     const activeDoc = documentsRef.current.find(
-      (doc) =>
-        doc.key ===
-        (activeEditorPane === "secondary" && splitDocumentKey
-          ? splitDocumentKey
-          : activeDocumentKey),
+      (doc) => doc.key === (focusedGroup?.activeTabKey ?? activeDocumentKey),
     );
     if (!activeDoc) return;
     const line =
@@ -1791,11 +1939,13 @@ export function App({ service, browserPreview = false }: AppProps) {
   }
 
   function updateDocument(key: string, content: string) {
-    setDocuments((current) =>
-      current.map((document) =>
+    setDocuments((current) => {
+      const target = current.find((document) => document.key === key);
+      if (!target || target.content === content) return current;
+      return current.map((document) =>
         document.key === key ? { ...document, content } : document,
-      ),
-    );
+      );
+    });
     if (browserPreview) return;
     const doc = documentsRef.current.find((item) => item.key === key);
     if (!doc) return;
@@ -1821,14 +1971,30 @@ export function App({ service, browserPreview = false }: AppProps) {
     const projectDocs = documents.filter(
       (doc) => doc.projectId === activeProject.id,
     );
-    const activeDoc = projectDocs.find((doc) => doc.key === activeDocumentKey);
-    const splitDoc = projectDocs.find((doc) => doc.key === splitDocumentKey);
+    const focused = findEditorGroup(editorLayout, focusedGroupId);
+    const activeDoc = projectDocs.find(
+      (doc) => doc.key === (focused?.activeTabKey ?? activeDocumentKey),
+    );
+    const groups = listEditorGroups(editorLayout);
+    const otherGroup = groups.find(
+      (group) => group.id !== focused?.id && group.activeTabKey,
+    );
+    const splitDoc = otherGroup
+      ? projectDocs.find((doc) => doc.key === otherGroup.activeTabKey)
+      : undefined;
+    const pathByKey = new Map(projectDocs.map((doc) => [doc.key, doc.path]));
+    const splitLayoutJson = serializeSplitLayout(
+      editorLayout,
+      focusedGroupId,
+      pathByKey,
+    );
     const timer = window.setTimeout(() => {
       void service
         .saveWorkspaceLayout(activeProject.id, {
           openTabs: projectDocs.map((doc) => doc.path),
           activeTab: activeDoc?.path ?? null,
           splitTab: splitDoc?.path ?? null,
+          splitLayoutJson,
           bottomTab: bottomDrawerTab,
           activePage: page,
         })
@@ -1841,9 +2007,10 @@ export function App({ service, browserPreview = false }: AppProps) {
     bottomDrawerTab,
     browserPreview,
     documents,
+    editorLayout,
+    focusedGroupId,
     page,
     service,
-    splitDocumentKey,
   ]);
 
   async function saveDocument(document: EditorDocument) {
@@ -1901,7 +2068,43 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
   }
 
-  function closeDocument(document: EditorDocument) {
+  function closeDocument(document: EditorDocument, groupId?: string) {
+    const { editorLayout: currentLayout, focusedGroupId: currentFocusId } =
+      useWorkspaceStore.getState();
+
+    if (groupId) {
+      const nextLayoutAfterGroupClose = closeTabInGroup(
+        currentLayout,
+        groupId,
+        document.key,
+      );
+      const stillReferenced = listEditorGroups(nextLayoutAfterGroupClose).some(
+        (group) => group.tabKeys.includes(document.key),
+      );
+      if (stillReferenced) {
+        setEditorLayout(nextLayoutAfterGroupClose);
+        if (currentFocusId === groupId) {
+          const nextDocKey = findEditorGroup(
+            nextLayoutAfterGroupClose,
+            groupId,
+          )?.activeTabKey;
+          const nextDoc = documents.find((item) => item.key === nextDocKey);
+          setSelectedFile(
+            nextDoc?.path,
+            nextDoc
+              ? {
+                  kind: "text",
+                  sizeBytes: new TextEncoder().encode(nextDoc.savedContent)
+                    .length,
+                  content: nextDoc.savedContent,
+                }
+              : undefined,
+          );
+        }
+        return;
+      }
+    }
+
     if (
       document.content !== document.savedContent &&
       !window.confirm(`Discard unsaved changes to ${document.path}?`)
@@ -1915,28 +2118,23 @@ export function App({ service, browserPreview = false }: AppProps) {
         .deleteEditorDraft(document.projectId, document.path)
         .catch(() => undefined);
     }
-    if (splitDocumentKey === document.key) {
-      setSplitDocumentKey(undefined);
-      setActiveEditorPane("primary");
-    }
-    if (activeDocumentKey === document.key) {
-      const next = nextActiveDocumentAfterClose(
-        remaining,
-        document,
-        activeDocumentKey,
-      );
-      setActiveDocumentKey(next?.key);
-      setSelectedFile(
-        next?.path,
-        next
-          ? {
-              kind: "text",
-              sizeBytes: new TextEncoder().encode(next.savedContent).length,
-              content: next.savedContent,
-            }
-          : undefined,
-      );
-    }
+    const cleanedLayout = removeDocumentFromLayout(currentLayout, document.key);
+    setEditorLayout(cleanedLayout);
+    const focused =
+      findEditorGroup(cleanedLayout, currentFocusId) ??
+      listEditorGroups(cleanedLayout)[0];
+    const next = remaining.find((item) => item.key === focused?.activeTabKey);
+    setActiveDocumentKey(next?.key);
+    setSelectedFile(
+      next?.path,
+      next
+        ? {
+            kind: "text",
+            sizeBytes: new TextEncoder().encode(next.savedContent).length,
+            content: next.savedContent,
+          }
+        : undefined,
+    );
   }
 
   useEffect(() => {
@@ -1945,19 +2143,132 @@ export function App({ service, browserPreview = false }: AppProps) {
       const isTextEntry =
         target instanceof HTMLElement &&
         (target.isContentEditable ||
-          target.matches("input, textarea, select, [role='textbox']"));
+          target.matches("input, textarea, select, [role='textbox']") ||
+          Boolean(target.closest("[role='dialog']")));
       const isMonacoInput =
         target instanceof HTMLElement &&
         target.matches(".monaco-editor textarea.inputarea");
       const isNonEditorTextEntry = isTextEntry && !isMonacoInput;
       const key = event.key.toLowerCase();
 
+      if (
+        event.key === "Shift" ||
+        event.key === "Control" ||
+        event.key === "Meta" ||
+        event.key === "Alt"
+      ) {
+        return;
+      }
+
+      if (shortcutLeaderRef.current === "ctrl-b") {
+        const isVerticalSplit =
+          event.key === "|" || (event.shiftKey && event.code === "Backslash");
+        const isHorizontalSplit =
+          event.key === "_" || (event.shiftKey && event.code === "Minus");
+        const isRemoveSplit =
+          (event.key === "-" && !event.shiftKey) ||
+          (!event.shiftKey && event.code === "Minus") ||
+          event.code === "NumpadSubtract";
+
+        clearShortcutLeader();
+        if (isVerticalSplit && page === "editor" && activeProject) {
+          event.preventDefault();
+          event.stopPropagation();
+          splitEditorPane("vertical");
+          return;
+        }
+        if (isHorizontalSplit && page === "editor" && activeProject) {
+          event.preventDefault();
+          event.stopPropagation();
+          splitEditorPane("horizontal");
+          return;
+        }
+        if (isRemoveSplit && page === "editor" && activeProject) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeEditorSplitPane();
+          return;
+        }
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+      }
+
+      if (shortcutLeaderRef.current === "space") {
+        clearShortcutLeader();
+        if (!isTextEntry && activeProject) {
+          if (key === "e") {
+            event.preventDefault();
+            event.stopPropagation();
+            setPage("editor");
+            void savePreferences({
+              ...preferences,
+              explorerCollapsed: !preferences.explorerCollapsed,
+            });
+            return;
+          }
+          if (key === "r") {
+            event.preventDefault();
+            event.stopPropagation();
+            setPage("editor");
+            if (preferences.inspectorCollapsed) {
+              setRightPanelTab("rook");
+            }
+            void savePreferences({
+              ...preferences,
+              inspectorCollapsed: !preferences.inspectorCollapsed,
+            });
+            return;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+        }
+      }
+
+      if (
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        key === "b" &&
+        page === "editor" &&
+        activeProject &&
+        !isNonEditorTextEntry
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        armShortcutLeader("ctrl-b");
+        return;
+      }
+
+      if (
+        event.code === "Space" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        activeProject &&
+        !isTextEntry &&
+        !paletteOpen
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        armShortcutLeader("space");
+        return;
+      }
+
       if ((event.metaKey || event.ctrlKey) && key === "s") {
         event.preventDefault();
-        const focusedKey =
-          activeEditorPane === "secondary" && splitDocumentKey
-            ? splitDocumentKey
-            : activeDocumentKey;
+        const focused = findEditorGroup(
+          useWorkspaceStore.getState().editorLayout,
+          useWorkspaceStore.getState().focusedGroupId,
+        );
+        const focusedKey = focused?.activeTabKey ?? activeDocumentKey;
         void saveDocuments(
           event.shiftKey
             ? documents
@@ -2006,20 +2317,15 @@ export function App({ service, browserPreview = false }: AppProps) {
         (event.metaKey || event.ctrlKey) &&
         event.key === "\\" &&
         page === "editor" &&
+        activeProject &&
         activeDocumentKey
       ) {
         event.preventDefault();
-        if (splitDocumentKey) {
-          setSplitDocumentKey(undefined);
-          setActiveEditorPane("primary");
+        const currentLayout = useWorkspaceStore.getState().editorLayout;
+        if (countEditorGroups(currentLayout) > 1) {
+          closeEditorSplitPane();
         } else {
-          const other = documents.find(
-            (doc) =>
-              doc.projectId === activeProject?.id &&
-              doc.key !== activeDocumentKey,
-          );
-          setSplitDocumentKey(other?.key ?? activeDocumentKey);
-          setActiveEditorPane("secondary");
+          splitEditorPane("vertical");
         }
       } else if (event.altKey && event.key === "ArrowLeft" && !isTextEntry) {
         event.preventDefault();
@@ -2027,19 +2333,6 @@ export function App({ service, browserPreview = false }: AppProps) {
       } else if (event.altKey && event.key === "ArrowRight" && !isTextEntry) {
         event.preventDefault();
         navigateHistoryStep(1);
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.shiftKey &&
-        key === "b" &&
-        page === "editor" &&
-        activeProject &&
-        !isNonEditorTextEntry
-      ) {
-        event.preventDefault();
-        void savePreferences({
-          ...preferences,
-          explorerCollapsed: !preferences.explorerCollapsed,
-        });
       } else if (
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
@@ -2055,18 +2348,17 @@ export function App({ service, browserPreview = false }: AppProps) {
         });
       }
     }
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
+    window.addEventListener("keydown", handleShortcut, true);
+    return () => window.removeEventListener("keydown", handleShortcut, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     preferences,
     service,
     documents,
     activeDocumentKey,
-    splitDocumentKey,
-    activeEditorPane,
     activeProject,
     browserPreview,
+    paletteOpen,
     page,
     navHistory,
     navHistoryIndex,
@@ -2196,7 +2488,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         label: preferences.explorerCollapsed
           ? "Show file explorer"
           : "Hide file explorer",
-        description: "Toggle the Workspace left sidebar (⌘B)",
+        description: "Toggle the Workspace left sidebar (Space+E)",
         category: "action",
         run: () =>
           void savePreferences({
@@ -2222,15 +2514,57 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "toggle-inspector",
         label: preferences.inspectorCollapsed
-          ? "Show co-pilot & context panel"
-          : "Hide co-pilot & context panel",
-        description: "Toggle the Workspace right panel",
+          ? "Show Rook dock"
+          : "Hide Rook dock",
+        description: "Toggle the Workspace Rook & context dock (Space+R)",
         category: "action",
         run: () =>
           void savePreferences({
             ...preferences,
             inspectorCollapsed: !preferences.inspectorCollapsed,
           }),
+      },
+      {
+        id: "split-editor-vertical",
+        label: "Split editor vertically",
+        description: "Split active editor pane side-by-side (Ctrl+B |)",
+        category: "action",
+        run: () => {
+          setPage("editor");
+          splitEditorPane("vertical");
+        },
+      },
+      {
+        id: "split-editor-horizontal",
+        label: "Split editor horizontally",
+        description: "Split active editor pane top/bottom (Ctrl+B _)",
+        category: "action",
+        run: () => {
+          setPage("editor");
+          splitEditorPane("horizontal");
+        },
+      },
+      {
+        id: "close-active-split",
+        label: "Close active split pane",
+        description: "Remove focused split screen (Ctrl+B -)",
+        category: "action",
+        run: () => {
+          setPage("editor");
+          closeEditorSplitPane();
+        },
+      },
+      {
+        id: "focus-next-split-group",
+        label: "Focus next split pane",
+        description: "Move focus across open editor split groups",
+        category: "action",
+        run: () => {
+          setPage("editor");
+          const { editorLayout: curLayout, focusedGroupId: curFocus } =
+            useWorkspaceStore.getState();
+          setFocusedGroupId(cycleFocusedGroup(curLayout, curFocus, 1));
+        },
       },
       {
         id: "toggle-theme",
@@ -2710,26 +3044,39 @@ export function App({ service, browserPreview = false }: AppProps) {
       onOpenProjectFile={(path) => void openProjectFile(path)}
       documents={documents}
       activeDocumentKey={activeDocumentKey}
-      splitDocumentKey={splitDocumentKey}
-      activeEditorPane={activeEditorPane}
-      onActiveEditorPaneChange={setActiveEditorPane}
-      onToggleSplit={() => {
-        if (splitDocumentKey) {
-          setSplitDocumentKey(undefined);
-          setActiveEditorPane("primary");
-        } else if (activeDocumentKey) {
-          const other = documents.find(
-            (doc) =>
-              doc.projectId === activeProject?.id &&
-              doc.key !== activeDocumentKey,
-          );
-          setSplitDocumentKey(other?.key ?? activeDocumentKey);
-          setActiveEditorPane("secondary");
+      editorLayout={editorLayout}
+      focusedGroupId={focusedGroupId}
+      shortcutLeader={shortcutLeader}
+      splitLimitNotice={splitLimitNotice}
+      onDismissSplitLimitNotice={() => setSplitLimitNotice(null)}
+      onFocusGroup={(groupId) => {
+        setFocusedGroupId(groupId);
+        const group = findEditorGroup(
+          useWorkspaceStore.getState().editorLayout,
+          groupId,
+        );
+        const doc = documents.find((item) => item.key === group?.activeTabKey);
+        if (doc) {
+          setSelectedFile(doc.path, {
+            kind: "text",
+            sizeBytes: new TextEncoder().encode(doc.savedContent).length,
+            content: doc.savedContent,
+          });
         }
       }}
-      onSelectSplitDocument={(key) => {
-        setSplitDocumentKey(key);
-        setActiveEditorPane("secondary");
+      onSplitGroup={(groupId, direction) => {
+        splitEditorPane(direction, groupId);
+      }}
+      onCloseSplitGroup={(groupId) => {
+        closeEditorSplitPane(groupId);
+      }}
+      onResizeSplitBranch={(branchId, dividerIndex, nextFirstSize) => {
+        setEditorLayout((cur) =>
+          resizeSplitBranch(cur, branchId, dividerIndex, nextFirstSize),
+        );
+      }}
+      onEqualizeSplitBranch={(branchId) => {
+        setEditorLayout((cur) => equalizeSplitBranch(cur, branchId));
       }}
       onOpenQuickOpen={() => void openQuickOpen()}
       revealTarget={revealTarget}
@@ -2767,9 +3114,13 @@ export function App({ service, browserPreview = false }: AppProps) {
         await service.untrustWorkspace(activeProject.id);
         setWorkspaceTrusted(false);
       }}
-      onSelectDocument={(key) => {
+      onSelectDocument={(key, groupId) => {
+        const targetGroupId = groupId ?? focusedGroupId;
+        setEditorLayout((current) =>
+          selectTabInGroup(current, targetGroupId, key),
+        );
+        setFocusedGroupId(targetGroupId);
         setActiveDocumentKey(key);
-        setActiveEditorPane("primary");
         const document = documents.find((item) => item.key === key);
         if (document) {
           setSelectedFile(document.path, {
@@ -2865,12 +3216,20 @@ export function App({ service, browserPreview = false }: AppProps) {
           fromPath,
           toPath,
           activeDocumentKey,
-          splitDocumentKey,
+          undefined,
           selectedFilePath,
         );
+        const docKeyMap = new Map(
+          documents.map((doc, idx) => [
+            doc.key,
+            remapped.documents[idx]?.key ?? doc.key,
+          ]),
+        );
         setDocuments(remapped.documents);
+        setEditorLayout((cur) =>
+          remapLayoutKeys(cur, (key) => docKeyMap.get(key) ?? key),
+        );
         setActiveDocumentKey(remapped.activeDocumentKey);
-        setSplitDocumentKey(remapped.splitDocumentKey);
         if (
           remapped.selectedFilePath &&
           remapped.selectedFilePath !== selectedFilePath
@@ -2888,15 +3247,13 @@ export function App({ service, browserPreview = false }: AppProps) {
           pid,
           deletedPath,
           activeDocumentKey,
-          splitDocumentKey,
+          undefined,
           selectedFilePath,
         );
+        const validKeys = new Set(pruned.documents.map((doc) => doc.key));
         setDocuments(pruned.documents);
+        setEditorLayout((cur) => pruneLayoutKeys(cur, validKeys));
         setActiveDocumentKey(pruned.activeDocumentKey);
-        if (pruned.splitDocumentKey !== splitDocumentKey) {
-          setSplitDocumentKey(pruned.splitDocumentKey);
-          setActiveEditorPane("primary");
-        }
         if (pruned.clearSelectedFile) {
           setSelectedFile(undefined, undefined);
         }
@@ -3144,7 +3501,20 @@ export function App({ service, browserPreview = false }: AppProps) {
           <span>Local-first</span>
         </div>
         <div className="statusbar-group statusbar-secondary">
-          <span>⌘L Rook · ⌘B Files · ⌘J Drawer · ⌘⇧P Commands · ⌘P Open</span>
+          {shortcutLeader === "ctrl-b" ? (
+            <span className="statusbar-chord-badge" role="status">
+              Ctrl+B → | Split V · _ Split H · - Close · Esc cancel
+            </span>
+          ) : shortcutLeader === "space" ? (
+            <span className="statusbar-chord-badge" role="status">
+              Space → e Explorer · r Rook dock · Esc cancel
+            </span>
+          ) : (
+            <span>
+              Space+E Files · Space+R Rook · Ctrl+B |/_/- Split · ⌘J Drawer ·
+              ⌘⇧P Commands
+            </span>
+          )}
           <span className="status-separator" />
           <span>{screenTitles[page]}</span>
         </div>

@@ -1,4 +1,12 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import laplaceLogo from "../../assets/brand/laplace-logo.png";
 import type { AppService } from "../../services/app-service";
 import type {
@@ -43,6 +51,15 @@ import {
 } from "./InlinePatchOverlay";
 import { WorkspaceRightPanel } from "./WorkspaceRightPanel";
 import { WorkspaceSearchPanel } from "./WorkspaceSearchPanel";
+import {
+  MAX_EDITOR_SPLITS,
+  countEditorGroups,
+  findEditorGroup,
+  listEditorGroups,
+  type EditorLayoutNode,
+  type EditorSplitBranch,
+  type SplitDirection,
+} from "./split-layout";
 import type { ReturnSourceAnchor } from "../context/ContextLensScreen";
 
 const CodeEditor = lazy(() =>
@@ -487,6 +504,173 @@ function WorkspaceTools({
   );
 }
 
+function SplitBranchContainer({
+  branch,
+  onResize,
+  onEqualize,
+  renderChild,
+}: {
+  branch: EditorSplitBranch;
+  onResize: (
+    branchId: string,
+    dividerIndex: number,
+    nextFirstSize: number,
+  ) => void;
+  onEqualize: (branchId: string) => void;
+  renderChild: (node: EditorLayoutNode) => React.ReactNode;
+}) {
+  const branchRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number | undefined>(undefined);
+  const [draggingDivider, setDraggingDivider] = useState<number | null>(null);
+  const dragRef = useRef<{
+    dividerIndex: number;
+    startPos: number;
+    branchSpan: number;
+    initialFirst: number;
+    pairTotal: number;
+    nextFirst: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const el = branchRef.current;
+    if (!el) return;
+    branch.sizes.forEach((size, idx) => {
+      el.style.setProperty(`--branch-w-${idx}`, `${size}`);
+    });
+  }, [branch.sizes]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== undefined) {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+    };
+  }, []);
+
+  const isVertical = branch.direction === "vertical";
+
+  const commitDrag = () => {
+    const active = dragRef.current;
+    if (!active) return;
+    dragRef.current = null;
+    setDraggingDivider(null);
+    if (rafRef.current !== undefined) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = undefined;
+    }
+    onResize(branch.id, active.dividerIndex, active.nextFirst);
+  };
+
+  return (
+    <div
+      ref={branchRef}
+      className={`editor-split-branch is-${branch.direction}${draggingDivider !== null ? " is-resizing" : ""}`}
+    >
+      {branch.children.map((child, idx) => (
+        <div key={child.id} className="editor-split-node-group">
+          <div
+            className="editor-split-slot"
+            style={
+              {
+                flex: `var(--branch-w-${idx}, ${branch.sizes[idx] ?? 50}) 1 0%`,
+              } satisfies CSSProperties
+            }
+          >
+            {renderChild(child)}
+          </div>
+          {idx < branch.children.length - 1 && (
+            <div
+              role="separator"
+              aria-label={
+                isVertical
+                  ? "Resize horizontal split ratio"
+                  : "Resize vertical split ratio"
+              }
+              aria-orientation={isVertical ? "vertical" : "horizontal"}
+              aria-valuemin={10}
+              aria-valuemax={90}
+              aria-valuenow={Math.round(branch.sizes[idx] ?? 50)}
+              tabIndex={0}
+              className={`editor-split-sash is-${branch.direction}${draggingDivider === idx ? " is-dragging" : ""}`}
+              onDoubleClick={() => onEqualize(branch.id)}
+              onKeyDown={(event) => {
+                const decKey = isVertical ? "ArrowLeft" : "ArrowUp";
+                const incKey = isVertical ? "ArrowRight" : "ArrowDown";
+                if (event.key === decKey || event.key === incKey) {
+                  event.preventDefault();
+                  const step = event.key === incKey ? 4 : -4;
+                  onResize(branch.id, idx, (branch.sizes[idx] ?? 50) + step);
+                } else if (event.key === "Enter" || event.key === "Home") {
+                  event.preventDefault();
+                  onEqualize(branch.id);
+                }
+              }}
+              onPointerDown={(event) => {
+                const container = branchRef.current;
+                if (!container) return;
+                const rect = container.getBoundingClientRect();
+                const span = isVertical ? rect.width : rect.height;
+                if (span <= 0) return;
+                const initialFirst = branch.sizes[idx] ?? 50;
+                const initialSecond = branch.sizes[idx + 1] ?? 50;
+                dragRef.current = {
+                  dividerIndex: idx,
+                  startPos: isVertical ? event.clientX : event.clientY,
+                  branchSpan: span,
+                  initialFirst,
+                  pairTotal: initialFirst + initialSecond,
+                  nextFirst: initialFirst,
+                };
+                setDraggingDivider(idx);
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                const active = dragRef.current;
+                const container = branchRef.current;
+                if (!active || !container || active.dividerIndex !== idx)
+                  return;
+                const currentPos = isVertical ? event.clientX : event.clientY;
+                const deltaPct =
+                  ((currentPos - active.startPos) / active.branchSpan) * 100;
+                const minFraction = Math.min(12, active.pairTotal / 3);
+                const nextFirst = Math.max(
+                  minFraction,
+                  Math.min(
+                    active.pairTotal - minFraction,
+                    active.initialFirst + deltaPct,
+                  ),
+                );
+                active.nextFirst = nextFirst;
+                if (rafRef.current === undefined) {
+                  rafRef.current = window.requestAnimationFrame(() => {
+                    rafRef.current = undefined;
+                    if (!dragRef.current || !branchRef.current) return;
+                    const {
+                      dividerIndex,
+                      pairTotal,
+                      nextFirst: f,
+                    } = dragRef.current;
+                    branchRef.current.style.setProperty(
+                      `--branch-w-${dividerIndex}`,
+                      `${f}`,
+                    );
+                    branchRef.current.style.setProperty(
+                      `--branch-w-${dividerIndex + 1}`,
+                      `${pairTotal - f}`,
+                    );
+                  });
+                }
+              }}
+              onPointerUp={commitDrag}
+              onPointerCancel={commitDrag}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function WorkspaceScreen({
   service,
   preferences,
@@ -503,11 +687,16 @@ export function WorkspaceScreen({
   onOpenProjectFile,
   documents,
   activeDocumentKey,
-  splitDocumentKey,
-  activeEditorPane,
-  onActiveEditorPaneChange,
-  onToggleSplit,
-  onSelectSplitDocument,
+  editorLayout,
+  focusedGroupId,
+  shortcutLeader,
+  splitLimitNotice,
+  onDismissSplitLimitNotice,
+  onFocusGroup,
+  onSplitGroup,
+  onCloseSplitGroup,
+  onResizeSplitBranch,
+  onEqualizeSplitBranch,
   onOpenQuickOpen: _onOpenQuickOpen,
   revealTarget,
   editorSelection,
@@ -585,11 +774,20 @@ export function WorkspaceScreen({
   onOpenProjectFile: (relativePath: string) => void;
   documents: EditorDocument[];
   activeDocumentKey?: string;
-  splitDocumentKey?: string;
-  activeEditorPane: "primary" | "secondary";
-  onActiveEditorPaneChange: (pane: "primary" | "secondary") => void;
-  onToggleSplit: () => void;
-  onSelectSplitDocument: (key: string) => void;
+  editorLayout: EditorLayoutNode;
+  focusedGroupId: string;
+  shortcutLeader?: "ctrl-b" | "space" | null;
+  splitLimitNotice?: string | null;
+  onDismissSplitLimitNotice?: () => void;
+  onFocusGroup: (groupId: string) => void;
+  onSplitGroup: (groupId: string, direction: SplitDirection) => void;
+  onCloseSplitGroup: (groupId: string) => void;
+  onResizeSplitBranch: (
+    branchId: string,
+    dividerIndex: number,
+    nextFirstSize: number,
+  ) => void;
+  onEqualizeSplitBranch: (branchId: string) => void;
   onOpenQuickOpen: () => void;
   revealTarget: {
     key: string;
@@ -634,12 +832,12 @@ export function WorkspaceScreen({
   workspaceTrusted: boolean;
   onTrustWorkspace: () => Promise<void>;
   onUntrustWorkspace: () => Promise<void>;
-  onSelectDocument: (key: string) => void;
+  onSelectDocument: (key: string, groupId?: string) => void;
   onUpdateDocument: (key: string, content: string) => void;
   onSaveDocuments: (documents: EditorDocument[]) => Promise<boolean>;
   onReloadDocument: (key: string) => void;
   onKeepDocumentEdits: (key: string) => void;
-  onCloseDocument: (document: EditorDocument) => void;
+  onCloseDocument: (document: EditorDocument, groupId?: string) => void;
   executions: ExecutionRecord[];
   projectRecipes: ProjectRecipeSummary[];
   verifyChangeId: string;
@@ -718,24 +916,29 @@ export function WorkspaceScreen({
     startLine: number;
     endLine: number;
   } | null>(null);
-  const activeDocument = documents.find(
-    (document) =>
-      document.key === activeDocumentKey &&
-      document.projectId === activeProject?.id,
-  );
-  const splitDocument = splitDocumentKey
-    ? documents.find(
-        (document) =>
-          document.key === splitDocumentKey &&
-          document.projectId === activeProject?.id,
-      )
-    : undefined;
-  const focusedDocument =
-    activeEditorPane === "secondary" && splitDocument
-      ? splitDocument
-      : activeDocument;
   const projectDocuments = documents.filter(
     (document) => document.projectId === activeProject?.id,
+  );
+  const documentsByKey = useMemo(
+    () => new Map(projectDocuments.map((doc) => [doc.key, doc])),
+    [projectDocuments],
+  );
+  const focusedGroup =
+    findEditorGroup(editorLayout, focusedGroupId) ??
+    listEditorGroups(editorLayout)[0];
+  const activeDocument =
+    (focusedGroup?.activeTabKey
+      ? documentsByKey.get(focusedGroup.activeTabKey)
+      : undefined) ?? documentsByKey.get(activeDocumentKey ?? "");
+  const focusedDocument = activeDocument;
+  const paneCount = countEditorGroups(editorLayout);
+  const orderedGroups = useMemo(
+    () => listEditorGroups(editorLayout),
+    [editorLayout],
+  );
+  const groupIndexById = useMemo(
+    () => new Map(orderedGroups.map((group, idx) => [group.id, idx])),
+    [orderedGroups],
   );
   const draftWidthRef = useRef(preferences.inspectorWidth);
   const draftExplorerWidthRef = useRef(resolvedExplorerWidth);
@@ -809,20 +1012,18 @@ export function WorkspaceScreen({
     workspaceSyncVersion,
   ]);
 
-  const primaryGutterMarkers = useMemo(
-    () =>
-      activeDocument
-        ? parseUnifiedDiffHunksForFile(gitDiffText, activeDocument.path)
-        : [],
-    [gitDiffText, activeDocument],
-  );
-  const splitGutterMarkers = useMemo(
-    () =>
-      splitDocument
-        ? parseUnifiedDiffHunksForFile(gitDiffText, splitDocument.path)
-        : [],
-    [gitDiffText, splitDocument],
-  );
+  const gutterMarkersByPath = useMemo(() => {
+    const map = new Map<
+      string,
+      ReturnType<typeof parseUnifiedDiffHunksForFile>
+    >();
+    for (const doc of projectDocuments) {
+      if (!map.has(doc.path)) {
+        map.set(doc.path, parseUnifiedDiffHunksForFile(gitDiffText, doc.path));
+      }
+    }
+    return map;
+  }, [gitDiffText, projectDocuments]);
 
   const changeWidth = (width: number) => {
     const bounded = clampPanelSize(width, 220, 560);
@@ -904,6 +1105,368 @@ export function WorkspaceScreen({
     );
   }
 
+  const renderLayoutNode = (node: EditorLayoutNode): React.ReactNode => {
+    if (node.kind === "branch") {
+      return (
+        <SplitBranchContainer
+          key={node.id}
+          branch={node}
+          onResize={onResizeSplitBranch}
+          onEqualize={onEqualizeSplitBranch}
+          renderChild={renderLayoutNode}
+        />
+      );
+    }
+
+    const groupIndex = groupIndexById.get(node.id) ?? 0;
+    const isFocused = focusedGroup?.id === node.id;
+    const rawGroupDocs = node.tabKeys
+      .map((key) => documentsByKey.get(key))
+      .filter((doc): doc is EditorDocument => Boolean(doc));
+    const groupDocs =
+      rawGroupDocs.length === 0 && paneCount === 1
+        ? projectDocuments
+        : rawGroupDocs;
+    const groupActiveDoc =
+      (node.activeTabKey ? documentsByKey.get(node.activeTabKey) : undefined) ??
+      groupDocs[0];
+    const gutterMarkers = groupActiveDoc
+      ? (gutterMarkersByPath.get(groupActiveDoc.path) ?? [])
+      : [];
+
+    return (
+      <div
+        key={node.id}
+        className={`editor-group code-editor${isFocused ? " is-focused-pane" : ""}`}
+        data-group-id={node.id}
+        onMouseDown={() => onFocusGroup(node.id)}
+      >
+        <div className="editor-group-header">
+          <div
+            ref={isFocused ? editorTabsRef : undefined}
+            className="editor-tabs"
+            role="tablist"
+            aria-label={
+              paneCount === 1
+                ? "Open files"
+                : `Open files · Pane ${groupIndex + 1}`
+            }
+            onWheel={(event) => {
+              const el = event.currentTarget;
+              if (
+                el.scrollWidth > el.clientWidth &&
+                Math.abs(event.deltaY) > Math.abs(event.deltaX)
+              ) {
+                el.scrollLeft += event.deltaY;
+              }
+            }}
+          >
+            {groupDocs.map((document) => {
+              const fileName = document.path.split(/[\\/]/).at(-1);
+              const isActiveTab = document.key === groupActiveDoc?.key;
+              const isDirty = document.content !== document.savedContent;
+              return (
+                <div
+                  className={`editor-tab${isActiveTab ? " editor-tab-active" : ""}`}
+                  key={document.key}
+                  role="presentation"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActiveTab}
+                    title={document.path}
+                    onClick={() => {
+                      onSelectDocument(document.key, node.id);
+                    }}
+                  >
+                    <span className="editor-tab-label">{fileName}</span>
+                    {document.externalChange && (
+                      <span
+                        className="editor-tab-conflict"
+                        aria-label="changed on disk"
+                        title="Changed on disk"
+                      >
+                        ↻
+                      </span>
+                    )}
+                    {isDirty && (
+                      <span
+                        className="editor-tab-dirty"
+                        aria-label="unsaved changes"
+                        title="Unsaved changes"
+                      />
+                    )}
+                  </button>
+                  <button
+                    className="editor-tab-close"
+                    type="button"
+                    aria-label={`Close ${fileName}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onCloseDocument(document, node.id);
+                    }}
+                  >
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M3 3L9 9M9 3L3 9"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="editor-top-actions">
+            {!browserPreview &&
+              activeProject &&
+              groupActiveDoc &&
+              isFocused && (
+                <button
+                  className="editor-save-button"
+                  type="button"
+                  title="Inline Edit with Rook (⌘K / Ctrl+K)"
+                  onClick={() => {
+                    const sel =
+                      editorSelection?.path === groupActiveDoc.path
+                        ? editorSelection
+                        : null;
+                    const cur =
+                      editorCursor?.path === groupActiveDoc.path
+                        ? editorCursor
+                        : null;
+                    setInlineCommandTarget({
+                      filePath: groupActiveDoc.path,
+                      startLine: sel?.startLine ?? cur?.line ?? 1,
+                      endLine: sel?.endLine ?? cur?.line ?? 1,
+                    });
+                  }}
+                >
+                  Edit ⌘K
+                </button>
+              )}
+            <button
+              type="button"
+              className="editor-group-action"
+              aria-label="Split editor vertically"
+              title={
+                paneCount >= MAX_EDITOR_SPLITS
+                  ? `Split limit (${MAX_EDITOR_SPLITS}) reached`
+                  : "Split Right (Ctrl+B |)"
+              }
+              disabled={paneCount >= MAX_EDITOR_SPLITS}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSplitGroup(node.id, "vertical");
+              }}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 14 14"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="1.5"
+                  y="2"
+                  width="11"
+                  height="10"
+                  rx="1.2"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                />
+                <path d="M7 2V12" stroke="currentColor" strokeWidth="1.25" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="editor-group-action"
+              aria-label="Split editor horizontally"
+              title={
+                paneCount >= MAX_EDITOR_SPLITS
+                  ? `Split limit (${MAX_EDITOR_SPLITS}) reached`
+                  : "Split Down (Ctrl+B _)"
+              }
+              disabled={paneCount >= MAX_EDITOR_SPLITS}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSplitGroup(node.id, "horizontal");
+              }}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 14 14"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="1.5"
+                  y="2"
+                  width="11"
+                  height="10"
+                  rx="1.2"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                />
+                <path
+                  d="M1.5 7H12.5"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                />
+              </svg>
+            </button>
+            {paneCount > 1 && (
+              <button
+                type="button"
+                className="editor-group-action is-close"
+                aria-label="Close split pane"
+                title="Close Active Split (Ctrl+B -)"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCloseSplitGroup(node.id);
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        </div>
+
+        {groupActiveDoc ? (
+          <>
+            {groupActiveDoc.externalChange && (
+              <div
+                className="editor-external-banner"
+                role="status"
+                aria-label="External file change"
+              >
+                <p>
+                  {groupActiveDoc.externalChange.kind === "deleted"
+                    ? "This file was removed on disk."
+                    : groupActiveDoc.externalChange.kind === "unreadable"
+                      ? "This file changed on disk and is no longer a supported UTF-8 text file."
+                      : "This file changed on disk while you have unsaved edits."}
+                </p>
+                <div className="editor-external-banner-actions">
+                  {groupActiveDoc.externalChange.kind === "modified" && (
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      onClick={() => onReloadDocument(groupActiveDoc.key)}
+                    >
+                      Reload from disk
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() => onKeepDocumentEdits(groupActiveDoc.key)}
+                  >
+                    {groupActiveDoc.externalChange.kind === "deleted"
+                      ? "Keep open"
+                      : "Keep mine"}
+                  </button>
+                </div>
+              </div>
+            )}
+            <Suspense
+              fallback={<p className="editor-loading">Loading editor…</p>}
+            >
+              <CodeEditor
+                path={`${groupActiveDoc.projectId}/${groupActiveDoc.path}`}
+                value={groupActiveDoc.content}
+                theme={preferences.theme}
+                fontSize={preferences.editorFontSize}
+                projectId={activeProject?.id}
+                service={service}
+                syncVersion={workspaceSyncVersion}
+                gutterMarkers={gutterMarkers}
+                isFocusedPane={isFocused}
+                revealTarget={
+                  revealTarget &&
+                  revealTarget.key === groupActiveDoc.key &&
+                  isFocused
+                    ? ({
+                        line: revealTarget.line,
+                        column: revealTarget.column,
+                        nonce: revealTarget.nonce,
+                      } satisfies RevealTarget)
+                    : null
+                }
+                onFocus={() => onFocusGroup(node.id)}
+                onTriggerInlineCommand={() => {
+                  const sel =
+                    editorSelection?.path === groupActiveDoc.path
+                      ? editorSelection
+                      : null;
+                  const cur =
+                    editorCursor?.path === groupActiveDoc.path
+                      ? editorCursor
+                      : null;
+                  setInlineCommandTarget({
+                    filePath: groupActiveDoc.path,
+                    startLine: sel?.startLine ?? cur?.line ?? 1,
+                    endLine: sel?.endLine ?? cur?.line ?? 1,
+                  });
+                }}
+                onSelectionChange={(sel) => {
+                  if (isFocused) {
+                    onEditorSelectionChange(
+                      sel ? { path: groupActiveDoc.path, ...sel } : null,
+                    );
+                  }
+                }}
+                onCursorChange={(cur) => {
+                  if (isFocused) {
+                    onEditorCursorChange({
+                      path: groupActiveDoc.path,
+                      ...cur,
+                    });
+                  }
+                }}
+                onDiagnosticsChange={(diags) => {
+                  if (isFocused) {
+                    onEditorDiagnosticsChange(diags);
+                  }
+                }}
+                onChange={(content) =>
+                  onUpdateDocument(groupActiveDoc.key, content)
+                }
+              />
+            </Suspense>
+            <div className="editor-breadcrumb">
+              <span>{groupActiveDoc.path.split("/").join(" › ")}</span>
+              <span>
+                {groupActiveDoc.content !== groupActiveDoc.savedContent
+                  ? "Modified"
+                  : "Saved"}
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="editor-group-empty">
+            <p>No open file in this pane.</p>
+            <span>
+              Open a file from Explorer or ⌘P, or press Ctrl+B - to close.
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <section className="editor-shell" aria-label="Editor workspace">
       {activeProject && (
@@ -947,7 +1510,7 @@ export function WorkspaceScreen({
                   type="button"
                   className="icon-button"
                   aria-label="Hide file explorer"
-                  title="Hide file explorer (⌘B)"
+                  title="Hide file explorer (Space+E)"
                   onClick={() =>
                     void onPreferencesChange({
                       ...preferences,
@@ -1088,7 +1651,7 @@ export function WorkspaceScreen({
             ariaHidden={!explorerCollapsed}
             tabIndex={explorerCollapsed ? 0 : -1}
             ariaLabel="Show file explorer"
-            title="Show file explorer (⌘B)"
+            title="Show file explorer (Space+E)"
             onClick={() =>
               void onPreferencesChange({
                 ...preferences,
@@ -1100,132 +1663,54 @@ export function WorkspaceScreen({
       )}
 
       <div className="editor-placeholder">
-        <div
-          className={`editor-placeholder-top${projectDocuments.length === 0 ? " editor-placeholder-top-empty" : ""}`}
-        >
-          {projectDocuments.length > 0 ? (
-            <>
-              <div
-                ref={editorTabsRef}
-                className="editor-tabs"
-                role="tablist"
-                aria-label="Open files"
-                onWheel={(event) => {
-                  const el = event.currentTarget;
-                  if (
-                    el.scrollWidth > el.clientWidth &&
-                    Math.abs(event.deltaY) > Math.abs(event.deltaX)
-                  ) {
-                    el.scrollLeft += event.deltaY;
-                  }
-                }}
-              >
-                {projectDocuments.map((document) => {
-                  const fileName = document.path.split(/[\\/]/).at(-1);
-                  const isActive = document.key === activeDocumentKey;
-                  const isDirty = document.content !== document.savedContent;
-                  return (
-                    <div
-                      className={`editor-tab${isActive ? " editor-tab-active" : ""}`}
-                      key={document.key}
-                      role="presentation"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        title={document.path}
-                        onClick={() => {
-                          onSelectDocument(document.key);
-                        }}
-                      >
-                        <span className="editor-tab-label">{fileName}</span>
-                        {document.externalChange && (
-                          <span
-                            className="editor-tab-conflict"
-                            aria-label="changed on disk"
-                            title="Changed on disk"
-                          >
-                            ↻
-                          </span>
-                        )}
-                        {isDirty && (
-                          <span
-                            className="editor-tab-dirty"
-                            aria-label="unsaved changes"
-                            title="Unsaved changes"
-                          />
-                        )}
-                      </button>
-                      <button
-                        className="editor-tab-close"
-                        type="button"
-                        aria-label={`Close ${fileName}`}
-                        onClick={() => onCloseDocument(document)}
-                      >
-                        <svg
-                          width="10"
-                          height="10"
-                          viewBox="0 0 12 12"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M3 3L9 9M9 3L3 9"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="editor-top-actions">
-                {!browserPreview && activeProject && focusedDocument && (
-                  <button
-                    className="editor-save-button"
-                    type="button"
-                    title="Inline Edit with Rook (⌘K / Ctrl+K)"
-                    onClick={() => {
-                      const sel =
-                        editorSelection?.path === focusedDocument.path
-                          ? editorSelection
-                          : null;
-                      const cur =
-                        editorCursor?.path === focusedDocument.path
-                          ? editorCursor
-                          : null;
-                      setInlineCommandTarget({
-                        filePath: focusedDocument.path,
-                        startLine: sel?.startLine ?? cur?.line ?? 1,
-                        endLine: sel?.endLine ?? cur?.line ?? 1,
-                      });
-                    }}
-                  >
-                    Edit ⌘K
-                  </button>
-                )}
-              </div>
-            </>
-          ) : (
-            <>
-              <span className="eyebrow">
-                {activeProject ? activeProject.name : "Workspace"}
+        {projectDocuments.length === 0 && (
+          <div className="editor-placeholder-top editor-placeholder-top-empty">
+            <span className="eyebrow">
+              {activeProject ? activeProject.name : "Workspace"}
+            </span>
+            <div className="editor-top-actions">
+              <span className="status-pill">
+                {activeProject
+                  ? activeProject.isGitRepository
+                    ? "Git repository"
+                    : "Folder · no Git"
+                  : "No project"}
               </span>
-              <div className="editor-top-actions">
-                <span className="status-pill">
-                  {activeProject
-                    ? activeProject.isGitRepository
-                      ? "Git repository"
-                      : "Folder · no Git"
-                    : "No project"}
+            </div>
+          </div>
+        )}
+
+        {(shortcutLeader || splitLimitNotice) &&
+          projectDocuments.length > 0 && (
+            <div className="editor-chord-bar" role="status">
+              {splitLimitNotice ? (
+                <span className="editor-chord-pill is-warning">
+                  {splitLimitNotice}
+                  {onDismissSplitLimitNotice && (
+                    <button
+                      type="button"
+                      className="editor-chord-dismiss"
+                      aria-label="Dismiss notice"
+                      onClick={onDismissSplitLimitNotice}
+                    >
+                      ×
+                    </button>
+                  )}
                 </span>
-              </div>
-            </>
+              ) : shortcutLeader === "ctrl-b" ? (
+                <span className="editor-chord-pill">
+                  <strong>Ctrl+B</strong> → <kbd>|</kbd> Split Right ·{" "}
+                  <kbd>_</kbd> Split Down · <kbd>-</kbd> Close Pane ·{" "}
+                  <kbd>Esc</kbd> Cancel
+                </span>
+              ) : (
+                <span className="editor-chord-pill">
+                  <strong>Space</strong> → <kbd>E</kbd> Explorer · <kbd>R</kbd>{" "}
+                  Rook dock · <kbd>Esc</kbd> Cancel
+                </span>
+              )}
+            </div>
           )}
-        </div>
 
         {recoveredDraftNotice && (
           <div className="editor-external-banner" role="status">
@@ -1286,238 +1771,14 @@ export function WorkspaceScreen({
             onReject={onRejectInlinePatch}
             onPromoteToChange={onPromoteInlinePatch}
           />
-        ) : activeDocument ? (
+        ) : projectDocuments.length > 0 ? (
           <div
-            className={`editor-panes${splitDocument ? " is-split" : ""}`}
-            aria-label={`Editing ${activeDocument.path}`}
+            className={`editor-panes${paneCount > 1 ? " is-split" : ""}`}
+            aria-label={
+              activeDocument ? `Editing ${activeDocument.path}` : "Editor panes"
+            }
           >
-            <div
-              className={`code-editor${activeEditorPane === "primary" ? " is-focused-pane" : ""}`}
-              onMouseDown={() => onActiveEditorPaneChange("primary")}
-            >
-              {splitDocument && (
-                <div className="editor-pane-header">
-                  <span
-                    className="editor-pane-title"
-                    title={activeDocument.path}
-                  >
-                    {activeDocument.path}
-                    {activeDocument.content !== activeDocument.savedContent
-                      ? " ●"
-                      : ""}
-                  </span>
-                </div>
-              )}
-              {activeDocument.externalChange && (
-                <div
-                  className="editor-external-banner"
-                  role="status"
-                  aria-label="External file change"
-                >
-                  <p>
-                    {activeDocument.externalChange.kind === "deleted"
-                      ? "This file was removed on disk."
-                      : activeDocument.externalChange.kind === "unreadable"
-                        ? "This file changed on disk and is no longer a supported UTF-8 text file."
-                        : "This file changed on disk while you have unsaved edits."}
-                  </p>
-                  <div className="editor-external-banner-actions">
-                    {activeDocument.externalChange.kind === "modified" && (
-                      <button
-                        type="button"
-                        className="button button-primary"
-                        onClick={() => onReloadDocument(activeDocument.key)}
-                      >
-                        Reload from disk
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="button button-quiet"
-                      onClick={() => onKeepDocumentEdits(activeDocument.key)}
-                    >
-                      {activeDocument.externalChange.kind === "deleted"
-                        ? "Keep open"
-                        : "Keep mine"}
-                    </button>
-                  </div>
-                </div>
-              )}
-              <Suspense
-                fallback={<p className="editor-loading">Loading editor…</p>}
-              >
-                <CodeEditor
-                  path={`${activeDocument.projectId}/${activeDocument.path}`}
-                  value={activeDocument.content}
-                  theme={preferences.theme}
-                  fontSize={preferences.editorFontSize}
-                  projectId={activeProject?.id}
-                  service={service}
-                  syncVersion={workspaceSyncVersion}
-                  gutterMarkers={primaryGutterMarkers}
-                  revealTarget={
-                    revealTarget && revealTarget.key === activeDocument.key
-                      ? ({
-                          line: revealTarget.line,
-                          column: revealTarget.column,
-                          nonce: revealTarget.nonce,
-                        } satisfies RevealTarget)
-                      : null
-                  }
-                  onFocus={() => onActiveEditorPaneChange("primary")}
-                  onTriggerInlineCommand={() => {
-                    const sel =
-                      editorSelection?.path === activeDocument.path
-                        ? editorSelection
-                        : null;
-                    const cur =
-                      editorCursor?.path === activeDocument.path
-                        ? editorCursor
-                        : null;
-                    setInlineCommandTarget({
-                      filePath: activeDocument.path,
-                      startLine: sel?.startLine ?? cur?.line ?? 1,
-                      endLine: sel?.endLine ?? cur?.line ?? 1,
-                    });
-                  }}
-                  onSelectionChange={(sel) => {
-                    if (!splitDocument || activeEditorPane === "primary") {
-                      onEditorSelectionChange(
-                        sel ? { path: activeDocument.path, ...sel } : null,
-                      );
-                    }
-                  }}
-                  onCursorChange={(cur) => {
-                    if (!splitDocument || activeEditorPane === "primary") {
-                      onEditorCursorChange({
-                        path: activeDocument.path,
-                        ...cur,
-                      });
-                    }
-                  }}
-                  onDiagnosticsChange={(diags) => {
-                    if (!splitDocument || activeEditorPane === "primary") {
-                      onEditorDiagnosticsChange(diags);
-                    }
-                  }}
-                  onChange={(content) =>
-                    onUpdateDocument(activeDocument.key, content)
-                  }
-                />
-              </Suspense>
-              <div className="editor-breadcrumb">
-                <span>{activeDocument.path.split("/").join(" › ")}</span>
-                <span>
-                  {activeDocument.content !== activeDocument.savedContent
-                    ? "Modified"
-                    : "Saved"}
-                </span>
-              </div>
-            </div>
-
-            {splitDocument && (
-              <div
-                className={`code-editor editor-split-pane${activeEditorPane === "secondary" ? " is-focused-pane" : ""}`}
-                onMouseDown={() => onActiveEditorPaneChange("secondary")}
-              >
-                <div className="editor-split-header">
-                  <select
-                    aria-label="Split pane file"
-                    value={splitDocument.key}
-                    onChange={(event) =>
-                      onSelectSplitDocument(event.target.value)
-                    }
-                  >
-                    {projectDocuments.map((doc) => (
-                      <option key={doc.key} value={doc.key}>
-                        {doc.path}
-                        {doc.content !== doc.savedContent ? " ●" : ""}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="Close split pane"
-                    onClick={onToggleSplit}
-                  >
-                    ×
-                  </button>
-                </div>
-                <Suspense
-                  fallback={
-                    <p className="editor-loading">Loading split editor…</p>
-                  }
-                >
-                  <CodeEditor
-                    path={`${splitDocument.projectId}/split/${splitDocument.path}`}
-                    value={splitDocument.content}
-                    theme={preferences.theme}
-                    fontSize={preferences.editorFontSize}
-                    projectId={activeProject?.id}
-                    service={service}
-                    syncVersion={workspaceSyncVersion}
-                    gutterMarkers={splitGutterMarkers}
-                    revealTarget={
-                      revealTarget && revealTarget.key === splitDocument.key
-                        ? ({
-                            line: revealTarget.line,
-                            column: revealTarget.column,
-                            nonce: revealTarget.nonce,
-                          } satisfies RevealTarget)
-                        : null
-                    }
-                    onFocus={() => onActiveEditorPaneChange("secondary")}
-                    onTriggerInlineCommand={() => {
-                      const sel =
-                        editorSelection?.path === splitDocument.path
-                          ? editorSelection
-                          : null;
-                      const cur =
-                        editorCursor?.path === splitDocument.path
-                          ? editorCursor
-                          : null;
-                      setInlineCommandTarget({
-                        filePath: splitDocument.path,
-                        startLine: sel?.startLine ?? cur?.line ?? 1,
-                        endLine: sel?.endLine ?? cur?.line ?? 1,
-                      });
-                    }}
-                    onSelectionChange={(sel) => {
-                      if (activeEditorPane === "secondary") {
-                        onEditorSelectionChange(
-                          sel ? { path: splitDocument.path, ...sel } : null,
-                        );
-                      }
-                    }}
-                    onCursorChange={(cur) => {
-                      if (activeEditorPane === "secondary") {
-                        onEditorCursorChange({
-                          path: splitDocument.path,
-                          ...cur,
-                        });
-                      }
-                    }}
-                    onDiagnosticsChange={(diags) => {
-                      if (activeEditorPane === "secondary") {
-                        onEditorDiagnosticsChange(diags);
-                      }
-                    }}
-                    onChange={(content) =>
-                      onUpdateDocument(splitDocument.key, content)
-                    }
-                  />
-                </Suspense>
-                <div className="editor-breadcrumb">
-                  <span>{splitDocument.path.split("/").join(" › ")}</span>
-                  <span>
-                    {splitDocument.content !== splitDocument.savedContent
-                      ? "Modified"
-                      : "Saved"}
-                  </span>
-                </div>
-              </div>
-            )}
+            {renderLayoutNode(editorLayout)}
           </div>
         ) : (
           <div className="editor-placeholder-center">
@@ -1767,8 +2028,8 @@ export function WorkspaceScreen({
           }
           title={
             preferences.inspectorCollapsed
-              ? "Show Rook dock (⌘L)"
-              : "Hide Rook dock (⌘L)"
+              ? "Show Rook dock (Space+R)"
+              : "Hide Rook dock (Space+R)"
           }
           onClick={() =>
             void onPreferencesChange({

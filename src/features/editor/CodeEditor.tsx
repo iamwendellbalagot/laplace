@@ -51,6 +51,7 @@ export function CodeEditor({
   syncVersion = 0,
   gutterMarkers,
   revealTarget,
+  isFocusedPane = true,
   onChange,
   onSelectionChange,
   onCursorChange,
@@ -68,6 +69,7 @@ export function CodeEditor({
   syncVersion?: number;
   gutterMarkers?: GutterLineMarker[];
   revealTarget?: RevealTarget | null;
+  isFocusedPane?: boolean;
   onChange: (value: string) => void;
   onSelectionChange?: (selection: CodeSelectionChange | null) => void;
   onCursorChange?: (cursor: CodeCursorChange) => void;
@@ -85,13 +87,16 @@ export function CodeEditor({
   const diagnosticsCbRef = useRef(onDiagnosticsChange);
   const inlineCommandCbRef = useRef(onTriggerInlineCommand);
   const focusCbRef = useRef(onFocus);
+  const focusedPaneRef = useRef(isFocusedPane);
   selectionCbRef.current = onSelectionChange;
   cursorCbRef.current = onCursorChange;
   diagnosticsCbRef.current = onDiagnosticsChange;
   inlineCommandCbRef.current = onTriggerInlineCommand;
   focusCbRef.current = onFocus;
+  focusedPaneRef.current = isFocusedPane;
 
   function emitDiagnosticsForCurrentModel() {
+    if (!focusedPaneRef.current) return;
     const editor = editorRef.current;
     const monaco = monacoRef.current;
     if (!editor || !monaco || !diagnosticsCbRef.current) return;
@@ -149,11 +154,11 @@ export function CodeEditor({
 
   useEffect(() => {
     emitDiagnosticsForCurrentModel();
-  }, [path]);
+  }, [path, isFocusedPane]);
 
   useEffect(() => {
     const editor = editorRef.current;
-    if (!editor || !revealTarget) return;
+    if (!editor || !revealTarget || !isFocusedPane) return;
     const position = {
       lineNumber: Math.max(1, revealTarget.line),
       column: Math.max(1, revealTarget.column ?? 1),
@@ -175,9 +180,15 @@ export function CodeEditor({
       path={Uri.file(path.replaceAll("\\", "/")).toString()}
       language={languageFor(path)}
       value={value}
+      keepCurrentModel
       theme={monacoThemeFor(theme)}
       beforeMount={registerLaplaceMonacoThemes}
-      onChange={(next) => onChange(next ?? "")}
+      onChange={(next) => {
+        if (!focusedPaneRef.current && !editorRef.current?.hasTextFocus()) {
+          return;
+        }
+        onChange(next ?? "");
+      }}
       onMount={(editor, monaco) => {
         editorRef.current = editor;
         monacoRef.current = monaco;
@@ -213,9 +224,11 @@ export function CodeEditor({
           );
         }
         editor.onDidFocusEditorText(() => {
+          focusedPaneRef.current = true;
           focusCbRef.current?.();
         });
         editor.onDidChangeCursorPosition((event) => {
+          if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
           const model = editor.getModel();
           const word = model?.getWordAtPosition(event.position)?.word ?? null;
           cursorCbRef.current?.({
@@ -225,6 +238,7 @@ export function CodeEditor({
           });
         });
         editor.onDidChangeCursorSelection((event) => {
+          if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
           const sel = event.selection;
           if (sel.isEmpty()) {
             selectionCbRef.current?.(null);

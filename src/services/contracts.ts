@@ -426,6 +426,7 @@ export interface WorkspaceLayoutState {
   openTabs: string[];
   activeTab: string | null;
   splitTab: string | null;
+  splitLayoutJson?: string | null;
   bottomTab: "terminal" | "run" | "git" | string;
   activePage: string;
   updatedAt: number;

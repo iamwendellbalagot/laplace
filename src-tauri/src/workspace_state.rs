@@ -20,6 +20,7 @@ pub(crate) struct WorkspaceLayoutState {
     pub(crate) open_tabs: Vec<String>,
     pub(crate) active_tab: Option<String>,
     pub(crate) split_tab: Option<String>,
+    pub(crate) split_layout_json: Option<String>,
     pub(crate) bottom_tab: String,
     pub(crate) active_page: String,
     pub(crate) updated_at: i64,
@@ -53,6 +54,8 @@ pub(crate) struct SaveWorkspaceLayoutRequest {
     active_tab: Option<String>,
     #[serde(default)]
     split_tab: Option<String>,
+    #[serde(default)]
+    split_layout_json: Option<String>,
     bottom_tab: String,
     active_page: String,
 }
@@ -205,7 +208,7 @@ pub(crate) async fn load_workspace_continuity_with_pool(
 ) -> Result<WorkspaceContinuity, IpcError> {
     let project_id = root.to_string_lossy().into_owned();
     let layout_row = sqlx::query(
-        "SELECT open_tabs_json, active_tab, split_tab, bottom_tab, active_page, updated_at FROM workspace_layout_state WHERE project_id = ?",
+        "SELECT open_tabs_json, active_tab, split_tab, split_layout_json, bottom_tab, active_page, updated_at FROM workspace_layout_state WHERE project_id = ?",
     )
     .bind(&project_id)
     .fetch_optional(pool)
@@ -226,6 +229,7 @@ pub(crate) async fn load_workspace_continuity_with_pool(
             open_tabs,
             active_tab: row.try_get("active_tab").ok().flatten(),
             split_tab: row.try_get("split_tab").ok().flatten(),
+            split_layout_json: row.try_get("split_layout_json").ok().flatten(),
             bottom_tab: row
                 .try_get("bottom_tab")
                 .unwrap_or_else(|_| "terminal".to_owned()),
@@ -288,6 +292,7 @@ pub(crate) async fn save_workspace_layout_with_pool(
     open_tabs: &[String],
     active_tab: Option<&str>,
     split_tab: Option<&str>,
+    split_layout_json: Option<&str>,
     bottom_tab: &str,
     active_page: &str,
     operation_id: &str,
@@ -316,14 +321,16 @@ pub(crate) async fn save_workspace_layout_with_pool(
         }
         _ => "editor",
     };
+    let safe_split_layout = split_layout_json.filter(|value| value.len() <= 65_536);
     let now = now_ms();
     sqlx::query(
-        "INSERT INTO workspace_layout_state (project_id, open_tabs_json, active_tab, split_tab, bottom_tab, active_page, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET open_tabs_json = excluded.open_tabs_json, active_tab = excluded.active_tab, split_tab = excluded.split_tab, bottom_tab = excluded.bottom_tab, active_page = excluded.active_page, updated_at = excluded.updated_at",
+        "INSERT INTO workspace_layout_state (project_id, open_tabs_json, active_tab, split_tab, split_layout_json, bottom_tab, active_page, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET open_tabs_json = excluded.open_tabs_json, active_tab = excluded.active_tab, split_tab = excluded.split_tab, split_layout_json = excluded.split_layout_json, bottom_tab = excluded.bottom_tab, active_page = excluded.active_page, updated_at = excluded.updated_at",
     )
     .bind(&project_id)
     .bind(&tabs_json)
     .bind(active_tab.filter(|value| validate_safe_rel_path(value, operation_id).is_ok()))
     .bind(split_tab.filter(|value| validate_safe_rel_path(value, operation_id).is_ok()))
+    .bind(safe_split_layout)
     .bind(safe_bottom)
     .bind(safe_page)
     .bind(now)
@@ -481,6 +488,7 @@ pub(crate) async fn save_workspace_layout(
         &request.open_tabs,
         request.active_tab.as_deref(),
         request.split_tab.as_deref(),
+        request.split_layout_json.as_deref(),
         &request.bottom_tab,
         &request.active_page,
         &request.operation_id,
@@ -628,6 +636,7 @@ mod workspace_state_tests {
             &canonical,
             &["src/app.ts".to_owned(), "../escape.ts".to_owned()],
             Some("src/app.ts"),
+            None,
             None,
             "run",
             "editor",

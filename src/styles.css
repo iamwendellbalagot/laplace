@@ -4443,56 +4443,182 @@ kbd,
   min-width: 0;
   min-height: 0;
   flex: 1 1 0%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.editor-split-branch {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+.editor-split-branch.is-vertical {
+  flex-direction: row;
+}
+.editor-split-branch.is-horizontal {
+  flex-direction: column;
+}
+.editor-split-branch.is-resizing {
+  user-select: none;
+}
+.editor-split-node-group {
+  display: contents;
+}
+.editor-split-slot {
+  display: flex;
+  min-width: 150px;
+  min-height: 110px;
   overflow: hidden;
 }
-.editor-panes.is-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+.editor-group {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--canvas);
+  contain: layout style;
 }
-.editor-panes.is-split .code-editor.is-focused-pane {
+.editor-panes.is-split .editor-group.is-focused-pane {
   box-shadow: inset 0 2px 0 var(--brass);
 }
-@media (max-width: 900px) {
-  .editor-panes.is-split {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .editor-split-pane {
-    border-left: 0;
-    border-top: 1px solid var(--border);
-  }
+.editor-panes.is-split
+  .editor-group:not(.is-focused-pane)
+  .editor-group-header {
+  opacity: 0.78;
 }
-.editor-split-pane {
-  border-left: 1px solid var(--border);
+.editor-split-sash {
+  position: relative;
+  flex: 0 0 1px;
+  background: var(--border);
+  transition: background-color 120ms ease;
+  touch-action: none;
+  z-index: 4;
 }
-.editor-pane-header,
-.editor-split-header {
+.editor-split-sash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.editor-split-sash.is-vertical {
+  cursor: col-resize;
+}
+.editor-split-sash.is-vertical::after {
+  inset: 0 -3px;
+}
+.editor-split-sash.is-horizontal {
+  cursor: row-resize;
+}
+.editor-split-sash.is-horizontal::after {
+  inset: -3px 0;
+}
+.editor-split-sash:hover,
+.editor-split-sash:focus-visible,
+.editor-split-sash.is-dragging {
+  background: var(--brass);
+  outline: none;
+}
+.editor-group-header {
   display: flex;
-  min-height: 30px;
-  align-items: center;
+  height: 36px;
+  min-height: 36px;
+  min-width: 0;
+  align-items: stretch;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 10px;
+  padding: 0 10px 0 0;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
-.editor-pane-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.editor-group-header .editor-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.editor-group-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: 14px/1 var(--mono);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.editor-group-action:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--brass) 45%, var(--border));
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.editor-group-action.is-close:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 55%, var(--border));
+  color: var(--danger, #e06c75);
+}
+.editor-group-action:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.editor-group-empty {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 20px;
+  color: var(--muted);
+  text-align: center;
+}
+.editor-group-empty p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.editor-group-empty span {
+  font: 11px var(--mono);
+}
+.editor-chord-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 4px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--brass) 35%, var(--border));
+  background: color-mix(in srgb, var(--brass) 10%, var(--shell));
+}
+.editor-chord-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-secondary);
   font: 11px var(--mono);
 }
-.editor-split-header select {
-  min-width: 0;
-  flex: 1;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--surface-raised);
-  color: var(--text);
-  font: 11px var(--mono);
-  padding: 2px 6px;
+.editor-chord-pill strong {
+  color: var(--brass-light);
+}
+.editor-chord-pill.is-warning {
+  color: var(--amber, #f59e0b);
+}
+.editor-chord-dismiss {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: 13px/1 var(--mono);
+}
+.statusbar-chord-badge {
+  color: var(--brass-light);
+  font-weight: 500;
 }
 .editor-save-button.is-active {
   border-color: var(--brass);

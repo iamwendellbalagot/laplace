@@ -11,6 +11,11 @@ import type {
   ReviewDiffBaseline,
   WorkspacePulse,
 } from "../services/contracts";
+import {
+  createDefaultSplitLayout,
+  findEditorGroup,
+  type EditorLayoutNode,
+} from "../features/editor/split-layout";
 import type { SyncableDocument } from "../features/editor/workspace-sync";
 
 export type EditorDocument = SyncableDocument;
@@ -27,8 +32,8 @@ interface WorkspaceStoreState {
   selectedFile?: ProjectFileRead;
   documents: EditorDocument[];
   activeDocumentKey?: string;
-  splitDocumentKey?: string;
-  activeEditorPane: "primary" | "secondary";
+  editorLayout: EditorLayoutNode;
+  focusedGroupId: string;
   savingFiles: boolean;
   projectPending: boolean;
   projectError?: string;
@@ -56,10 +61,10 @@ interface WorkspaceStoreState {
     update: EditorDocument[] | ((prev: EditorDocument[]) => EditorDocument[]),
   ) => void;
   setActiveDocumentKey: (key?: string) => void;
-  setSplitDocumentKey: (
-    update: string | undefined | ((prev?: string) => string | undefined),
+  setEditorLayout: (
+    update: EditorLayoutNode | ((prev: EditorLayoutNode) => EditorLayoutNode),
   ) => void;
-  setActiveEditorPane: (pane: "primary" | "secondary") => void;
+  setFocusedGroupId: (groupId: string) => void;
   setSavingFiles: (saving: boolean) => void;
   setProjectPending: (pending: boolean) => void;
   setProjectError: (error?: string) => void;
@@ -81,6 +86,8 @@ interface WorkspaceStoreState {
   setEditorGitStatus: (status?: GitStatus) => void;
 }
 
+const initialLayout = createDefaultSplitLayout();
+
 export const useWorkspaceStore = create<WorkspaceStoreState>((set) => ({
   recentProjects: [],
   workspaceTrusted: false,
@@ -89,7 +96,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set) => ({
   projectEntriesTruncated: false,
   projectDirectory: "",
   documents: [],
-  activeEditorPane: "primary",
+  editorLayout: initialLayout,
+  focusedGroupId: initialLayout.id,
   savingFiles: false,
   projectPending: false,
   workspaceSyncVersion: 0,
@@ -119,12 +127,27 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set) => ({
         typeof update === "function" ? update(state.documents) : update,
     })),
   setActiveDocumentKey: (activeDocumentKey) => set({ activeDocumentKey }),
-  setSplitDocumentKey: (update) =>
-    set((state) => ({
-      splitDocumentKey:
-        typeof update === "function" ? update(state.splitDocumentKey) : update,
-    })),
-  setActiveEditorPane: (activeEditorPane) => set({ activeEditorPane }),
+  setEditorLayout: (update) =>
+    set((state) => {
+      const nextLayout =
+        typeof update === "function" ? update(state.editorLayout) : update;
+      const focused = findEditorGroup(nextLayout, state.focusedGroupId);
+      return {
+        editorLayout: nextLayout,
+        activeDocumentKey:
+          focused !== undefined
+            ? focused.activeTabKey
+            : state.activeDocumentKey,
+      };
+    }),
+  setFocusedGroupId: (focusedGroupId) =>
+    set((state) => {
+      const focused = findEditorGroup(state.editorLayout, focusedGroupId);
+      return {
+        focusedGroupId,
+        activeDocumentKey: focused?.activeTabKey,
+      };
+    }),
   setSavingFiles: (savingFiles) => set({ savingFiles }),
   setProjectPending: (projectPending) => set({ projectPending }),
   setProjectError: (projectError) => set({ projectError }),
