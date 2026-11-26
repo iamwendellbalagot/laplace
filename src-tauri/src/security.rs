@@ -54,6 +54,8 @@ fn scanner_resource_path(resource_root: &Path, name: &str) -> PathBuf {
 #[tauri::command]
 pub(crate) async fn get_security_capabilities(
     app: tauri::AppHandle,
+    database: tauri::State<'_, DomainDatabase>,
+    trusted: tauri::State<'_, TrustedWorkspaces>,
     request: SecurityCapabilitiesRequest,
 ) -> Result<SecurityCapabilities, IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION
@@ -80,6 +82,37 @@ pub(crate) async fn get_security_capabilities(
         ));
     }
 
+    let canonical_project = project.to_string_lossy().into_owned();
+    let mut is_trusted = trusted.contains(&project)?;
+    if !is_trusted {
+        let pool = open_domain_database(&app, &database).await?;
+        let row = sqlx::query("SELECT project_id FROM trusted_workspaces WHERE project_id = ?")
+            .bind(&canonical_project)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|_| {
+                terminal_error(
+                    "trust_read_failed",
+                    "Workspace trust could not be checked.",
+                    &request.operation_id,
+                )
+            })?;
+        is_trusted = row.is_some();
+        if is_trusted {
+            trusted
+                .0
+                .lock()
+                .map_err(|_| {
+                    terminal_error(
+                        "trust_unavailable",
+                        "Workspace trust is temporarily unavailable.",
+                        &request.operation_id,
+                    )
+                })?
+                .insert(canonical_project);
+        }
+    }
+
     let resource_root = app.path().resource_dir().unwrap_or_default();
     let opengrep_path = scanner_resource_path(&resource_root, "opengrep");
     let trivy_path = scanner_resource_path(&resource_root, "trivy");
@@ -89,15 +122,17 @@ pub(crate) async fn get_security_capabilities(
         .app_data_dir()
         .unwrap_or_default()
         .join("security")
-        .join("trivy-db");
+        .join("trivy-cache")
+        .join("db");
 
     Ok(SecurityCapabilities {
         opengrep: engine_capability("opengrep", opengrep_path.is_file()),
         trivy: engine_capability("trivy", trivy_path.is_file()),
         rules_available: rules_path.is_file(),
-        database_available: database_path.is_dir(),
+        database_available: database_path.join("trivy.db").is_file()
+            && database_path.join("metadata.json").is_file(),
         network_required: false,
-        trust_required: true,
+        trust_required: !is_trusted,
     })
 }
 

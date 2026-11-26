@@ -107,7 +107,7 @@ export function SecurityScreen({
     ? "Security scans require the native desktop runtime."
     : !project
       ? "Open a project to prepare a security scan."
-      : !workspaceTrusted
+      : !workspaceTrusted || capabilities?.trustRequired === true
         ? "Trust this project before launching local scanners."
         : scannersMissing
           ? "Pinned scanner runtimes are not available. No scan will be started."
