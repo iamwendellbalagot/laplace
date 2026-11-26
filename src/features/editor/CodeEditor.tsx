@@ -160,7 +160,13 @@ export function CodeEditor({
 
   useEffect(() => {
     if (!focusNonce || !isFocusedPane) return;
-    editorRef.current?.focus();
+    const focusEditor = () => {
+      if (!focusedPaneRef.current) return;
+      editorRef.current?.focus();
+    };
+    focusEditor();
+    const rafId = window.requestAnimationFrame(focusEditor);
+    return () => window.cancelAnimationFrame(rafId);
   }, [focusNonce, isFocusedPane]);
 
   useEffect(() => {

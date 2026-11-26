@@ -1671,10 +1671,11 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
     setPaneFocusNonce((n) => n + 1);
     window.requestAnimationFrame(() => {
-      const target = document.querySelector<HTMLElement>(
-        `[data-group-id="${nextGroupId}"] .monaco-editor .native-edit-context, [data-group-id="${nextGroupId}"] .monaco-editor textarea.inputarea, [data-group-id="${nextGroupId}"] .monaco-editor [role='textbox'], [data-group-id="${nextGroupId}"]`,
+      const groupEl = document.querySelector<HTMLElement>(
+        `[data-group-id="${nextGroupId}"]`,
       );
-      target?.focus();
+      if (!groupEl || groupEl.querySelector(".monaco-editor")) return;
+      groupEl.focus();
     });
   }
 
