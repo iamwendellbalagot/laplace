@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Mapped `Ctrl+B + j` to move up and `Ctrl+B + k` to move down between horizontal split panes (`App.tsx`). Verified: `vitest run src/features/editor/split-layout.test.ts` (5 passed), `tsc --noEmit`, `vite build`, `prettier --check .`, and `git diff --check`; automated UI tests (`tests/ui`) and manual visual check not run per `AGENTS.md`.
+
 - Completed: Fixed Monaco text caret disappearing after jumping between split panes (`App.tsx`, `CodeEditor.tsx`): removed the outer `[data-group-id]` fallback from the combined `querySelector` in `focusAdjacentSplitPane` (which matched the parent `<div class="editor-group" tabIndex={-1}>` first in document order and stole focus from Monaco), leaving empty-pane DOM focus only when no `.monaco-editor` exists and reinforcing `editorRef.current?.focus()` cleanly inside `CodeEditor.tsx`. Verified: `vitest run src/features/editor/split-layout.test.ts src/features/editor/workspace-sync.test.ts src/features/editor/editor-phase2.test.ts src/features/shell/palette-filter.test.ts` (4 files, 19 passed), `tsc --noEmit`, `vite build`, `prettier --check .`, and `git diff --check`; automated UI tests (`tests/ui`) and manual visual check not run per `AGENTS.md`.
 
 - Completed: Fixed split-pane cursor focus and shortcut capture inside Monaco 0.57 (`CodeEditor.tsx`, `WorkspaceScreen.tsx`, `App.tsx`):

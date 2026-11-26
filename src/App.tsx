@@ -2206,9 +2206,9 @@ export function App({ service, browserPreview = false }: AppProps) {
             ? "left"
             : key === "l" || event.code === "KeyL"
               ? "right"
-              : key === "k" || event.code === "KeyK"
+              : key === "j" || event.code === "KeyJ"
                 ? "up"
-                : key === "j" || event.code === "KeyJ"
+                : key === "k" || event.code === "KeyK"
                   ? "down"
                   : null;
 
