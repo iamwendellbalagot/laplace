@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type {
   ProjectSummary,
@@ -28,33 +28,54 @@ import {
 
 const SCOPE_OPTIONS: Array<{
   id: SecurityScanScope;
+  code: string;
   title: string;
+  shortTitle: string;
   description: string;
 }> = [
   {
     id: "full",
+    code: "01",
     title: "Full project",
+    shortTitle: "Full",
     description:
       "Scan saved source, dependencies, secrets, and supported configuration.",
   },
   {
     id: "changes",
+    code: "02",
     title: "Changes only",
+    shortTitle: "Changes",
     description:
       "Compare your saved working tree with HEAD, including untracked files.",
   },
   {
     id: "pull_request",
+    code: "03",
     title: "Pull request",
+    shortTitle: "PR diff",
     description:
-      "Compare a pinned PR head with its merge-base against the target.",
+      "Compare a pinned PR head with its merge-base against the target branch.",
   },
   {
     id: "latest_commit",
+    code: "04",
     title: "Latest commit",
+    shortTitle: "Commit",
     description:
       "Review HEAD against its first parent; excludes uncommitted edits.",
   },
+];
+
+const SEVERITY_PILLS: Array<{
+  id: SecuritySeverity;
+  label: string;
+}> = [
+  { id: "critical", label: "Crit" },
+  { id: "high", label: "High" },
+  { id: "medium", label: "Med" },
+  { id: "low", label: "Low" },
+  { id: "unknown", label: "Unrated" },
 ];
 
 interface SecurityScreenProps {
@@ -72,6 +93,7 @@ export function SecurityScreen({
   onTrustWorkspace,
   browserPreview,
 }: SecurityScreenProps) {
+  const baseId = useId();
   const [scope, setScope] = useState<SecurityScanScope>("full");
   const [prTargetRef, setPrTargetRef] = useState("");
   const [prHeadRef, setPrHeadRef] = useState("HEAD");
@@ -85,13 +107,16 @@ export function SecurityScreen({
   >(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [capabilityRevision, setCapabilityRevision] = useState(0);
+  const [runtimeDrawerOpen, setRuntimeDrawerOpen] = useState(false);
 
   const [scans, setScans] = useState<SecurityScanRecord[]>([]);
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [warningsExpanded, setWarningsExpanded] = useState(false);
 
+  const [searchQuery, setSearchQuery] = useState("");
   const [originFilter, setOriginFilter] = useState<
     "all" | "scanner" | "rook_review"
   >("all");
@@ -105,6 +130,12 @@ export function SecurityScreen({
     "all" | SecurityCategory
   >("all");
 
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(
+    null,
+  );
+  const [inspectorTab, setInspectorTab] = useState<"detail" | "review">(
+    "detail",
+  );
   const [selectedForReview, setSelectedForReview] = useState<string[]>([]);
   const [approvedSnippets, setApprovedSnippets] = useState<ApprovedSnippet[]>(
     [],
@@ -116,6 +147,12 @@ export function SecurityScreen({
   const [reviewAssessments, setReviewAssessments] = useState<
     Record<string, DeepReviewAssessment>
   >({});
+
+  useEffect(() => {
+    if (project && !project.isGitRepository && scope !== "full") {
+      setScope("full");
+    }
+  }, [project, scope]);
 
   useEffect(() => {
     let current = true;
@@ -224,11 +261,15 @@ export function SecurityScreen({
       .slice(0, 10)
       .map((item) => item.id);
     setSelectedForReview(defaultIds);
+    setSelectedFindingId(findings[0]?.id ?? null);
     setApprovedSnippets([]);
     setReviewError(null);
     setReviewSummary(null);
     setReviewAssessments({});
+    setWarningsExpanded(false);
   }, [activeScan?.scanId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredFindings = useMemo(
     () =>
@@ -244,50 +285,100 @@ export function SecurityScreen({
           return false;
         if (categoryFilter !== "all" && item.category !== categoryFilter)
           return false;
+        if (normalizedQuery) {
+          const haystack = [
+            item.title,
+            item.ruleId,
+            item.path ?? "",
+            item.cve ?? "",
+            item.package?.name ?? "",
+            item.engine,
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!haystack.includes(normalizedQuery)) return false;
+        }
         return true;
       }),
     [
       categoryFilter,
       classificationFilter,
       findings,
+      normalizedQuery,
       originFilter,
       severityFilter,
     ],
   );
 
+  useEffect(() => {
+    if (filteredFindings.length === 0) {
+      setSelectedFindingId(null);
+      return;
+    }
+    if (
+      !selectedFindingId ||
+      !filteredFindings.some((item) => item.id === selectedFindingId)
+    ) {
+      setSelectedFindingId(filteredFindings[0].id);
+    }
+  }, [filteredFindings, selectedFindingId]);
+
+  const selectedFinding = useMemo(
+    () =>
+      filteredFindings.find((item) => item.id === selectedFindingId) ??
+      findings.find((item) => item.id === selectedFindingId) ??
+      null,
+    [filteredFindings, findings, selectedFindingId],
+  );
+
+  const readinessChecks = useMemo(
+    () => ({
+      opengrep: capabilities?.opengrep.status === "available",
+      trivy: capabilities?.trivy.status === "available",
+      rules: Boolean(capabilities?.rulesAvailable),
+      database: Boolean(capabilities?.databaseAvailable),
+    }),
+    [capabilities],
+  );
+
+  const readyCheckCount =
+    Number(readinessChecks.opengrep) +
+    Number(readinessChecks.trivy) +
+    Number(readinessChecks.rules) +
+    Number(readinessChecks.database);
+
   const scannerReady = Boolean(
-    capabilities?.platformSupported &&
-      capabilities.opengrep.status === "available" &&
-      capabilities.trivy.status === "available" &&
-      capabilities.rulesAvailable &&
-      capabilities.databaseAvailable,
+    capabilities?.platformSupported && readyCheckCount === 4,
   );
   const scannersMissing = Boolean(
-    capabilities &&
-      (capabilities.opengrep.status !== "available" ||
-        capabilities.trivy.status !== "available"),
+    capabilities && (!readinessChecks.opengrep || !readinessChecks.trivy),
   );
   const scopeNeedsGit = scope !== "full";
   const prNeedsTarget = scope === "pull_request" && !prTargetRef.trim();
+  const needsTrust = Boolean(
+    project &&
+      !browserPreview &&
+      (!workspaceTrusted || capabilities?.trustRequired === true),
+  );
 
   const gateBlockReason = browserPreview
     ? "Security scans require the native desktop runtime."
     : !project
       ? "Open a project to prepare a security scan."
-      : !workspaceTrusted || capabilities?.trustRequired === true
+      : needsTrust
         ? "Trust this project before launching local scanners."
         : capabilities && !capabilities.platformSupported
           ? "Verified scanner setup is currently available only on Apple Silicon macOS."
           : scannersMissing
-            ? "Pinned scanner runtimes are not available. No scan will be started."
+            ? "Pinned Opengrep 2.0.0 and Trivy 0.76.2 binaries are not installed yet."
             : capabilities && !capabilities.rulesAvailable
-              ? "The reviewed original security rule pack is not installed. No scan will be started."
+              ? "The reviewed Laplace security rule pack is missing."
               : capabilities && !capabilities.databaseAvailable
-                ? "The local vulnerability database is missing. No download will start without your approval."
+                ? "The offline Trivy vulnerability database has not been downloaded."
                 : scopeNeedsGit && !project.isGitRepository
                   ? "This scan scope requires a Git repository."
                   : prNeedsTarget
-                    ? "Select a target branch before running a Pull Request scan."
+                    ? "Enter a target branch before running a Pull Request scan."
                     : null;
 
   const canRunScan =
@@ -296,6 +387,7 @@ export function SecurityScreen({
   const rookReady = Boolean(
     capabilities?.rookAvailable && capabilities?.rookIsolationEnforced,
   );
+
   const approvedContext = useMemo(() => {
     if (!activeScan || activeScan.lifecycle !== "completed") return null;
     return buildApprovedReviewContext({
@@ -305,6 +397,36 @@ export function SecurityScreen({
       approvedSnippets,
     });
   }, [activeScan, approvedSnippets, findings, selectedForReview]);
+
+  const hasActiveFilters = Boolean(
+    normalizedQuery ||
+      originFilter !== "all" ||
+      classificationFilter !== "all" ||
+      severityFilter !== "all" ||
+      categoryFilter !== "all",
+  );
+
+  const visibleScannerIds = useMemo(
+    () =>
+      filteredFindings
+        .filter((item) => item.origin === "scanner")
+        .map((item) => item.id),
+    [filteredFindings],
+  );
+
+  const allVisibleSelected =
+    visibleScannerIds.length > 0 &&
+    visibleScannerIds.every((id) => selectedForReview.includes(id));
+
+  const allWarnings = useMemo(() => {
+    if (!activeScan) return [];
+    return [...new Set([...activeScan.warnings, ...normalizationWarnings])];
+  }, [activeScan, normalizationWarnings]);
+
+  const totalScannerFindings = useMemo(
+    () => findings.filter((item) => item.origin === "scanner").length,
+    [findings],
+  );
 
   async function runSetup(action: "scanners" | "database") {
     setSetupAction(action);
@@ -365,6 +487,7 @@ export function SecurityScreen({
         ...prev.filter((item) => item.scanId !== created.scanId),
       ]);
       setActiveScanId(created.scanId);
+      setInspectorTab("detail");
     } catch (error) {
       setScanError(
         error instanceof Error ? error.message : "Security scan failed.",
@@ -448,7 +571,6 @@ export function SecurityScreen({
         ...prev,
         { path: targetPath, startLine, endLine, excerpt },
       ]);
-      setShowContextPreview(true);
     } catch {
       setReviewError(`Could not read ${targetPath} for context approval.`);
     }
@@ -536,319 +658,423 @@ export function SecurityScreen({
     }
   }
 
-  const allWarnings = useMemo(() => {
-    if (!activeScan) return [];
-    return [...new Set([...activeScan.warnings, ...normalizationWarnings])];
-  }, [activeScan, normalizationWarnings]);
+  function toggleFindingSelection(findingId: string, checked: boolean) {
+    setSelectedForReview((prev) =>
+      checked
+        ? [...new Set([...prev, findingId])]
+        : prev.filter((id) => id !== findingId),
+    );
+  }
+
+  function resetAllFilters() {
+    setSearchQuery("");
+    setOriginFilter("all");
+    setClassificationFilter("all");
+    setSeverityFilter("all");
+    setCategoryFilter("all");
+  }
+
+  const runtimeLabel = browserPreview
+    ? "PREVIEW MODE"
+    : scanning
+      ? "SCANNING"
+      : needsTrust
+        ? "UNTRUSTED"
+        : scannerReady
+          ? "READY"
+          : loading
+            ? "CHECKING"
+            : "SETUP REQUIRED";
+
+  const activeScopeMeta = SCOPE_OPTIONS.find((item) => item.id === scope);
+  const selectedAssessment = selectedFinding
+    ? reviewAssessments[selectedFinding.id]
+    : undefined;
+  const selectedAttachedSnippet = selectedFinding?.path
+    ? approvedSnippets.find(
+        (snippet) =>
+          snippet.path === selectedFinding.path &&
+          snippet.startLine <= (selectedFinding.startLine ?? 1) &&
+          snippet.endLine >= (selectedFinding.startLine ?? 1),
+      )
+    : undefined;
 
   return (
-    <section className="security-page" aria-labelledby="screen-title">
-      <header className="security-page-heading">
-        <div>
-          <p className="security-eyebrow">
-            {project?.name ?? "LOCAL WORKSPACE"} / SECURITY CONSOLE
-          </p>
-          <h1 id="screen-title">Security</h1>
-          <p className="security-subtitle">
-            Evidence-led checks, with optional contextual review by Rook.
-          </p>
+    <section
+      className="content-page security-page"
+      aria-labelledby="screen-title"
+    >
+      <header className="security-command-bar">
+        <div className="security-brand">
+          <div className="security-brand-row">
+            <span className="eyebrow">
+              {project?.name ?? "LOCAL WORKSPACE"} // SECURITY CONSOLE
+            </span>
+            <span
+              className={`security-status-badge${scannerReady && !needsTrust ? " is-ready" : scanning ? " is-scanning" : " is-warn"}`}
+              aria-live="polite"
+            >
+              <span className="security-state-lamp" aria-hidden="true" />
+              {runtimeLabel}
+            </span>
+          </div>
+          <h1 id="screen-title" className="security-title">
+            Security
+          </h1>
         </div>
-        <div className="security-system-state" aria-live="polite">
-          <span
-            className={`security-state-lamp${scannerReady ? " is-ready" : ""}`}
-          />
-          <span>{scannerReady ? "RUNTIME READY" : "SETUP REQUIRED"}</span>
-        </div>
+
+        {project && !browserPreview ? (
+          <div
+            className="security-scope-tabs"
+            role="group"
+            aria-label="Scan scope"
+          >
+            {SCOPE_OPTIONS.map((option) => {
+              const gitMissing =
+                option.id !== "full" && !project.isGitRepository;
+              const isActive = scope === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={`security-scope-tab${isActive ? " is-active" : ""}`}
+                  aria-pressed={isActive}
+                  disabled={gitMissing || scanning}
+                  title={
+                    gitMissing
+                      ? `${option.title}: requires a Git repository`
+                      : option.description
+                  }
+                  onClick={() => setScope(option.id)}
+                >
+                  <span className="security-scope-code">{option.code}</span>
+                  <span>{option.shortTitle}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {project && !browserPreview ? (
+          <div className="security-command-actions">
+            <button
+              type="button"
+              className={`button button-quiet security-runtime-toggle${runtimeDrawerOpen ? " is-open" : ""}`}
+              aria-expanded={runtimeDrawerOpen}
+              onClick={() => setRuntimeDrawerOpen((open) => !open)}
+            >
+              <span
+                className={`security-engine-led${scannerReady ? " is-ready" : ""}`}
+                aria-hidden="true"
+              />
+              <span>Runtime {loading ? "…" : `${readyCheckCount}/4`}</span>
+            </button>
+            <button
+              type="button"
+              className="button button-primary anime-cta-chamfer security-scan-cta"
+              disabled={!canRunScan}
+              title={gateBlockReason ?? "Start isolated snapshot scan"}
+              onClick={() => void handleRunScan()}
+            >
+              {scanning ? "Scanning…" : "Run scan ↗"}
+            </button>
+          </div>
+        ) : null}
       </header>
 
-      {project && !browserPreview ? (
-        <div
-          className="security-scope-grid"
-          role="group"
-          aria-label="Scan scope"
-        >
-          {SCOPE_OPTIONS.map((option, index) => {
-            const requiresGit = option.id !== "full";
-            const gitMissing = requiresGit && !project.isGitRepository;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                className={`security-scope-card${scope === option.id ? " is-active" : ""}${gitMissing ? " is-git-missing" : ""}`}
-                aria-pressed={scope === option.id}
-                onClick={() => setScope(option.id)}
-              >
-                <span className="security-scope-index">
-                  0{index + 1}
-                  {gitMissing ? " · GIT REQUIRED" : ""}
-                </span>
-                <span className="security-scope-title">{option.title}</span>
-                <span className="security-scope-description">
-                  {option.description}
-                </span>
-              </button>
-            );
-          })}
+      {project &&
+      !browserPreview &&
+      scope === "pull_request" &&
+      project.isGitRepository ? (
+        <div className="security-pr-bar">
+          <span className="security-pr-label">PR DIFF TARGET</span>
+          <label className="security-pr-field" htmlFor={`${baseId}-pr-target`}>
+            <span>Target branch</span>
+            <input
+              id={`${baseId}-pr-target`}
+              type="text"
+              list={`${baseId}-git-branches`}
+              value={prTargetRef}
+              placeholder="main"
+              onChange={(event) => setPrTargetRef(event.target.value)}
+            />
+          </label>
+          <span className="security-pr-arrow" aria-hidden="true">
+            ←
+          </span>
+          <label className="security-pr-field" htmlFor={`${baseId}-pr-head`}>
+            <span>Pinned PR head</span>
+            <input
+              id={`${baseId}-pr-head`}
+              type="text"
+              list={`${baseId}-git-branches`}
+              value={prHeadRef}
+              placeholder="HEAD"
+              onChange={(event) => setPrHeadRef(event.target.value)}
+            />
+          </label>
+          <datalist id={`${baseId}-git-branches`}>
+            {(capabilities?.gitBranches ?? []).map((branch) => (
+              <option key={branch} value={branch} />
+            ))}
+          </datalist>
         </div>
       ) : null}
 
-      <div className="security-workbench">
-        <section
-          className="security-report-panel"
-          aria-labelledby="report-title"
-        >
-          <div className="security-panel-heading">
-            <div>
-              <p className="security-kicker">01 / ANALYSIS</p>
-              <h2 id="report-title">Standard scan</h2>
-            </div>
-            <span className="security-mode-badge">OPENGREP + TRIVY</span>
-          </div>
+      {project &&
+      !browserPreview &&
+      (runtimeDrawerOpen || (!loading && !scannerReady && !needsTrust)) ? (
+        <div className="security-runtime-drawer" aria-live="polite">
+          <EngineTile
+            name="Opengrep 2.0.0"
+            detail={
+              loading ? "Checking…" : capabilityStatus(capabilities?.opengrep)
+            }
+            ready={readinessChecks.opengrep}
+          />
+          <EngineTile
+            name="Trivy 0.76.2"
+            detail={
+              loading ? "Checking…" : capabilityStatus(capabilities?.trivy)
+            }
+            ready={readinessChecks.trivy}
+          />
+          <EngineTile
+            name={`Laplace rules (${capabilities?.rulesCount ?? 0})`}
+            detail={
+              loading
+                ? "Checking…"
+                : readinessChecks.rules
+                  ? "Curated pack ready"
+                  : "Pack missing"
+            }
+            ready={readinessChecks.rules}
+          />
+          <EngineTile
+            name="Offline Vuln DB"
+            detail={
+              loading
+                ? "Checking…"
+                : readinessChecks.database
+                  ? "Local DB present"
+                  : "Not downloaded"
+            }
+            ready={readinessChecks.database}
+          />
+          <EngineTile
+            name="Rook Isolation"
+            detail={
+              loading
+                ? "Checking…"
+                : rookReady
+                  ? "Ask sandbox ready"
+                  : (capabilities?.rookReason ?? "Unavailable")
+            }
+            ready={rookReady}
+            accent="cyan"
+          />
+        </div>
+      ) : null}
 
-          {browserPreview || !project ? (
-            <SecurityEmptyState
-              index={browserPreview ? "DESKTOP RUNTIME" : "WORKSPACE REQUIRED"}
-              title={
-                browserPreview
-                  ? "Open Security in Laplace Desktop"
-                  : "Open a project to begin"
-              }
-              description={
-                browserPreview
-                  ? "The browser preview cannot inspect local files or launch security scanners. No simulated findings are shown."
-                  : "Security reports are scoped to a project. Opening this tab never starts a scan."
-              }
-            />
-          ) : (
-            <>
-              <div className="security-scope-readout">
-                <span className="security-readout-label">SELECTED SCOPE</span>
-                <strong>
-                  {SCOPE_OPTIONS.find((item) => item.id === scope)?.title}
-                </strong>
-                <span className="security-readout-path">{project.path}</span>
-              </div>
+      {browserPreview || !project ? (
+        <div className="empty-state anime-empty-panel security-empty-panel">
+          <span className="security-empty-reticle" aria-hidden="true">
+            ⌖
+          </span>
+          <span className="empty-state-index">
+            {browserPreview ? "DESKTOP RUNTIME" : "WORKSPACE REQUIRED"}
+          </span>
+          <h2>
+            {browserPreview
+              ? "Open Security in Laplace Desktop"
+              : "Open a project to inspect"}
+          </h2>
+          <p>
+            {browserPreview
+              ? "Browser preview cannot inspect local workspaces or run offline scanners. No simulated findings are shown."
+              : "Security reports are scoped per project. Opening this console never triggers an automatic scan or download."}
+          </p>
+        </div>
+      ) : (
+        <>
+          {renderActionGate({
+            setupError,
+            capabilityError,
+            scanError,
+            gateBlockReason,
+            needsTrust,
+            capabilities,
+            scannersMissing,
+            setupAction,
+            loading,
+            onTrust: () => void handleTrustProject(),
+            onInstallScanners: () => void runSetup("scanners"),
+            onDownloadDatabase: () => void runSetup("database"),
+          })}
 
-              {scope === "pull_request" && project.isGitRepository ? (
-                <div className="security-pr-controls">
-                  <label className="security-pr-field">
-                    <span>TARGET BRANCH</span>
-                    <input
-                      type="text"
-                      list="security-git-branches"
-                      value={prTargetRef}
-                      placeholder="main"
-                      onChange={(event) => setPrTargetRef(event.target.value)}
-                    />
-                  </label>
-                  <label className="security-pr-field">
-                    <span>PINNED PR HEAD</span>
-                    <input
-                      type="text"
-                      list="security-git-branches"
-                      value={prHeadRef}
-                      placeholder="HEAD"
-                      onChange={(event) => setPrHeadRef(event.target.value)}
-                    />
-                  </label>
-                  <datalist id="security-git-branches">
-                    {(capabilities?.gitBranches ?? []).map((branch) => (
-                      <option key={branch} value={branch} />
-                    ))}
-                  </datalist>
+          {scanning ? (
+            <div className="security-scan-progress" role="status">
+              <div className="security-scan-progress-copy">
+                <span className="security-state-lamp is-scanning" />
+                <div>
+                  <strong>
+                    Scanning {activeScopeMeta?.title.toLowerCase()} snapshot…
+                  </strong>
+                  <p>
+                    Running bounded offline Opengrep &amp; Trivy analysis on{" "}
+                    <code>{project.path}</code>
+                  </p>
                 </div>
-              ) : null}
-
-              <div className="security-gate-list" aria-live="polite">
-                <EngineGate
-                  label="Opengrep · source analysis"
-                  status={
-                    loading
-                      ? "Checking runtime…"
-                      : capabilityStatus(capabilities?.opengrep)
-                  }
-                  ready={capabilities?.opengrep.status === "available"}
-                />
-                <EngineGate
-                  label="Trivy · dependencies & secrets"
-                  status={
-                    loading
-                      ? "Checking runtime…"
-                      : capabilityStatus(capabilities?.trivy)
-                  }
-                  ready={capabilities?.trivy.status === "available"}
-                />
-                <EngineGate
-                  label={`Curated original security rules (${capabilities?.rulesCount ?? 0})`}
-                  status={
-                    loading
-                      ? "Checking runtime…"
-                      : capabilities?.rulesAvailable
-                        ? "Laplace-authored · Ready"
-                        : "Not installed"
-                  }
-                  ready={Boolean(capabilities?.rulesAvailable)}
-                />
-                <EngineGate
-                  label="Vulnerability database"
-                  status={
-                    loading
-                      ? "Checking runtime…"
-                      : capabilities?.databaseAvailable
-                        ? "Offline DB present"
-                        : "Not downloaded"
-                  }
-                  ready={Boolean(capabilities?.databaseAvailable)}
-                />
               </div>
+              <div className="security-progress-track" aria-hidden="true">
+                <span className="security-progress-bar" />
+              </div>
+            </div>
+          ) : null}
 
-              {setupError || capabilityError || scanError || gateBlockReason ? (
-                <div className="security-gate-message" role="status">
-                  <span className="security-gate-mark" aria-hidden="true">
-                    !
+          {scans.length === 0 ? (
+            !scanning ? (
+              <div className="security-zero-scan">
+                <div className="security-zero-head">
+                  <span className="security-empty-reticle" aria-hidden="true">
+                    ⌖
                   </span>
-                  <div className="security-gate-body">
-                    <strong>
-                      {setupError || capabilityError
-                        ? "Security setup failed"
-                        : scanError
-                          ? "Security scan failed"
-                          : "Scan gate closed"}
-                    </strong>
+                  <div>
+                    <span className="eyebrow">01 / READY FOR BASELINE</span>
+                    <h2>No scans recorded for {project.name}</h2>
                     <p>
-                      {setupError ??
-                        capabilityError ??
-                        scanError ??
-                        gateBlockReason}
+                      Selected scope: <strong>{activeScopeMeta?.title}</strong>{" "}
+                      — {activeScopeMeta?.description}
                     </p>
-                    {capabilities?.databaseAvailable === false ? (
-                      <small>
-                        Vulnerability data is not downloaded. Laplace will not
-                        fetch it without your approval.
-                      </small>
-                    ) : null}
                   </div>
-                  {(!workspaceTrusted ||
-                    capabilities?.trustRequired === true) &&
-                  !setupError &&
-                  !capabilityError ? (
+                  {canRunScan ? (
                     <button
                       type="button"
-                      className="security-secondary-button security-trust-button"
-                      disabled={setupAction !== null || loading}
-                      onClick={() => void handleTrustProject()}
+                      className="button button-primary anime-cta-chamfer"
+                      onClick={() => void handleRunScan()}
                     >
-                      {setupAction === "trust" ? "Trusting…" : "Trust project"}
+                      Run standard scan ↗
                     </button>
                   ) : null}
                 </div>
-              ) : null}
-
-              {capabilities?.platformSupported && scannersMissing ? (
-                <div className="security-setup-row">
-                  <div>
-                    <strong>Install verified scanner tools</strong>
+                <div className="security-zero-pillars">
+                  <div className="security-zero-pillar">
+                    <span>01 BOUNDED SNAPSHOT</span>
                     <p>
-                      Downloads Opengrep 2.0.0 and Trivy 0.76.2 from official
-                      releases (~225 MiB), verifies pinned SHA-256 checksums,
-                      and stores them locally. Opengrep is LGPL-2.1 and Trivy is
-                      Apache-2.0. No project files are uploaded or scanned.
+                      Scans saved files only; excludes Git-ignored output,
+                      symlinks, submodules, and oversized assets.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="security-secondary-button"
-                    disabled={setupAction !== null || loading}
-                    onClick={() => void runSetup("scanners")}
-                  >
-                    {setupAction === "scanners"
-                      ? "Installing…"
-                      : "Download tools"}
-                  </button>
-                </div>
-              ) : null}
-
-              {capabilities?.platformSupported &&
-              capabilities.opengrep.status === "available" &&
-              capabilities.trivy.status === "available" &&
-              !capabilities.databaseAvailable ? (
-                <div className="security-setup-row">
-                  <div>
-                    <strong>Vulnerability database not installed</strong>
+                  <div className="security-zero-pillar">
+                    <span>02 OFFLINE ENGINES</span>
                     <p>
-                      Downloads Trivy’s official vulnerability database (~138
-                      MiB transfer; about 1.7 GiB local storage). This action
-                      does not scan the project.
+                      Opengrep SAST + Trivy lockfiles, redacted secrets, and
+                      configs run offline with zero upload.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className="security-secondary-button"
-                    disabled={setupAction !== null || loading}
-                    onClick={() => void runSetup("database")}
-                  >
-                    {setupAction === "database"
-                      ? "Downloading…"
-                      : "Download database"}
-                  </button>
+                  <div className="security-zero-pillar is-rook">
+                    <span>03 ISOLATED ROOK REVIEW</span>
+                    <p>
+                      Optional AI triage runs in an isolated empty directory
+                      receiving only the findings and excerpts you approve.
+                    </p>
+                  </div>
                 </div>
-              ) : null}
-
-              <div className="security-action-row">
-                <button
-                  type="button"
-                  className="anime-cta-chamfer security-run-button"
-                  disabled={!canRunScan}
-                  title={gateBlockReason ?? "Start isolated snapshot scan"}
-                  onClick={() => void handleRunScan()}
-                >
-                  {scanning ? "Scanning snapshot…" : "Run standard scan"}{" "}
-                  <span aria-hidden="true">↗</span>
-                </button>
-                <span className="security-hint">
-                  {canRunScan
-                    ? "Runs offline against a bounded temporary snapshot."
-                    : (gateBlockReason ?? "Checking scan capabilities…")}
-                </span>
               </div>
-
-              {scans.length > 0 ? (
-                <div className="security-history-bar">
-                  <label className="security-history-select">
-                    <span>REPORT HISTORY</span>
-                    <select
-                      aria-label="Scan history"
-                      value={activeScan?.scanId ?? ""}
-                      onChange={(event) => setActiveScanId(event.target.value)}
-                    >
-                      {scans.map((item) => (
-                        <option key={item.scanId} value={item.scanId}>
-                          {formatScopeLabel(item.scope)} · {item.lifecycle} ·{" "}
-                          {new Date(item.completedAt).toLocaleString()} (
-                          {item.fileCount} files)
-                        </option>
-                      ))}
-                    </select>
+            ) : null
+          ) : (
+            <div className="security-results-shell">
+              <div className="security-telemetry-bar">
+                <div className="security-history-wrap">
+                  <label
+                    htmlFor={`${baseId}-history`}
+                    className="security-field-label"
+                  >
+                    RUN
                   </label>
-                  {activeScan && activeScan.lifecycle === "completed" ? (
+                  <select
+                    id={`${baseId}-history`}
+                    aria-label="Scan history"
+                    className="security-select"
+                    value={activeScan?.scanId ?? ""}
+                    onChange={(event) => setActiveScanId(event.target.value)}
+                  >
+                    {scans.map((item) => (
+                      <option key={item.scanId} value={item.scanId}>
+                        {formatScopeLabel(item.scope)} · {item.lifecycle} ·{" "}
+                        {new Date(item.completedAt).toLocaleString()} (
+                        {item.fileCount} files)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {activeScan && activeScan.lifecycle === "completed" ? (
+                  <>
+                    <div className="security-coverage-chips">
+                      <span className="security-chip">
+                        {activeScan.fileCount} files ·{" "}
+                        {formatBytes(activeScan.totalBytes)}
+                        {activeScan.baselineFileCount > 0
+                          ? ` (${activeScan.baselineFileCount} baseline)`
+                          : ""}
+                      </span>
+                      <span className="security-chip is-mono">
+                        {activeScan.baselineRef
+                          ? `${shortRef(activeScan.baselineRef)} → ${shortRef(activeScan.targetRef)}`
+                          : shortRef(activeScan.targetRef)}
+                      </span>
+                      <span
+                        className="security-chip is-mono"
+                        title="Snapshot SHA-256 prefix"
+                      >
+                        #{activeScan.snapshotDigest.slice(0, 10) || "n/a"}
+                      </span>
+                      <span className="security-chip">
+                        LGPL-2.1
+                        {capabilities?.opengrepLicenseAvailable ? " ✓" : ""} ·
+                        Apache-2.0
+                        {capabilities?.trivyLicenseAvailable ? " ✓" : ""}
+                      </span>
+                      {allWarnings.length > 0 ? (
+                        <button
+                          type="button"
+                          className={`security-chip security-warning-chip${warningsExpanded ? " is-active" : ""}`}
+                          aria-expanded={warningsExpanded}
+                          onClick={() => setWarningsExpanded((v) => !v)}
+                        >
+                          ! {allWarnings.length} notice
+                          {allWarnings.length === 1 ? "" : "s"}
+                        </button>
+                      ) : null}
+                    </div>
+
                     <div className="security-export-actions">
                       <button
                         type="button"
-                        className="security-secondary-button"
+                        className="button button-quiet security-compact-btn"
                         onClick={handleExportJson}
                       >
                         Export JSON
                       </button>
                       <button
                         type="button"
-                        className="security-secondary-button"
+                        className="button button-quiet security-compact-btn"
                         onClick={() => void handleCopyMarkdown()}
                       >
                         Copy Markdown
                       </button>
                     </div>
-                  ) : null}
-                </div>
+                  </>
+                ) : null}
+              </div>
+
+              {warningsExpanded && allWarnings.length > 0 ? (
+                <ul className="security-warnings-drawer">
+                  {allWarnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
               ) : null}
 
               {exportNotice ? (
@@ -857,497 +1083,890 @@ export function SecurityScreen({
                 </p>
               ) : null}
 
-              {activeScan ? (
-                activeScan.lifecycle === "failed" ? (
-                  <div className="security-gate-message" role="status">
-                    <span className="security-gate-mark" aria-hidden="true">
-                      !
-                    </span>
-                    <div>
-                      <strong>
-                        {formatScopeLabel(activeScan.scope)} scan failed
-                      </strong>
-                      <p>
-                        {activeScan.errorMessage ??
-                          "The scan did not complete within safe limits."}
-                      </p>
-                    </div>
+              {activeScan?.lifecycle === "failed" ? (
+                <div className="security-gate-card is-error" role="status">
+                  <span className="security-gate-mark" aria-hidden="true">
+                    !
+                  </span>
+                  <div className="security-gate-body">
+                    <strong>
+                      {formatScopeLabel(activeScan.scope)} scan failed
+                    </strong>
+                    <p>
+                      {activeScan.errorMessage ??
+                        "The scan did not complete within safe limits."}
+                    </p>
                   </div>
-                ) : (
-                  <div className="security-results-section">
-                    <div className="security-coverage-box">
-                      <div className="security-coverage-grid">
-                        <div>
-                          <span>COVERAGE</span>
-                          <strong>
-                            {activeScan.fileCount} target files (
-                            {formatBytes(activeScan.totalBytes)})
-                            {activeScan.baselineFileCount > 0
-                              ? ` · ${activeScan.baselineFileCount} baseline`
-                              : ""}
-                          </strong>
-                        </div>
-                        <div>
-                          <span>COMPARISON</span>
-                          <strong>
-                            {activeScan.baselineRef
-                              ? `${shortRef(activeScan.baselineRef)} -> ${shortRef(activeScan.targetRef)}`
-                              : shortRef(activeScan.targetRef)}
-                          </strong>
-                        </div>
-                        <div>
-                          <span>SNAPSHOT DIGEST</span>
-                          <strong className="security-mono">
-                            {activeScan.snapshotDigest.slice(0, 12) || "n/a"}
-                          </strong>
-                        </div>
-                        <div>
-                          <span>LICENSES</span>
-                          <strong>
-                            Opengrep LGPL-2.1
-                            {capabilities?.opengrepLicenseAvailable
-                              ? " ✓"
-                              : ""}{" "}
-                            · Trivy Apache-2.0
-                            {capabilities?.trivyLicenseAvailable ? " ✓" : ""}
-                          </strong>
-                        </div>
-                      </div>
-                      {allWarnings.length > 0 ? (
-                        <ul className="security-coverage-warnings">
-                          {allWarnings.map((warning) => (
-                            <li key={warning}>{warning}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </div>
-
-                    <div className="security-summary-strip">
-                      <div className="security-summary-card">
-                        <span>SCANNER HIGHEST</span>
-                        <strong
-                          className={`security-sev-text is-${summary.scanner.highestSeverity}`}
+                </div>
+              ) : activeScan ? (
+                <>
+                  <div className="security-kpi-filter-row">
+                    <div
+                      className="security-severity-strip"
+                      role="group"
+                      aria-label="Filter by severity"
+                    >
+                      <button
+                        type="button"
+                        className={`security-sev-pill${severityFilter === "all" && classificationFilter === "all" ? " is-active" : ""}`}
+                        onClick={() => {
+                          setSeverityFilter("all");
+                          setClassificationFilter("all");
+                        }}
+                      >
+                        <span>All</span>
+                        <strong>{totalScannerFindings}</strong>
+                      </button>
+                      {SEVERITY_PILLS.map((pill) => {
+                        const count = summary.scanner.severityCounts[pill.id];
+                        const active = severityFilter === pill.id;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            className={`security-sev-pill is-${pill.id}${active ? " is-active" : ""}`}
+                            aria-pressed={active}
+                            onClick={() =>
+                              setSeverityFilter((prev) =>
+                                prev === pill.id ? "all" : pill.id,
+                              )
+                            }
+                          >
+                            <span>{pill.label}</span>
+                            <strong>{count}</strong>
+                          </button>
+                        );
+                      })}
+                      {(activeScan.scope !== "full" ||
+                        summary.scanner.introducedCount > 0) && (
+                        <button
+                          type="button"
+                          className={`security-sev-pill is-introduced${classificationFilter === "introduced" ? " is-active" : ""}`}
+                          aria-pressed={classificationFilter === "introduced"}
+                          onClick={() =>
+                            setClassificationFilter((prev) =>
+                              prev === "introduced" ? "all" : "introduced",
+                            )
+                          }
                         >
-                          {summary.scanner.highestSeverity.toUpperCase()}
-                        </strong>
-                        <small>
-                          C:{summary.scanner.severityCounts.critical} · H:
-                          {summary.scanner.severityCounts.high} · M:
-                          {summary.scanner.severityCounts.medium} · L:
-                          {summary.scanner.severityCounts.low} · U:
-                          {summary.scanner.unratedCount}
-                        </small>
-                      </div>
-                      <div className="security-summary-card">
-                        <span>INTRODUCED</span>
-                        <strong>{summary.scanner.introducedCount}</strong>
-                        <small>
-                          {activeScan.scope === "full"
-                            ? "Full baseline scan"
-                            : "New vs comparison baseline"}
-                        </small>
-                      </div>
-                      <div className="security-summary-card is-rook">
-                        <span>ROOK REVIEW</span>
-                        <strong>
-                          {summary.rook.confirmedCount} confirmed ·{" "}
-                          {summary.rook.unverifiedCount} unverified
-                        </strong>
-                        <small>Kept separate from scanner ratings</small>
-                      </div>
+                          <span>Introduced</span>
+                          <strong>{summary.scanner.introducedCount}</strong>
+                        </button>
+                      )}
                     </div>
 
-                    <div className="security-filter-bar">
-                      <select
-                        aria-label="Filter by origin"
-                        value={originFilter}
-                        onChange={(event) =>
-                          setOriginFilter(
-                            event.target.value as typeof originFilter,
-                          )
-                        }
-                      >
-                        <option value="all">All origins</option>
-                        <option value="scanner">Scanner only</option>
-                        <option value="rook_review">Rook review only</option>
-                      </select>
-                      <select
-                        aria-label="Filter by classification"
-                        value={classificationFilter}
-                        onChange={(event) =>
-                          setClassificationFilter(
-                            event.target.value as typeof classificationFilter,
-                          )
-                        }
-                      >
-                        <option value="all">All changes</option>
-                        <option value="introduced">Introduced</option>
-                        <option value="existing">Existing</option>
-                        <option value="resolved">Resolved</option>
-                      </select>
-                      <select
-                        aria-label="Filter by severity"
-                        value={severityFilter}
-                        onChange={(event) =>
-                          setSeverityFilter(
-                            event.target.value as typeof severityFilter,
-                          )
-                        }
-                      >
-                        <option value="all">All severities</option>
-                        <option value="critical">Critical</option>
-                        <option value="high">High</option>
-                        <option value="medium">Medium</option>
-                        <option value="low">Low</option>
-                        <option value="informational">Informational</option>
-                        <option value="unknown">Unrated</option>
-                      </select>
-                      <select
-                        aria-label="Filter by category"
-                        value={categoryFilter}
-                        onChange={(event) =>
-                          setCategoryFilter(
-                            event.target.value as typeof categoryFilter,
-                          )
-                        }
-                      >
-                        <option value="all">All categories</option>
-                        <option value="source">Source</option>
-                        <option value="dependency">Dependency</option>
-                        <option value="secret">Secret</option>
-                        <option value="configuration">Configuration</option>
-                      </select>
-                    </div>
+                    <button
+                      type="button"
+                      className={`security-rook-kpi${inspectorTab === "review" ? " is-active" : ""}`}
+                      onClick={() => setInspectorTab("review")}
+                    >
+                      <span className="security-rook-kpi-head">
+                        <span aria-hidden="true">◈</span> ROOK REVIEW
+                      </span>
+                      <strong>
+                        {summary.rook.confirmedCount} confirmed ·{" "}
+                        {summary.rook.unverifiedCount} pending
+                      </strong>
+                    </button>
+                  </div>
 
-                    {filteredFindings.length === 0 ? (
-                      <div className="security-empty-findings">
-                        <strong>
-                          {findings.length === 0
-                            ? "No findings detected in verified coverage"
-                            : "No findings match the selected filters"}
-                        </strong>
-                        <p>
-                          {findings.length === 0
-                            ? "Opengrep and offline Trivy completed with zero matches across the scanned snapshot."
-                            : "Adjust the origin, change, severity, or category filters above."}
-                        </p>
+                  <div className="security-filter-toolbar">
+                    <div className="security-search-wrap">
+                      <label
+                        htmlFor={`${baseId}-search`}
+                        className="visually-hidden"
+                      >
+                        Search findings
+                      </label>
+                      <input
+                        id={`${baseId}-search`}
+                        type="search"
+                        className="security-search-input"
+                        placeholder="Filter by file, rule, CVE, or package…"
+                        value={searchQuery}
+                        onChange={(event) => setSearchQuery(event.target.value)}
+                      />
+                    </div>
+                    <select
+                      aria-label="Filter by origin"
+                      className="security-select"
+                      value={originFilter}
+                      onChange={(event) =>
+                        setOriginFilter(
+                          event.target.value as typeof originFilter,
+                        )
+                      }
+                    >
+                      <option value="all">All origins</option>
+                      <option value="scanner">Scanner only</option>
+                      <option value="rook_review">Rook review only</option>
+                    </select>
+                    <select
+                      aria-label="Filter by classification"
+                      className="security-select"
+                      value={classificationFilter}
+                      onChange={(event) =>
+                        setClassificationFilter(
+                          event.target.value as typeof classificationFilter,
+                        )
+                      }
+                    >
+                      <option value="all">All changes</option>
+                      <option value="introduced">Introduced</option>
+                      <option value="existing">Existing</option>
+                      <option value="resolved">Resolved</option>
+                    </select>
+                    <select
+                      aria-label="Filter by category"
+                      className="security-select"
+                      value={categoryFilter}
+                      onChange={(event) =>
+                        setCategoryFilter(
+                          event.target.value as typeof categoryFilter,
+                        )
+                      }
+                    >
+                      <option value="all">All categories</option>
+                      <option value="source">Source</option>
+                      <option value="dependency">Dependency</option>
+                      <option value="secret">Secret</option>
+                      <option value="configuration">Configuration</option>
+                    </select>
+                    {hasActiveFilters ? (
+                      <button
+                        type="button"
+                        className="button button-quiet security-compact-btn"
+                        onClick={resetAllFilters}
+                      >
+                        Reset
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div className="security-split-workbench">
+                    <div className="security-queue-pane">
+                      <div className="security-queue-head">
+                        <span>
+                          {filteredFindings.length} of {findings.length} finding
+                          {findings.length === 1 ? "" : "s"}
+                        </span>
+                        {visibleScannerIds.length > 0 ? (
+                          <button
+                            type="button"
+                            className="security-text-action"
+                            onClick={() => {
+                              if (allVisibleSelected) {
+                                setSelectedForReview((prev) =>
+                                  prev.filter(
+                                    (id) => !visibleScannerIds.includes(id),
+                                  ),
+                                );
+                              } else {
+                                setSelectedForReview((prev) => [
+                                  ...new Set([...prev, ...visibleScannerIds]),
+                                ]);
+                              }
+                            }}
+                          >
+                            {allVisibleSelected
+                              ? "Clear visible for Rook"
+                              : "Select visible for Rook"}
+                          </button>
+                        ) : null}
                       </div>
-                    ) : (
-                      <ul className="security-finding-list">
-                        {filteredFindings.map((finding) => {
-                          const selected = selectedForReview.includes(
-                            finding.id,
-                          );
-                          const assessment = reviewAssessments[finding.id];
-                          return (
-                            <li
-                              key={finding.id}
-                              className="security-finding-card"
+
+                      {filteredFindings.length === 0 ? (
+                        <div className="security-empty-findings">
+                          <strong>
+                            {findings.length === 0
+                              ? "No findings detected in verified coverage"
+                              : "No findings match the current filters"}
+                          </strong>
+                          <p>
+                            {findings.length === 0
+                              ? "Opengrep and offline Trivy completed with zero matches across the scanned snapshot."
+                              : "Clear search text or reset filters to see the full report."}
+                          </p>
+                          {hasActiveFilters ? (
+                            <button
+                              type="button"
+                              className="button button-quiet security-compact-btn"
+                              onClick={resetAllFilters}
                             >
-                              <div className="security-finding-head">
-                                <div className="security-finding-badges">
-                                  <span
-                                    className={`security-sev-badge is-${finding.severity}`}
+                              Reset filters
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <ul className="security-queue-list">
+                          {filteredFindings.map((finding) => {
+                            const isActive = selectedFinding?.id === finding.id;
+                            const isChecked = selectedForReview.includes(
+                              finding.id,
+                            );
+                            const hasAssessment = Boolean(
+                              reviewAssessments[finding.id],
+                            );
+                            const locationText = formatLocation(finding);
+                            return (
+                              <li
+                                key={finding.id}
+                                className={`security-queue-item is-sev-${finding.severity}${isActive ? " is-selected" : ""}`}
+                              >
+                                <div className="security-queue-row-top">
+                                  <button
+                                    type="button"
+                                    className="security-queue-select-btn"
+                                    aria-current={isActive ? "true" : undefined}
+                                    onClick={() => {
+                                      setSelectedFindingId(finding.id);
+                                      setInspectorTab("detail");
+                                    }}
                                   >
-                                    {finding.severity.toUpperCase()}
-                                  </span>
-                                  <span className="security-tag">
-                                    {finding.origin === "rook_review"
-                                      ? "ROOK REVIEW"
-                                      : finding.engine.toUpperCase()}
-                                  </span>
-                                  <span
-                                    className={`security-tag is-class-${finding.classification}`}
-                                  >
-                                    {finding.classification.toUpperCase()}
-                                  </span>
-                                  <span className="security-tag">
-                                    {formatVerification(finding.verification)}
-                                  </span>
-                                  {finding.secretRedacted ? (
-                                    <span className="security-tag is-redacted">
-                                      VALUE REDACTED
+                                    <span className="security-queue-badges">
+                                      <span
+                                        className={`security-sev-badge is-${finding.severity}`}
+                                      >
+                                        {finding.severity.toUpperCase()}
+                                      </span>
+                                      <span className="security-tag">
+                                        {finding.origin === "rook_review"
+                                          ? "ROOK"
+                                          : finding.engine.toUpperCase()}
+                                      </span>
+                                      {finding.classification !== "existing" ? (
+                                        <span
+                                          className={`security-tag is-class-${finding.classification}`}
+                                        >
+                                          {finding.classification.toUpperCase()}
+                                        </span>
+                                      ) : null}
+                                      {finding.verification !==
+                                      "scanner_reported" ? (
+                                        <span
+                                          className={`security-tag is-verify-${finding.verification}`}
+                                        >
+                                          {formatVerification(
+                                            finding.verification,
+                                          )}
+                                        </span>
+                                      ) : null}
+                                      {hasAssessment ? (
+                                        <span className="security-tag is-rook">
+                                          ROOK NOTE
+                                        </span>
+                                      ) : null}
                                     </span>
+                                    <span className="security-queue-title">
+                                      {finding.title}
+                                    </span>
+                                    <span className="security-queue-meta">
+                                      {locationText}
+                                    </span>
+                                  </button>
+
+                                  {finding.origin === "scanner" ? (
+                                    <label
+                                      className="security-queue-check"
+                                      title="Include in Rook Deep Review"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`Include ${finding.title} in Deep Review`}
+                                        checked={isChecked}
+                                        onChange={(event) =>
+                                          toggleFindingSelection(
+                                            finding.id,
+                                            event.target.checked,
+                                          )
+                                        }
+                                      />
+                                    </label>
                                   ) : null}
                                 </div>
-                                {finding.origin === "scanner" ? (
-                                  <label className="security-review-checkbox">
-                                    <input
-                                      type="checkbox"
-                                      checked={selected}
-                                      onChange={(event) => {
-                                        setSelectedForReview((prev) =>
-                                          event.target.checked
-                                            ? [...prev, finding.id]
-                                            : prev.filter(
-                                                (id) => id !== finding.id,
-                                              ),
-                                        );
-                                      }}
-                                    />
-                                    <span>Include in Deep Review</span>
-                                  </label>
-                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+
+                    <aside
+                      className="security-inspector-pane"
+                      aria-label="Security inspector"
+                    >
+                      <div
+                        className="security-inspector-tabs"
+                        role="tablist"
+                        aria-label="Inspector sections"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          id={`${baseId}-tab-detail`}
+                          aria-selected={inspectorTab === "detail"}
+                          aria-controls={`${baseId}-panel-detail`}
+                          className={`security-inspector-tab${inspectorTab === "detail" ? " is-active" : ""}`}
+                          onClick={() => setInspectorTab("detail")}
+                        >
+                          Finding detail
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          id={`${baseId}-tab-review`}
+                          aria-selected={inspectorTab === "review"}
+                          aria-controls={`${baseId}-panel-review`}
+                          className={`security-inspector-tab is-rook${inspectorTab === "review" ? " is-active" : ""}`}
+                          onClick={() => setInspectorTab("review")}
+                        >
+                          <span>Deep Review</span>
+                          <span className="security-tab-pill">
+                            {selectedForReview.length}
+                          </span>
+                        </button>
+                      </div>
+
+                      {inspectorTab === "detail" ? (
+                        <div
+                          id={`${baseId}-panel-detail`}
+                          role="tabpanel"
+                          aria-labelledby={`${baseId}-tab-detail`}
+                          className="security-inspector-body"
+                        >
+                          {selectedFinding ? (
+                            <>
+                              <div className="security-detail-head">
+                                <div className="security-finding-badges">
+                                  <span
+                                    className={`security-sev-badge is-${selectedFinding.severity}`}
+                                  >
+                                    {selectedFinding.severity.toUpperCase()}
+                                  </span>
+                                  <span className="security-tag">
+                                    {selectedFinding.origin === "rook_review"
+                                      ? "ROOK REVIEW"
+                                      : selectedFinding.engine.toUpperCase()}
+                                  </span>
+                                  <span
+                                    className={`security-tag is-class-${selectedFinding.classification}`}
+                                  >
+                                    {selectedFinding.classification.toUpperCase()}
+                                  </span>
+                                  <span
+                                    className={`security-tag is-verify-${selectedFinding.verification}`}
+                                  >
+                                    {formatVerification(
+                                      selectedFinding.verification,
+                                    )}
+                                  </span>
+                                </div>
+                                <h2 className="security-detail-title">
+                                  {selectedFinding.title}
+                                </h2>
                               </div>
 
-                              <h3 className="security-finding-title">
-                                {finding.title}
-                              </h3>
+                              <dl className="security-detail-grid">
+                                <div>
+                                  <dt>RULE</dt>
+                                  <dd>{selectedFinding.ruleId}</dd>
+                                </div>
+                                <div>
+                                  <dt>CATEGORY</dt>
+                                  <dd>{selectedFinding.category}</dd>
+                                </div>
+                                {selectedFinding.path ? (
+                                  <div className="is-wide">
+                                    <dt>LOCATION</dt>
+                                    <dd>
+                                      {selectedFinding.path}
+                                      {selectedFinding.startLine
+                                        ? `:${selectedFinding.startLine}`
+                                        : ""}
+                                      {selectedFinding.endLine &&
+                                      selectedFinding.endLine !==
+                                        selectedFinding.startLine
+                                        ? `-${selectedFinding.endLine}`
+                                        : ""}
+                                    </dd>
+                                  </div>
+                                ) : null}
+                                {selectedFinding.package ? (
+                                  <div className="is-wide">
+                                    <dt>PACKAGE</dt>
+                                    <dd>
+                                      {selectedFinding.package.name}
+                                      {selectedFinding.package.installedVersion
+                                        ? `@${selectedFinding.package.installedVersion}`
+                                        : ""}
+                                      {selectedFinding.package.fixedVersion
+                                        ? ` → fix ${selectedFinding.package.fixedVersion}`
+                                        : ""}
+                                    </dd>
+                                  </div>
+                                ) : null}
+                                {selectedFinding.cve ? (
+                                  <div>
+                                    <dt>ADVISORY</dt>
+                                    <dd>{selectedFinding.cve}</dd>
+                                  </div>
+                                ) : null}
+                                {selectedFinding.cvss ? (
+                                  <div>
+                                    <dt>CVSS</dt>
+                                    <dd>
+                                      {selectedFinding.cvss.score.toFixed(1)} (
+                                      {selectedFinding.cvss.source ?? "n/a"})
+                                    </dd>
+                                  </div>
+                                ) : null}
+                              </dl>
 
-                              <div className="security-finding-meta">
-                                <span>{finding.ruleId}</span>
-                                {finding.path ? (
-                                  <span>
-                                    {finding.path}
-                                    {finding.startLine
-                                      ? `:${finding.startLine}`
-                                      : ""}
-                                    {finding.endLine &&
-                                    finding.endLine !== finding.startLine
-                                      ? `-${finding.endLine}`
-                                      : ""}
-                                  </span>
-                                ) : null}
-                                {finding.package ? (
-                                  <span>
-                                    {finding.package.name}
-                                    {finding.package.installedVersion
-                                      ? `@${finding.package.installedVersion}`
-                                      : ""}
-                                    {finding.package.fixedVersion
-                                      ? ` -> fix ${finding.package.fixedVersion}`
-                                      : ""}
-                                  </span>
-                                ) : null}
-                                {finding.cvss ? (
-                                  <span>
-                                    CVSS {finding.cvss.score.toFixed(1)} (
-                                    {finding.cvss.source ?? "n/a"})
-                                  </span>
-                                ) : null}
-                              </div>
-
-                              {assessment ? (
-                                <div className="security-finding-assessment">
-                                  <strong>
-                                    Rook assessment:{" "}
-                                    {assessment.verdict.replaceAll("_", " ")}
-                                  </strong>
-                                  <p>{assessment.rationale}</p>
+                              {selectedFinding.secretRedacted ? (
+                                <div className="security-redacted-note">
+                                  <strong>Secret value redacted</strong>
+                                  <p>
+                                    Matched secret contents stay out of report
+                                    exports and Rook context.
+                                  </p>
                                 </div>
                               ) : null}
 
-                              <div className="security-finding-actions">
-                                <button
-                                  type="button"
-                                  className="security-mini-button"
-                                  disabled={
-                                    finding.verification ===
-                                    "reviewer_confirmed"
-                                  }
-                                  onClick={() =>
-                                    void handleVerificationChange(
-                                      finding.id,
-                                      "reviewer_confirmed",
-                                    )
-                                  }
+                              {selectedAssessment ? (
+                                <div className="security-finding-assessment">
+                                  <strong>
+                                    Rook assessment ·{" "}
+                                    {selectedAssessment.verdict.replaceAll(
+                                      "_",
+                                      " ",
+                                    )}
+                                  </strong>
+                                  <p>{selectedAssessment.rationale}</p>
+                                </div>
+                              ) : null}
+
+                              <div className="security-detail-section">
+                                <span className="security-field-label">
+                                  DEVELOPER VERIFICATION
+                                </span>
+                                <div
+                                  className="security-verify-group"
+                                  role="group"
+                                  aria-label="Finding verification status"
                                 >
-                                  Confirm
-                                </button>
-                                <button
-                                  type="button"
-                                  className="security-mini-button"
-                                  disabled={finding.verification === "disputed"}
-                                  onClick={() =>
-                                    void handleVerificationChange(
-                                      finding.id,
-                                      "disputed",
-                                    )
-                                  }
-                                >
-                                  Dispute
-                                </button>
-                                <button
-                                  type="button"
-                                  className="security-mini-button"
-                                  onClick={() =>
-                                    void handleVerificationChange(
-                                      finding.id,
-                                      finding.origin === "rook_review"
-                                        ? "needs_review"
-                                        : "scanner_reported",
-                                    )
-                                  }
-                                >
-                                  Reset
-                                </button>
-                                {finding.path &&
-                                !finding.secretRedacted &&
-                                finding.origin === "scanner" ? (
                                   <button
                                     type="button"
-                                    className="security-mini-button"
+                                    className={`security-verify-btn${selectedFinding.verification === "reviewer_confirmed" ? " is-active is-confirm" : ""}`}
+                                    aria-pressed={
+                                      selectedFinding.verification ===
+                                      "reviewer_confirmed"
+                                    }
                                     onClick={() =>
-                                      void handleAttachExcerpt(finding)
+                                      void handleVerificationChange(
+                                        selectedFinding.id,
+                                        "reviewer_confirmed",
+                                      )
                                     }
                                   >
-                                    + Attach excerpt for Rook
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`security-verify-btn${selectedFinding.verification === "disputed" ? " is-active is-dispute" : ""}`}
+                                    aria-pressed={
+                                      selectedFinding.verification ===
+                                      "disputed"
+                                    }
+                                    onClick={() =>
+                                      void handleVerificationChange(
+                                        selectedFinding.id,
+                                        "disputed",
+                                      )
+                                    }
+                                  >
+                                    Dispute
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="security-verify-btn"
+                                    onClick={() =>
+                                      void handleVerificationChange(
+                                        selectedFinding.id,
+                                        selectedFinding.origin === "rook_review"
+                                          ? "needs_review"
+                                          : "scanner_reported",
+                                      )
+                                    }
+                                  >
+                                    Reset
+                                  </button>
+                                </div>
+                              </div>
+
+                              {selectedFinding.origin === "scanner" ? (
+                                <div className="security-detail-section">
+                                  <span className="security-field-label">
+                                    ROOK CONTEXT PREPARATION
+                                  </span>
+                                  <div className="security-detail-review-actions">
+                                    <label className="security-review-checkbox">
+                                      <input
+                                        type="checkbox"
+                                        checked={selectedForReview.includes(
+                                          selectedFinding.id,
+                                        )}
+                                        onChange={(event) =>
+                                          toggleFindingSelection(
+                                            selectedFinding.id,
+                                            event.target.checked,
+                                          )
+                                        }
+                                      />
+                                      <span>Include in Deep Review</span>
+                                    </label>
+                                    {selectedFinding.path &&
+                                    !selectedFinding.secretRedacted ? (
+                                      <button
+                                        type="button"
+                                        className="button button-quiet security-compact-btn"
+                                        disabled={Boolean(
+                                          selectedAttachedSnippet,
+                                        )}
+                                        onClick={() =>
+                                          void handleAttachExcerpt(
+                                            selectedFinding,
+                                          )
+                                        }
+                                      >
+                                        {selectedAttachedSnippet
+                                          ? "Excerpt attached ✓"
+                                          : "+ Attach excerpt for Rook"}
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                  {selectedAttachedSnippet ? (
+                                    <pre className="security-context-preview">
+                                      {`// ${selectedAttachedSnippet.path}:${selectedAttachedSnippet.startLine}-${selectedAttachedSnippet.endLine}\n${selectedAttachedSnippet.excerpt}`}
+                                    </pre>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </>
+                          ) : (
+                            <div className="security-inspector-empty">
+                              <strong>Select a finding to inspect</strong>
+                              <p>
+                                Review evidence, verify findings, or prepare
+                                snippets for isolated Deep Review.
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          id={`${baseId}-panel-review`}
+                          role="tabpanel"
+                          aria-labelledby={`${baseId}-tab-review`}
+                          className="security-inspector-body"
+                        >
+                          <div className="security-review-head">
+                            <div>
+                              <span className="security-field-label is-cyan">
+                                ISOLATED AI VERIFICATION
+                              </span>
+                              <h2>Deep Review with Rook</h2>
+                            </div>
+                            <span
+                              className="security-rook-mark"
+                              aria-hidden="true"
+                            >
+                              R
+                            </span>
+                          </div>
+
+                          <p className="security-review-copy">
+                            Challenge likely false positives and inspect
+                            contextual risks strictly from the JSON payload you
+                            approve below.
+                          </p>
+
+                          <div
+                            className={`security-review-locked${rookReady ? " is-verified" : ""}`}
+                          >
+                            <span
+                              className="security-lock-glyph"
+                              aria-hidden="true"
+                            >
+                              {rookReady ? "◆" : "◈"}
+                            </span>
+                            <div>
+                              <strong>
+                                {rookReady
+                                  ? "Isolated review runtime verified"
+                                  : "Restricted review runtime unavailable"}
+                              </strong>
+                              <p>
+                                {rookReady
+                                  ? "Ephemeral Ask mode in an isolated empty directory; no shell, edit, or workspace reads."
+                                  : (capabilities?.rookReason ??
+                                    "Configure a Rook runtime in Settings before running Deep Review.")}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="security-review-controls">
+                            <div className="security-review-stats">
+                              <span>
+                                {selectedForReview.length} finding
+                                {selectedForReview.length === 1
+                                  ? ""
+                                  : "s"} · {approvedSnippets.length} excerpt
+                                {approvedSnippets.length === 1 ? "" : "s"}
+                              </span>
+                              <button
+                                type="button"
+                                className="security-text-action"
+                                onClick={() =>
+                                  setShowContextPreview((value) => !value)
+                                }
+                              >
+                                {showContextPreview
+                                  ? "Hide payload"
+                                  : "Preview context"}
+                              </button>
+                            </div>
+
+                            {approvedSnippets.length > 0 ? (
+                              <div className="security-snippet-chips">
+                                {approvedSnippets.map((snippet) => (
+                                  <span
+                                    key={`${snippet.path}:${snippet.startLine}`}
+                                    className="security-snippet-chip"
+                                  >
+                                    {snippet.path}:{snippet.startLine}-
+                                    {snippet.endLine}
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove ${snippet.path} excerpt`}
+                                      onClick={() =>
+                                        setApprovedSnippets((prev) =>
+                                          prev.filter(
+                                            (item) =>
+                                              !(
+                                                item.path === snippet.path &&
+                                                item.startLine ===
+                                                  snippet.startLine
+                                              ),
+                                          ),
+                                        )
+                                      }
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+
+                            {showContextPreview && approvedContext ? (
+                              <pre className="security-context-preview">
+                                {approvedContext.payload}
+                              </pre>
+                            ) : null}
+
+                            {reviewError ? (
+                              <p
+                                className="security-review-error"
+                                role="status"
+                              >
+                                {reviewError}
+                              </p>
+                            ) : null}
+
+                            {reviewSummary ? (
+                              <div className="security-review-summary">
+                                <strong>Latest Deep Review summary</strong>
+                                <p>{reviewSummary}</p>
+                                {summary.rook.unverifiedCount +
+                                  summary.rook.confirmedCount >
+                                0 ? (
+                                  <button
+                                    type="button"
+                                    className="security-text-action"
+                                    onClick={() =>
+                                      setOriginFilter("rook_review")
+                                    }
+                                  >
+                                    Filter Rook concerns →
                                   </button>
                                 ) : null}
                               </div>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
+                            ) : null}
+                          </div>
+
+                          <button
+                            type="button"
+                            className="button anime-cta-chamfer security-deep-cta"
+                            disabled={
+                              !rookReady ||
+                              activeScan.lifecycle !== "completed" ||
+                              reviewRunning ||
+                              (selectedForReview.length === 0 &&
+                                approvedSnippets.length === 0)
+                            }
+                            onClick={() => void handleRunDeepReview()}
+                          >
+                            {reviewRunning
+                              ? "Running isolated Deep Review…"
+                              : "Approve & run Deep Review ↗"}
+                          </button>
+                        </div>
+                      )}
+                    </aside>
                   </div>
-                )
+                </>
               ) : null}
-            </>
+            </div>
           )}
-        </section>
-
-        <aside
-          className="security-review-panel"
-          aria-labelledby="rook-review-title"
-        >
-          <div className="security-panel-heading">
-            <div>
-              <p className="security-kicker">02 / OPTIONAL REVIEW</p>
-              <h2 id="rook-review-title">Deep Review</h2>
-            </div>
-            <span className="security-rook-mark" aria-hidden="true">
-              R
-            </span>
-          </div>
-          <p className="security-review-copy">
-            Rook can investigate scanner evidence, challenge likely false
-            positives, and flag contextual risks scanners may miss.
-          </p>
-          <ul className="security-review-points">
-            <li>Separate AI observations from scanner findings</li>
-            <li>Review and approve the exact context before sending</li>
-            <li>Every new concern starts as needs verification</li>
-          </ul>
-
-          <div
-            className={`security-review-locked${rookReady ? " is-verified" : ""}`}
-          >
-            <span className="security-lock-glyph" aria-hidden="true">
-              {rookReady ? "◆" : "◈"}
-            </span>
-            <div>
-              <strong>
-                {rookReady
-                  ? "Isolated review runtime verified"
-                  : "Restricted review runtime unavailable"}
-              </strong>
-              <p>
-                {rookReady
-                  ? "Runs ephemeral Ask mode in an isolated empty directory with no shell, edit, or workspace file access outside approved context."
-                  : (capabilities?.rookReason ??
-                    "Configure a Rook runtime in Settings before running Deep Review.")}
-              </p>
-            </div>
-          </div>
-
-          {activeScan && activeScan.lifecycle === "completed" ? (
-            <div className="security-review-controls">
-              <div className="security-review-stats">
-                <span>
-                  {selectedForReview.length} finding
-                  {selectedForReview.length === 1 ? "" : "s"} selected ·{" "}
-                  {approvedSnippets.length} approved excerpt
-                  {approvedSnippets.length === 1 ? "" : "s"}
-                </span>
-                <button
-                  type="button"
-                  className="security-mini-button"
-                  onClick={() => setShowContextPreview((value) => !value)}
-                >
-                  {showContextPreview ? "Hide payload" : "Preview context"}
-                </button>
-              </div>
-
-              {approvedSnippets.length > 0 ? (
-                <div className="security-snippet-chips">
-                  {approvedSnippets.map((snippet) => (
-                    <span
-                      key={`${snippet.path}:${snippet.startLine}`}
-                      className="security-snippet-chip"
-                    >
-                      {snippet.path}:{snippet.startLine}-{snippet.endLine}
-                      <button
-                        type="button"
-                        aria-label={`Remove ${snippet.path} excerpt`}
-                        onClick={() =>
-                          setApprovedSnippets((prev) =>
-                            prev.filter(
-                              (item) =>
-                                !(
-                                  item.path === snippet.path &&
-                                  item.startLine === snippet.startLine
-                                ),
-                            ),
-                          )
-                        }
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-
-              {showContextPreview && approvedContext ? (
-                <pre className="security-context-preview">
-                  {approvedContext.payload}
-                </pre>
-              ) : null}
-
-              {reviewError ? (
-                <p className="security-review-error" role="status">
-                  {reviewError}
-                </p>
-              ) : null}
-
-              {reviewSummary ? (
-                <div className="security-review-summary">
-                  <strong>Latest Deep Review summary</strong>
-                  <p>{reviewSummary}</p>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          <button
-            type="button"
-            className="security-secondary-button"
-            disabled={
-              !rookReady ||
-              !activeScan ||
-              activeScan.lifecycle !== "completed" ||
-              reviewRunning ||
-              (selectedForReview.length === 0 && approvedSnippets.length === 0)
-            }
-            onClick={() => void handleRunDeepReview()}
-          >
-            {reviewRunning
-              ? "Running isolated Deep Review…"
-              : "Approve & run Deep Review"}{" "}
-            <span aria-hidden="true">↗</span>
-          </button>
-        </aside>
-      </div>
+        </>
+      )}
 
       <footer className="security-disclaimer">
         <span>DETECTION IS NOT CERTIFICATION</span>
         <p>
-          No findings means none were detected within the verified scan
-          coverage—not that the project is secure.
+          No findings means none were detected within verified coverage—not that
+          the project is secure.
         </p>
       </footer>
     </section>
+  );
+}
+
+function renderActionGate(input: {
+  setupError: string | null;
+  capabilityError: string | null;
+  scanError: string | null;
+  gateBlockReason: string | null;
+  needsTrust: boolean;
+  capabilities: SecurityCapabilities | null;
+  scannersMissing: boolean;
+  setupAction: "scanners" | "database" | "trust" | null;
+  loading: boolean;
+  onTrust: () => void;
+  onInstallScanners: () => void;
+  onDownloadDatabase: () => void;
+}) {
+  const {
+    setupError,
+    capabilityError,
+    scanError,
+    gateBlockReason,
+    needsTrust,
+    capabilities,
+    scannersMissing,
+    setupAction,
+    loading,
+    onTrust,
+    onInstallScanners,
+    onDownloadDatabase,
+  } = input;
+
+  if (!setupError && !capabilityError && !scanError && !gateBlockReason) {
+    return null;
+  }
+
+  let tone: "warn" | "setup" | "error" = "warn";
+  let title = "Scan gate closed";
+  let description = gateBlockReason ?? "";
+  let footnote: string | null = null;
+  let actionLabel: string | null = null;
+  let onAction: (() => void) | null = null;
+
+  if (setupError || capabilityError) {
+    tone = "error";
+    title = "Security setup failed";
+    description = setupError ?? capabilityError ?? "";
+  } else if (scanError) {
+    tone = "error";
+    title = "Security scan failed";
+    description = scanError;
+  } else if (needsTrust) {
+    tone = "warn";
+    title = "Trust required for local scanning";
+    description =
+      "Trust this workspace before Laplace runs offline Opengrep and Trivy against local snapshots.";
+    actionLabel = setupAction === "trust" ? "Trusting…" : "Trust project";
+    onAction = onTrust;
+  } else if (capabilities?.platformSupported && scannersMissing) {
+    tone = "setup";
+    title = "Install pinned scanner runtimes";
+    description =
+      "Downloads Opengrep 2.0.0 (LGPL-2.1) and Trivy 0.76.2 (Apache-2.0) (~225 MiB) from official releases and verifies pinned SHA-256 checksums.";
+    footnote = "No project files are uploaded or scanned during installation.";
+    actionLabel = setupAction === "scanners" ? "Installing…" : "Download tools";
+    onAction = onInstallScanners;
+  } else if (
+    capabilities?.platformSupported &&
+    capabilities.opengrep.status === "available" &&
+    capabilities.trivy.status === "available" &&
+    !capabilities.databaseAvailable
+  ) {
+    tone = "setup";
+    title = "Download offline vulnerability database";
+    description =
+      "Fetches Trivy’s official vulnerability DB (~138 MiB download; ~1.7 GiB local cache) for offline advisory matching.";
+    footnote = "Laplace never downloads vulnerability data automatically.";
+    actionLabel =
+      setupAction === "database" ? "Downloading…" : "Download database";
+    onAction = onDownloadDatabase;
+  }
+
+  return (
+    <div className={`security-gate-card is-${tone}`} role="status">
+      <span className="security-gate-mark" aria-hidden="true">
+        {tone === "setup" ? "↓" : "!"}
+      </span>
+      <div className="security-gate-body">
+        <strong>{title}</strong>
+        <p>{description}</p>
+        {footnote ? <small>{footnote}</small> : null}
+      </div>
+      {actionLabel && onAction ? (
+        <button
+          type="button"
+          className={`button anime-cta-chamfer security-gate-cta is-${tone}`}
+          disabled={setupAction !== null || loading}
+          onClick={onAction}
+        >
+          {actionLabel}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function EngineTile({
+  name,
+  detail,
+  ready,
+  accent = "green",
+}: {
+  name: string;
+  detail: string;
+  ready: boolean;
+  accent?: "green" | "cyan";
+}) {
+  return (
+    <div className={`security-engine-tile${ready ? " is-ready" : ""}`}>
+      <div className="security-engine-tile-head">
+        <span
+          className={`security-engine-led${ready ? ` is-ready is-${accent}` : ""}`}
+          aria-hidden="true"
+        />
+        <strong>{name}</strong>
+      </div>
+      <span>{detail}</span>
+    </div>
   );
 }
 
@@ -1367,7 +1986,7 @@ function formatScopeLabel(scope: SecurityScanScope): string {
 function formatVerification(verification: ReviewVerification): string {
   switch (verification) {
     case "scanner_reported":
-      return "SCANNER REPORTED";
+      return "SCANNER";
     case "needs_review":
       return "NEEDS REVIEW";
     case "reviewer_confirmed":
@@ -1375,6 +1994,23 @@ function formatVerification(verification: ReviewVerification): string {
     case "disputed":
       return "DISPUTED";
   }
+}
+
+function formatLocation(finding: SecurityFinding): string {
+  if (finding.path) {
+    const line = finding.startLine ? `:${finding.startLine}` : "";
+    return `${finding.path}${line}`;
+  }
+  if (finding.package) {
+    const version = finding.package.installedVersion
+      ? `@${finding.package.installedVersion}`
+      : "";
+    const fix = finding.package.fixedVersion
+      ? ` → ${finding.package.fixedVersion}`
+      : "";
+    return `${finding.package.name}${version}${fix}`;
+  }
+  return finding.ruleId;
 }
 
 function formatBytes(bytes: number): string {
@@ -1391,50 +2027,8 @@ function shortRef(value: string | null): string {
 function capabilityStatus(
   capability: SecurityCapabilities["opengrep"] | undefined,
 ): string {
-  if (!capability) return "Runtime status unavailable";
+  if (!capability) return "Unavailable";
   return capability.status === "available"
     ? "Installed"
     : (capability.reason ?? "Unavailable");
-}
-
-function EngineGate({
-  label,
-  status,
-  ready,
-}: {
-  label: string;
-  status: string;
-  ready: boolean;
-}) {
-  return (
-    <div className="security-engine-row">
-      <span
-        className={`security-engine-led${ready ? " is-ready" : ""}`}
-        aria-hidden="true"
-      />
-      <span className="security-engine-label">{label}</span>
-      <span className="security-engine-status">{status}</span>
-    </div>
-  );
-}
-
-function SecurityEmptyState({
-  index,
-  title,
-  description,
-}: {
-  index: string;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="security-empty-state">
-      <span className="security-empty-reticle" aria-hidden="true">
-        ⌖
-      </span>
-      <span className="security-kicker">{index}</span>
-      <h3>{title}</h3>
-      <p>{description}</p>
-    </div>
-  );
 }
