@@ -11,6 +11,7 @@ export interface QualityCapabilities {
   languages: string[];
   providers: QualityProvider[];
   truncated: boolean;
+  sourceDigest: string;
 }
 
 export interface QualityFinding {

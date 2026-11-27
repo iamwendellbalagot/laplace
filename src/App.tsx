@@ -3557,6 +3557,13 @@ export function App({ service, browserPreview = false }: AppProps) {
       );
     }
   } else if (page === "quality") {
+    const dirtyQualityDocs = activeProject
+      ? documents.filter(
+          (doc) =>
+            doc.projectId === activeProject.id &&
+            doc.content !== doc.savedContent,
+        )
+      : [];
     nonEditorView = (
       <QualityScreen
         service={service}
@@ -3565,6 +3572,8 @@ export function App({ service, browserPreview = false }: AppProps) {
         trusted={workspaceTrusted}
         rookWorktreeActive={Boolean(rookActiveWorktree)}
         rookBusy={Boolean(rookRunId)}
+        unsavedCount={dirtyQualityDocs.length}
+        onSaveAllDirty={() => saveDocuments(dirtyQualityDocs)}
         onTrust={async () => {
           if (!activeProject) return;
           await service.trustWorkspace(activeProject.id);

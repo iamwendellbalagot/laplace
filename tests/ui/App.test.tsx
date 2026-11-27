@@ -70,6 +70,7 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
       languages: [],
       providers: [],
       truncated: false,
+      sourceDigest: "",
     })),
     startQualityScan: vi.fn(),
     listQualityScans: vi.fn(async () => []),

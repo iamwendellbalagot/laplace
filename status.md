@@ -1,5 +1,7 @@
 # Status
 
+- In progress: Code Quality now prompts for unsaved buffers before scans (Save and analyze / Analyze saved files / Cancel), marks saved reports stale after workspace file events or source digest changes, and bounds source/environment hashing to 256 MiB (`src/features/quality/QualityScreen.tsx`, `src/App.tsx`, `src-tauri/src/quality.rs`, typed contracts). Focused Rust quality tests and TypeScript checks passed. Native-app/UI tests not run.
+
 - Completed: Fixed Code Quality filtered inspector selection and partial-empty messaging (`src/features/quality/QualityScreen.tsx`). Filtering no longer shows a different issue than the list; failed/incomplete scans never show clean-scan copy. Verified TypeScript and formatting checks; UI/native-app tests not run.
 
 - In progress: Linked Review's verification card to Code Quality (`src/features/review/WorkspaceReviewScreen.tsx`, `src/App.tsx`). This is navigation only; no quality gate or freshness synchronization is implied. Focused TypeScript check passed; UI/native-app tests not run.

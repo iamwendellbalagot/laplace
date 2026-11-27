@@ -13,6 +13,8 @@ interface Props {
   trusted: boolean;
   rookWorktreeActive: boolean;
   rookBusy: boolean;
+  unsavedCount: number;
+  onSaveAllDirty: () => Promise<boolean>;
   onTrust: () => Promise<void>;
   onOpenFile: (path: string, line: number) => void;
   onAskRook: (prompt: string) => void;
@@ -28,6 +30,8 @@ export function QualityScreen({
   trusted,
   rookWorktreeActive,
   rookBusy,
+  unsavedCount,
+  onSaveAllDirty,
   onTrust,
   onOpenFile,
   onAskRook,
@@ -44,10 +48,15 @@ export function QualityScreen({
   const [filter, setFilter] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mutationTime, setMutationTime] = useState(0);
   const [checksOpen, setChecksOpen] = useState(false);
   const [trustOpen, setTrustOpen] = useState(false);
+  const [unsavedOpen, setUnsavedOpen] = useState(false);
+  const [savePending, setSavePending] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [fixOpen, setFixOpen] = useState(false);
   const trustDialog = useRef<HTMLDialogElement>(null);
+  const unsavedDialog = useRef<HTMLDialogElement>(null);
   const fixDialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -61,12 +70,18 @@ export function QualityScreen({
   }, [fixOpen]);
 
   useEffect(() => {
+    if (unsavedOpen) unsavedDialog.current?.showModal();
+    else unsavedDialog.current?.close();
+  }, [unsavedOpen]);
+
+  useEffect(() => {
     if (!project || browserPreview) return;
     let alive = true;
     setHistory(savedReports.get(project.id) ?? []);
     setActiveId(null);
     setSelected(null);
     setError(null);
+    setMutationTime(0);
     setCapabilities(null);
     void Promise.all([
       service.getQualityCapabilities(project.id),
@@ -86,7 +101,33 @@ export function QualityScreen({
     };
   }, [project?.id, browserPreview, service]);
 
+  useEffect(() => {
+    if (!project || browserPreview) return;
+    let alive = true;
+    let stop: (() => void) | undefined;
+    void service
+      .listenWorkspaceFsChanged((event) => {
+        if (alive && event.projectId === project.id)
+          setMutationTime(event.timestampMs);
+      })
+      .then((unlisten) => {
+        if (alive) stop = unlisten;
+        else unlisten();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      stop?.();
+    };
+  }, [project?.id, browserPreview, service]);
+
   const report = history.find((item) => item.id === activeId) ?? history[0];
+  const stale = Boolean(
+    report?.sourceDigest &&
+      ((capabilities?.sourceDigest &&
+        capabilities.sourceDigest !== report.sourceDigest) ||
+        mutationTime > report.completedAt),
+  );
   const findings = useMemo(() => {
     const query = filter.trim().toLowerCase();
     return (report?.findings ?? [])
@@ -136,10 +177,35 @@ export function QualityScreen({
       });
       setActiveId(next.id);
       setSelected(null);
+      setMutationTime(0);
+      void service
+        .getQualityCapabilities(project.id)
+        .then(setCapabilities)
+        .catch(() => undefined);
     } catch (failure) {
       setError(String(failure));
     } finally {
       setRunning(false);
+    }
+  }
+
+  async function saveAndAnalyze() {
+    setSavePending(true);
+    setSaveError(null);
+    try {
+      const saved = await onSaveAllDirty();
+      if (!saved) {
+        setSaveError(
+          "Unsaved files could not all be saved. Analysis was not started.",
+        );
+        return;
+      }
+      setUnsavedOpen(false);
+      await analyze();
+    } catch (failure) {
+      setSaveError(String(failure));
+    } finally {
+      setSavePending(false);
     }
   }
 
@@ -213,7 +279,10 @@ export function QualityScreen({
                   ? "No analyzer is available"
                   : undefined
             }
-            onClick={() => void analyze()}
+            onClick={() => {
+              if (unsavedCount > 0) setUnsavedOpen(true);
+              else void analyze();
+            }}
           >
             {running
               ? "Analyzing…"
@@ -297,6 +366,56 @@ export function QualityScreen({
             }}
           >
             Trust project
+          </button>
+        </div>
+      </dialog>
+      <dialog
+        ref={unsavedDialog}
+        onClose={() => setUnsavedOpen(false)}
+        onCancel={(event) => {
+          if (savePending) event.preventDefault();
+        }}
+        className="anime-modal quality-trust-modal"
+        aria-label="Choose saved analysis inputs"
+      >
+        <p className="quality-kicker">INPUTS // UNSAVED BUFFERS</p>
+        <h2>
+          {unsavedCount} unsaved {unsavedCount === 1 ? "file" : "files"}
+        </h2>
+        <p>
+          Local analyzers read saved files on disk. Unsaved editor changes will
+          not appear in the report unless saved first.
+        </p>
+        {saveError && (
+          <p className="quality-notice" role="alert">
+            {saveError}
+          </p>
+        )}
+        <div className="quality-actions">
+          <button
+            type="button"
+            disabled={savePending}
+            onClick={() => setUnsavedOpen(false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={savePending}
+            onClick={() => {
+              setUnsavedOpen(false);
+              void analyze();
+            }}
+          >
+            Analyze saved files
+          </button>
+          <button
+            className="quality-primary"
+            type="button"
+            disabled={savePending}
+            onClick={() => void saveAndAnalyze()}
+          >
+            {savePending ? "Saving…" : "Save and analyze"}
           </button>
         </div>
       </dialog>
@@ -392,6 +511,12 @@ export function QualityScreen({
               {warning}
             </p>
           ))}
+          {stale && (
+            <p className="quality-notice">
+              Saved project files changed since this report. Re-analyze before
+              acting on findings or trusting resolved counts.
+            </p>
+          )}
           <div className="quality-history">
             <label htmlFor="quality-history">Report</label>
             <select

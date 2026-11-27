@@ -44,6 +44,7 @@ pub(crate) struct QualityCapabilities {
     languages: Vec<String>,
     providers: Vec<Provider>,
     truncated: bool,
+    source_digest: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -201,6 +202,7 @@ fn executable(root: &Path, name: &str) -> Option<PathBuf> {
 
 fn capabilities(root: &Path) -> QualityCapabilities {
     let (files, truncated) = source_inventory(root);
+    let (source_digest, digest_truncated) = source_digest(root);
     let languages: Vec<String> = files
         .iter()
         .filter_map(|p| language(p))
@@ -233,13 +235,15 @@ fn capabilities(root: &Path) -> QualityCapabilities {
     QualityCapabilities {
         languages,
         providers,
-        truncated,
+        truncated: truncated || digest_truncated,
+        source_digest,
     }
 }
 
 fn source_digest(root: &Path) -> (String, bool) {
     let (files, mut truncated) = source_inventory(root);
     let mut digest = Sha256::new();
+    let mut hashed_bytes = 0u64;
     for file in files {
         let Ok(relative) = file.strip_prefix(root) else {
             truncated = true;
@@ -257,9 +261,12 @@ fn source_digest(root: &Path) -> (String, bool) {
                 } else {
                     truncated = true;
                 }
-                if meta.len() <= 2 * 1024 * 1024 {
+                if meta.len() <= 2 * 1024 * 1024 && hashed_bytes + meta.len() <= 256 * 1024 * 1024 {
                     match fs::read(&file) {
-                        Ok(bytes) => digest.update(&bytes),
+                        Ok(bytes) => {
+                            hashed_bytes += bytes.len() as u64;
+                            digest.update(&bytes);
+                        }
                         Err(_) => truncated = true,
                     }
                 } else {
@@ -309,10 +316,10 @@ fn configuration_file(name: &str) -> bool {
         || name.starts_with(".eslintrc")
 }
 
-fn hash_input(path: &Path, digest: &mut Sha256) -> Option<()> {
+fn hash_input(path: &Path, digest: &mut Sha256, remaining: u64) -> Option<u64> {
     let mut file = fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
-    if size > 128 * 1024 * 1024 {
+    if size > 128 * 1024 * 1024 || size > remaining {
         return None;
     }
     digest.update(size.to_le_bytes());
@@ -324,7 +331,7 @@ fn hash_input(path: &Path, digest: &mut Sha256) -> Option<()> {
         }
         digest.update(&chunk[..read]);
     }
-    Some(())
+    Some(size)
 }
 
 fn environment_digest(root: &Path, providers: &[Provider]) -> Option<String> {
@@ -360,15 +367,16 @@ fn environment_digest(root: &Path, providers: &[Provider]) -> Option<String> {
         }
     }
     configs.sort();
+    let mut hashed_bytes = 0u64;
     for path in configs {
         digest.update(path.strip_prefix(root).ok()?.to_string_lossy().as_bytes());
-        hash_input(&path, &mut digest)?;
+        hashed_bytes += hash_input(&path, &mut digest, 256 * 1024 * 1024 - hashed_bytes)?;
     }
     for provider in providers.iter().filter(|provider| provider.available) {
         let path = fs::canonicalize(executable(root, &provider.id)?).ok()?;
         digest.update(provider.id.as_bytes());
         digest.update(path.to_string_lossy().as_bytes());
-        hash_input(&path, &mut digest)?;
+        hashed_bytes += hash_input(&path, &mut digest, 256 * 1024 * 1024 - hashed_bytes)?;
     }
     Some(format!("{:x}", digest.finalize()))
 }
@@ -1030,10 +1038,10 @@ pub(crate) async fn start_quality_scan(
     let root_for_scan = root.clone();
     let scan = tokio::task::spawn_blocking(move || {
         let caps = capabilities(&root_for_scan);
-        let (before, before_truncated) = source_digest(&root_for_scan);
+        let before = caps.source_digest.clone();
         let environment_before = environment_digest(&root_for_scan, &caps.providers);
         let mut warnings = Vec::new();
-        if caps.truncated || before_truncated {
+        if caps.truncated {
             warnings.push("Source discovery reached a limit; coverage is incomplete.".to_owned());
         }
         let mut findings = Vec::new();
