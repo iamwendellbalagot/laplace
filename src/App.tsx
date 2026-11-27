@@ -2030,33 +2030,6 @@ export function App({ service, browserPreview = false }: AppProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserPreview, rookSession, rookSessionStorage, service]);
 
-  async function undoRookTurn(messageIndex: number, touchedFiles: string[]) {
-    if (!activeProject || !activeProject.isGitRepository) return;
-    try {
-      for (const filePath of touchedFiles) {
-        await service.revertWorkspaceFile(
-          activeProject.id,
-          filePath,
-          "checkpoint",
-        );
-      }
-      useRookStore
-        .getState()
-        .setMessages((items) =>
-          items.map((msg, idx) =>
-            idx === messageIndex ? { ...msg, turnUndone: true } : msg,
-          ),
-        );
-      await syncWorkspaceFromDisk(activeProject.id);
-    } catch (failure) {
-      useRookStore
-        .getState()
-        .setError(
-          errorMessage(failure, "Could not undo Rook edits from checkpoint."),
-        );
-    }
-  }
-
   async function openProjectDirectory(relativePath: string) {
     if (browserPreview || !activeProject) return;
     try {
@@ -3969,7 +3942,6 @@ export function App({ service, browserPreview = false }: AppProps) {
           .catch(() => undefined);
         void refreshWorkspacePulse(activeProject.id);
       }}
-      onUndoRookTurn={undoRookTurn}
       onRookBuildTargetChange={switchRookBuildTarget}
       onApplyWorktree={applyActiveWorktree}
       onDiscardWorktree={discardActiveWorktree}

@@ -30,7 +30,6 @@ export type RookChatMessage = {
   segments?: RookChatSegment[];
   readFiles?: string[];
   touchedFiles?: string[];
-  turnUndone?: boolean;
   activeTextStart?: number;
   activeSegmentTextStart?: number;
   stopReason?: string;

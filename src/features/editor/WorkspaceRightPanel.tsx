@@ -49,7 +49,6 @@ export function WorkspaceRightPanel({
   onRookStart,
   onRookDraftSave,
   onPreviewRookPatch,
-  onUndoTurn,
   onToggleRookExpand,
   onRookBuildTargetChange,
   onApplyWorktree,
@@ -94,7 +93,6 @@ export function WorkspaceRightPanel({
   onRookStart: () => void;
   onRookDraftSave: (draft: string) => void;
   onPreviewRookPatch: (code: string) => void;
-  onUndoTurn: (messageIndex: number, touchedFiles: string[]) => Promise<void>;
   onToggleRookExpand: () => void;
   onRookBuildTargetChange?: (
     target: "direct" | "worktree",
@@ -174,7 +172,6 @@ export function WorkspaceRightPanel({
           }
           onOpenReview={onOpenReview}
           onOpenVerify={onOpenVerify}
-          onUndoTurn={onUndoTurn}
           onToggleExpand={onToggleRookExpand}
           onRookBuildTargetChange={onRookBuildTargetChange}
           onApplyWorktree={onApplyWorktree}

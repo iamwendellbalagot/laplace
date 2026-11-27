@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { AppService } from "../../services/app-service";
@@ -130,7 +131,8 @@ export function WorkspaceReviewScreen({
   const [reviewedStepIds, setReviewedStepIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [reviewedDigest, setReviewedDigest] = useState<string>();
+  const reviewedDigestRef = useRef<string | undefined>(undefined);
+  const hasLoadedRef = useRef(false);
   const [walkthroughFilter, setWalkthroughFilter] =
     useState<WalkthroughFilter>("all");
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
@@ -154,9 +156,29 @@ export function WorkspaceReviewScreen({
   const [commitMessage, setCommitMessage] = useState("");
   const [allowUnverified, setAllowUnverified] = useState(false);
   const [actionPending, setActionPending] = useState(false);
+  const [pendingRevert, setPendingRevert] = useState<
+    | { kind: "file"; path: string; target: RevertTarget }
+    | { kind: "hunk"; path: string; hunk: DiffHunk }
+    | null
+  >(null);
+  const revertDialogRef = useRef<HTMLDialogElement>(null);
   const [comparisons, setComparisons] = useState<BehaviorComparisonRecord[]>(
     [],
   );
+
+  useEffect(() => {
+    hasLoadedRef.current = false;
+  }, [project.id]);
+
+  useEffect(() => {
+    const dialog = revertDialogRef.current;
+    if (!dialog) return;
+    if (pendingRevert) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [pendingRevert]);
 
   useEffect(() => {
     setDiffBaseline(initialBaseline);
@@ -169,69 +191,77 @@ export function WorkspaceReviewScreen({
     }
   }, [initialSelectedPaths]);
 
-  const loadReview = useCallback(async () => {
-    setLoading(true);
-    setError(undefined);
-    try {
-      const next = await service.getWorkspaceReview(project.id);
-      setSnapshot(next);
-      const changedList = next.changedFiles.map((file) => file.path);
-      setSelectedPaths((current) => {
-        if (current.length === 0) return changedList;
-        const stillPresent = current.filter((path) =>
-          changedList.includes(path),
+  const loadReview = useCallback(
+    async (showLoading = false) => {
+      if (!hasLoadedRef.current || showLoading) {
+        setLoading(true);
+      }
+      setError(undefined);
+      try {
+        const next = await service.getWorkspaceReview(project.id);
+        hasLoadedRef.current = true;
+        setSnapshot(next);
+        const changedList = next.changedFiles.map((file) => file.path);
+        setSelectedPaths((current) => {
+          if (current.length === 0) return changedList;
+          const stillPresent = current.filter((path) =>
+            changedList.includes(path),
+          );
+          return stillPresent.length > 0 ? stillPresent : changedList;
+        });
+        setSelectedFile((current) =>
+          current && changedList.includes(current) ? current : changedList[0],
         );
-        return stillPresent.length > 0 ? stillPresent : changedList;
-      });
-      setSelectedFile((current) =>
-        current && changedList.includes(current) ? current : changedList[0],
-      );
-      if (diffBaseline === "last_review" && !next.lastCheckpointDigest) {
-        setDiffBaseline("head");
+        if (diffBaseline === "last_review" && !next.lastCheckpointDigest) {
+          setDiffBaseline("head");
+        }
+        if (next.changedFiles.length > 0 && service.getWorkspaceImpactReport) {
+          void service
+            .getWorkspaceImpactReport(project.id)
+            .then(setImpactReport)
+            .catch(() => setImpactReport(undefined));
+        } else {
+          setImpactReport(undefined);
+        }
+        if (next.changedFiles.length > 0 && service.getWorkspaceWalkthrough) {
+          const effectiveBaseline: ReviewDiffBaseline =
+            diffBaseline === "last_review" && next.lastCheckpointDigest
+              ? "last_review"
+              : "head";
+          void service
+            .getWorkspaceWalkthrough(project.id, effectiveBaseline)
+            .then((wt) => {
+              setWalkthrough(wt);
+              setReviewedStepIds((prev) =>
+                reconcileReviewedSteps(
+                  reviewedDigestRef.current,
+                  wt.sourceDigest,
+                  prev,
+                  wt.steps,
+                ),
+              );
+              reviewedDigestRef.current = wt.sourceDigest;
+              setActiveStepId((current) =>
+                current && wt.steps.some((s) => s.id === current)
+                  ? current
+                  : wt.steps[0]?.id,
+              );
+            })
+            .catch(() => setWalkthrough(undefined));
+        } else {
+          setWalkthrough(undefined);
+          setActiveStepId(undefined);
+        }
+      } catch (failure) {
+        setError(
+          errorText(failure, "Working-tree review could not be loaded."),
+        );
+      } finally {
+        setLoading(false);
       }
-      if (next.changedFiles.length > 0 && service.getWorkspaceImpactReport) {
-        void service
-          .getWorkspaceImpactReport(project.id)
-          .then(setImpactReport)
-          .catch(() => setImpactReport(undefined));
-      } else {
-        setImpactReport(undefined);
-      }
-      if (next.changedFiles.length > 0 && service.getWorkspaceWalkthrough) {
-        const effectiveBaseline: ReviewDiffBaseline =
-          diffBaseline === "last_review" && next.lastCheckpointDigest
-            ? "last_review"
-            : "head";
-        void service
-          .getWorkspaceWalkthrough(project.id, effectiveBaseline)
-          .then((wt) => {
-            setWalkthrough(wt);
-            setReviewedStepIds((prev) =>
-              reconcileReviewedSteps(
-                reviewedDigest,
-                wt.sourceDigest,
-                prev,
-                wt.steps,
-              ),
-            );
-            setReviewedDigest(wt.sourceDigest);
-            setActiveStepId((current) =>
-              current && wt.steps.some((s) => s.id === current)
-                ? current
-                : wt.steps[0]?.id,
-            );
-          })
-          .catch(() => setWalkthrough(undefined));
-      } else {
-        setWalkthrough(undefined);
-        setActiveStepId(undefined);
-      }
-    } catch (failure) {
-      setError(errorText(failure, "Working-tree review could not be loaded."));
-    } finally {
-      setLoading(false);
-    }
-  }, [diffBaseline, project.id, reviewedDigest, service]);
+    },
+    [diffBaseline, project.id, service],
+  );
 
   useEffect(() => {
     void loadReview();
@@ -467,36 +497,9 @@ export function WorkspaceReviewScreen({
     }
   }
 
-  async function handleRevertHunk(hunk: DiffHunk) {
+  function handleRevertHunk(hunk: DiffHunk) {
     if (!selectedFile || !diffPair || inlineDirty) return;
-    if (
-      !window.confirm(
-        `Revert hunk ${hunk.header} in "${selectedFile}" back to ${diffBaseline === "last_review" ? "checkpoint" : "HEAD"}?`,
-      )
-    ) {
-      return;
-    }
-    setActionPending(true);
-    setError(undefined);
-    setStatusMessage(undefined);
-    try {
-      const next = await service.revertWorkspaceHunk(project.id, selectedFile, {
-        baseline: diffBaseline,
-        oldStart: hunk.oldStart,
-        oldCount: hunk.oldCount,
-        newStart: hunk.newStart,
-        newCount: hunk.newCount,
-        expectedModified: diffPair.modified ?? "",
-      });
-      setSnapshot(next);
-      setStatusMessage(`Reverted hunk ${hunk.header} in ${selectedFile}.`);
-      await onWorkspaceMutated();
-      await loadReview();
-    } catch (failure) {
-      setError(errorText(failure, `Could not revert hunk in ${selectedFile}.`));
-    } finally {
-      setActionPending(false);
-    }
+    setPendingRevert({ kind: "hunk", path: selectedFile, hunk });
   }
 
   function handleAskRookAboutHunk(hunk: DiffHunk) {
@@ -564,31 +567,62 @@ export function WorkspaceReviewScreen({
     }
   }
 
-  async function handleRevertFile(relativePath: string, target: RevertTarget) {
-    const label =
-      target === "checkpoint"
-        ? `Revert "${relativePath}" back to the last checkpoint?`
-        : `Discard all uncommitted edits to "${relativePath}" (revert to HEAD)?`;
-    if (!window.confirm(label)) return;
+  function handleRevertFile(relativePath: string, target: RevertTarget) {
+    setPendingRevert({ kind: "file", path: relativePath, target });
+  }
+
+  async function confirmPendingRevert() {
+    if (!pendingRevert || actionPending) return;
+    const item = pendingRevert;
     setActionPending(true);
     setError(undefined);
     setStatusMessage(undefined);
     try {
-      const next = await service.revertWorkspaceFile(
-        project.id,
-        relativePath,
-        target,
-      );
+      let next: WorkspaceReviewSnapshot;
+      if (item.kind === "file") {
+        next = await service.revertWorkspaceFile(
+          project.id,
+          item.path,
+          item.target,
+        );
+        setStatusMessage(
+          item.target === "checkpoint"
+            ? `Reverted ${item.path} to last checkpoint.`
+            : `Reverted ${item.path} to HEAD.`,
+        );
+      } else {
+        if (!diffPair) {
+          setPendingRevert(null);
+          return;
+        }
+        next = await service.revertWorkspaceHunk(project.id, item.path, {
+          baseline: diffBaseline,
+          oldStart: item.hunk.oldStart,
+          oldCount: item.hunk.oldCount,
+          newStart: item.hunk.newStart,
+          newCount: item.hunk.newCount,
+          expectedModified: diffPair.modified ?? "",
+        });
+        setStatusMessage(`Reverted hunk ${item.hunk.header} in ${item.path}.`);
+      }
+      setPendingRevert(null);
       setSnapshot(next);
-      setStatusMessage(
-        target === "checkpoint"
-          ? `Reverted ${relativePath} to last checkpoint.`
-          : `Reverted ${relativePath} to HEAD.`,
-      );
+      if (next.changedFiles.length === 0) {
+        setSelectedFile(undefined);
+        setDiffPair(undefined);
+        setEditedContent(undefined);
+      }
       await onWorkspaceMutated();
-      await loadReview();
     } catch (failure) {
-      setError(errorText(failure, `Could not revert ${relativePath}.`));
+      setPendingRevert(null);
+      setError(
+        errorText(
+          failure,
+          item.kind === "file"
+            ? `Could not revert ${item.path}.`
+            : `Could not revert hunk in ${item.path}.`,
+        ),
+      );
     } finally {
       setActionPending(false);
     }
@@ -866,7 +900,7 @@ export function WorkspaceReviewScreen({
             type="button"
             className="button button-quiet"
             disabled={loading}
-            onClick={() => void loadReview()}
+            onClick={() => void loadReview(true)}
           >
             {loading ? "Refreshing…" : "Refresh"}
           </button>
@@ -1344,9 +1378,7 @@ export function WorkspaceReviewScreen({
                 )
               )}
               <div className="review-diff-surface">
-                {diffLoading ? (
-                  <p className="editor-loading">Loading diff…</p>
-                ) : diffPair?.kind === "text" ? (
+                {diffPair?.kind === "text" ? (
                   <Suspense
                     fallback={
                       <p className="editor-loading">Loading diff editor…</p>
@@ -1370,6 +1402,8 @@ export function WorkspaceReviewScreen({
                       ? "Binary file diff cannot be edited inline."
                       : "File exceeds the 1 MiB inline diff limit."}
                   </p>
+                ) : diffLoading ? (
+                  <p className="editor-loading">Loading diff…</p>
                 ) : null}
               </div>
             </>
@@ -1750,6 +1784,91 @@ export function WorkspaceReviewScreen({
           </aside>
         )}
       </div>
+
+      <dialog
+        ref={revertDialogRef}
+        className="anime-modal close-window-modal"
+        aria-labelledby="review-revert-title"
+        aria-describedby="review-revert-desc"
+        onCancel={(event) => {
+          if (actionPending) {
+            event.preventDefault();
+            return;
+          }
+          setPendingRevert(null);
+        }}
+      >
+        <div className="anime-modal-frame is-warning">
+          <svg
+            className="anime-modal-reticles"
+            viewBox="0 0 520 320"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path d="M2 16V2H16" />
+            <path d="M504 2H518V16" />
+            <path d="M2 304V318H16" />
+            <path d="M504 318H518V304" />
+          </svg>
+          <header className="anime-modal-head">
+            <div className="anime-modal-head-left">
+              <span
+                className="anime-modal-beacon is-warning"
+                aria-hidden="true"
+              />
+              <span className="anime-modal-code is-warning">
+                REVIEW // CONFIRM REVERT
+              </span>
+            </div>
+            <button
+              type="button"
+              className="anime-modal-close"
+              aria-label="Cancel revert"
+              disabled={actionPending}
+              onClick={() => setPendingRevert(null)}
+            >
+              ×
+            </button>
+          </header>
+          <div className="close-window-body">
+            <h1 id="review-revert-title" className="close-window-title">
+              {pendingRevert?.kind === "hunk"
+                ? `Revert hunk ${pendingRevert.hunk.header}?`
+                : pendingRevert?.target === "checkpoint"
+                  ? "Undo changes since checkpoint?"
+                  : "Discard changes and revert to HEAD?"}
+            </h1>
+            <p id="review-revert-desc" className="close-window-desc">
+              {pendingRevert?.kind === "hunk"
+                ? `Restore hunk ${pendingRevert.hunk.header} in "${pendingRevert.path}" back to ${diffBaseline === "last_review" ? "the last checkpoint" : "HEAD"}.`
+                : pendingRevert?.target === "checkpoint"
+                  ? `Revert "${pendingRevert.path}" back to the last checkpoint.`
+                  : pendingRevert
+                    ? `Discard all uncommitted edits in "${pendingRevert.path}" and restore HEAD.`
+                    : ""}
+            </p>
+          </div>
+          <footer className="close-window-actions">
+            <button
+              type="button"
+              className="button button-quiet"
+              disabled={actionPending}
+              onClick={() => setPendingRevert(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="button anime-btn-danger anime-cta-chamfer"
+              autoFocus
+              disabled={actionPending}
+              onClick={() => void confirmPendingRevert()}
+            >
+              {actionPending ? "Reverting…" : "Revert"}
+            </button>
+          </footer>
+        </div>
+      </dialog>
     </section>
   );
 }

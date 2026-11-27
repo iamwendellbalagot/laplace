@@ -88,7 +88,6 @@ export function RookPanel({
   onJumpToLocation,
   onOpenReview,
   onOpenVerify: _onOpenVerify,
-  onUndoTurn,
   onToggleExpand,
   onRookBuildTargetChange,
   onApplyWorktree,
@@ -116,7 +115,6 @@ export function RookPanel({
     baseline?: "head" | "last_review",
   ) => void;
   onOpenVerify?: () => void;
-  onUndoTurn?: (messageIndex: number, touchedFiles: string[]) => Promise<void>;
   onToggleExpand?: () => void;
   onRookBuildTargetChange?: (
     target: "direct" | "worktree",
@@ -208,7 +206,6 @@ export function RookPanel({
   }>();
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
-  const [undoingTurnIndex, setUndoingTurnIndex] = useState<number | null>(null);
 
   const modelGroups = [...providers]
     .sort((left, right) => left.name.localeCompare(right.name))
@@ -962,9 +959,7 @@ export function RookPanel({
               const isSettledAssistant =
                 message.role === "assistant" && message.runId !== runId;
               const touchedFiles = message.touchedFiles ?? [];
-              const hasFlags = Boolean(
-                message.steered || message.cancelled || message.turnUndone,
-              );
+              const hasFlags = Boolean(message.steered || message.cancelled);
 
               const turnFlags = hasFlags ? (
                 <div className="rook-cli-turn-flags">
@@ -973,9 +968,6 @@ export function RookPanel({
                   )}
                   {message.cancelled && (
                     <span className="rook-cli-flag is-danger">[cancelled]</span>
-                  )}
-                  {message.turnUndone && (
-                    <span className="rook-cli-flag">[undone]</span>
                   )}
                 </div>
               ) : null;
@@ -996,9 +988,6 @@ export function RookPanel({
                         <span className="verify-status-pill verify-status-cancelled">
                           Cancelled
                         </span>
-                      )}
-                      {message.turnUndone && (
-                        <span className="status-pill">Turn undone</span>
                       )}
                     </div>
                   )}
@@ -1118,7 +1107,6 @@ export function RookPanel({
 
                   {isSettledAssistant &&
                     touchedFiles.length > 0 &&
-                    !message.turnUndone &&
                     (() => {
                       const hasPendingDiff = hasPendingTouchedDiff(
                         touchedFiles,
@@ -1139,42 +1127,21 @@ export function RookPanel({
                             {touchedFiles.length === 1 ? "" : "s"}{" "}
                             {hasPendingDiff ? "touched" : "committed"}
                           </span>
-                          {hasPendingDiff && (
-                            <div className="rook-turn-diff-actions">
-                              {onOpenReview &&
-                                activeProject.isGitRepository && (
-                                  <button
-                                    type="button"
-                                    className="button button-quiet"
-                                    onClick={() =>
-                                      onOpenReview(touchedFiles, "last_review")
-                                    }
-                                  >
-                                    Inspect diff ↗
-                                  </button>
-                                )}
-                              {onUndoTurn && activeProject.isGitRepository && (
+                          {hasPendingDiff &&
+                            onOpenReview &&
+                            activeProject.isGitRepository && (
+                              <div className="rook-turn-diff-actions">
                                 <button
                                   type="button"
                                   className="button button-quiet"
-                                  disabled={
-                                    undoingTurnIndex === index || Boolean(runId)
+                                  onClick={() =>
+                                    onOpenReview(touchedFiles, "last_review")
                                   }
-                                  onClick={() => {
-                                    setUndoingTurnIndex(index);
-                                    void onUndoTurn(
-                                      index,
-                                      touchedFiles,
-                                    ).finally(() => setUndoingTurnIndex(null));
-                                  }}
                                 >
-                                  {undoingTurnIndex === index
-                                    ? "Undoing…"
-                                    : "Undo turn"}
+                                  Inspect diff ↗
                                 </button>
-                              )}
-                            </div>
-                          )}
+                              </div>
+                            )}
                         </div>
                       );
                     })()}

@@ -758,7 +758,6 @@ export function WorkspaceScreen({
   onEntryRenamed,
   onEntryDeleted,
   onRefreshWorkspace,
-  onUndoRookTurn,
   onRookBuildTargetChange,
   onApplyWorktree,
   onDiscardWorktree,
@@ -872,10 +871,6 @@ export function WorkspaceScreen({
   onEntryRenamed?: (fromRelativePath: string, toRelativePath: string) => void;
   onEntryDeleted?: (relativePath: string) => void;
   onRefreshWorkspace?: () => void;
-  onUndoRookTurn: (
-    messageIndex: number,
-    touchedFiles: string[],
-  ) => Promise<void>;
   onRookBuildTargetChange?: (
     target: "direct" | "worktree",
   ) => Promise<void> | void;
@@ -1107,7 +1102,6 @@ export function WorkspaceScreen({
               });
             }
           }}
-          onUndoTurn={onUndoRookTurn}
           onToggleExpand={() => setRookExpanded(false)}
           onRookBuildTargetChange={onRookBuildTargetChange}
           onApplyWorktree={onApplyWorktree}
@@ -2246,7 +2240,6 @@ export function WorkspaceScreen({
             onRookStart={onRookStart}
             onRookDraftSave={onRookDraftSave}
             onPreviewRookPatch={onPreviewRookPatch}
-            onUndoTurn={onUndoRookTurn}
             onToggleRookExpand={() => setRookExpanded(true)}
             onRookBuildTargetChange={onRookBuildTargetChange}
             onApplyWorktree={onApplyWorktree}
