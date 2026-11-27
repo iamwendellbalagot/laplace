@@ -91,6 +91,7 @@ export function WorkspaceReviewScreen({
   onSaveAllDirty,
   onOpenInEditor,
   onOpenVerify,
+  onOpenQuality,
   onRunQuickRecipe,
   onRunQuickCheck,
   onSendNotesToRook,
@@ -111,6 +112,7 @@ export function WorkspaceReviewScreen({
   onSaveAllDirty: () => Promise<boolean>;
   onOpenInEditor: (relativePath: string) => void;
   onOpenVerify: () => void;
+  onOpenQuality: () => void;
   onRunQuickRecipe?: (recipeName: string) => Promise<void>;
   onRunQuickCheck?: (program: string, args: string[]) => Promise<void>;
   onSendNotesToRook: (prompt: string) => void;
@@ -1669,6 +1671,17 @@ export function WorkspaceReviewScreen({
                   Open Verify ↗
                 </button>
               </div>
+              <button
+                type="button"
+                className="workspace-tools-verify-link"
+                onClick={onOpenQuality}
+              >
+                Open Code Quality ↗
+              </button>
+              <p>
+                Inspect local analyzer findings separately from build and test
+                verification.
+              </p>
               {snapshot.hasFreshPassingCheck ? (
                 <p className="verify-status-pill verify-status-passed">
                   Fresh pass · {snapshot.sourceDigest.slice(0, 8)}

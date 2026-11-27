@@ -3510,6 +3510,7 @@ export function App({ service, browserPreview = false }: AppProps) {
             setBottomDrawerTab("verify");
             navigateTracked("editor");
           }}
+          onOpenQuality={() => navigateTracked("quality")}
           onRunQuickRecipe={async (name) => {
             const execution = await service.runProjectRecipe(
               activeProject.id,
