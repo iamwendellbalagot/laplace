@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { AppService } from "../../services/app-service";
+import type { RookEvent } from "../../services/contracts";
 import { computeDiffHunks } from "./diff-hunks";
-import { buildDiffLensPrompt, parseDiffLensResponse } from "./diff-lens";
+import {
+  buildDiffLensPrompt,
+  diffLensKey,
+  parseDiffLensResponse,
+} from "./diff-lens";
+import { runDiffLens, useDiffLensStore } from "./diff-lens-runner";
 
 describe("diff-lens", () => {
   it("builds a bounded hunk prompt and parses structured JSON response", () => {
@@ -54,5 +61,85 @@ describe("diff-lens", () => {
     expect(parsed.hunks).toHaveLength(1);
     expect(parsed.hunks[0].findings[0].kind).toBe("bug");
     expect(parsed.hunks[0].findings[0].suggestedAction).toBe("fix");
+  });
+
+  it("completes runDiffLens on session/update text_delta and run_settled events", async () => {
+    const hunks = computeDiffHunks("const a = 1;\n", "const a = 2;\n");
+    let rookListener: ((event: RookEvent) => void) | undefined;
+    const mockService = {
+      startRookAsk: vi.fn(async () => ({
+        providers: [{ id: "openai", name: "OpenAI", configured: true }],
+        currentModel: {
+          id: "gpt-test",
+          name: "GPT Test",
+          provider: "openai",
+          configured: true,
+        },
+        capabilities: { modelCatalog: false },
+      })),
+      listenRook: vi.fn(async (listener: (event: RookEvent) => void) => {
+        rookListener = listener;
+        return () => {
+          rookListener = undefined;
+        };
+      }),
+      promptRookAsk: vi.fn(async (sessionId: string) => {
+        rookListener?.({
+          sessionId,
+          message: {
+            method: "session/update",
+            params: { event: { type: "model_request_started" } },
+          },
+        } as RookEvent);
+        rookListener?.({
+          sessionId,
+          message: {
+            method: "session/update",
+            params: {
+              event: {
+                type: "text_delta",
+                text: JSON.stringify({
+                  summary: "Updated constant value.",
+                  overallRisk: "low",
+                  hunks: [
+                    {
+                      hunkIndex: 0,
+                      intent: "Changes constant a from 1 to 2.",
+                      risk: "low",
+                      findings: [],
+                    },
+                  ],
+                }),
+              },
+            },
+          },
+        } as RookEvent);
+        rookListener?.({
+          sessionId,
+          message: {
+            method: "session/update",
+            params: { event: { type: "run_settled", aborted: false } },
+          },
+        } as RookEvent);
+      }),
+      stopRookAsk: vi.fn(async () => undefined),
+    } as unknown as AppService;
+
+    await runDiffLens({
+      service: mockService,
+      projectId: "/tmp/proj",
+      filePath: "src/a.ts",
+      digest: "dig-test",
+      hunks,
+      baselineLabel: "Working tree vs HEAD",
+    });
+
+    const entry =
+      useDiffLensStore.getState().entries[diffLensKey("/tmp/proj", "src/a.ts")];
+    expect(entry?.status).toBe("ready");
+    expect(entry?.result?.summary).toBe("Updated constant value.");
+    expect(entry?.result?.hunks[0].intent).toBe(
+      "Changes constant a from 1 to 2.",
+    );
   });
 });

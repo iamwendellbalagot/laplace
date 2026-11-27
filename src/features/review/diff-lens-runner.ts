@@ -230,38 +230,9 @@ export async function runDiffLens(options: {
           const params = event.message.params as
             | Record<string, unknown>
             | undefined;
-
-          if (method === "session/update") {
-            const update = params?.update as
-              | Record<string, unknown>
-              | undefined;
-            const kind = update?.sessionUpdate;
-            if (kind === "agent_message_chunk") {
-              const contentObj = update?.content as
-                | { text?: string }
-                | undefined;
-              if (typeof contentObj?.text === "string") {
-                const chunk = contentObj.text;
-                if (activeTextStart === buffer.length) {
-                  buffer = joinRookTurnText(buffer, chunk);
-                  activeTextStart = Math.max(0, buffer.length - chunk.length);
-                } else {
-                  buffer += chunk;
-                }
-              }
-            } else if (kind === "agent_message_completed") {
-              const text =
-                typeof update?.text === "string" ? update.text : undefined;
-              if (text) {
-                buffer = joinRookTurnText(
-                  buffer.slice(0, activeTextStart),
-                  text,
-                );
-              }
-              activeTextStart = buffer.length;
-            }
-            return;
-          }
+          const agentEvent = params?.event as
+            | Record<string, unknown>
+            | undefined;
 
           if (method === "session/request_permission") {
             const requestId =
@@ -278,30 +249,57 @@ export async function runDiffLens(options: {
             return;
           }
 
-          if (method === "laplace/run_error") {
-            streamError =
-              typeof params?.message === "string"
-                ? params.message
-                : "Gen-Lens scan failed.";
+          if (method === "session/update" && agentEvent) {
+            if (agentEvent.type === "model_request_started") {
+              activeTextStart = buffer.length;
+            } else if (
+              agentEvent.type === "text_delta" &&
+              typeof agentEvent.text === "string"
+            ) {
+              buffer =
+                buffer.length === activeTextStart
+                  ? joinRookTurnText(buffer, agentEvent.text)
+                  : buffer + agentEvent.text;
+            } else if (
+              agentEvent.type === "message_complete" &&
+              typeof agentEvent.text === "string"
+            ) {
+              buffer = joinRookTurnText(
+                buffer.slice(0, activeTextStart),
+                agentEvent.text,
+              );
+            } else if (
+              agentEvent.type === "error" &&
+              typeof agentEvent.message === "string"
+            ) {
+              streamError = agentEvent.message;
+            } else if (agentEvent.type === "run_settled") {
+              if (streamError) {
+                finish(() => reject(new Error(streamError)));
+              } else if (agentEvent.aborted === true) {
+                finish(() => reject(new Error("Gen-Lens scan was cancelled.")));
+              } else {
+                finish(() => resolve(buffer));
+              }
+            }
             return;
           }
 
-          if (method === "laplace/run_finished") {
-            const status =
-              typeof params?.status === "string" ? params.status : "completed";
-            if (status === "completed") {
-              finish(() => resolve(buffer));
+          if (
+            method === "session/message_delta" &&
+            typeof params?.delta === "string"
+          ) {
+            buffer += params.delta;
+          } else if (
+            method === "session/message_end" &&
+            typeof params?.text === "string"
+          ) {
+            buffer = params.text;
+          } else if (method === "session/run_settled") {
+            if (streamError) {
+              finish(() => reject(new Error(streamError)));
             } else {
-              finish(() =>
-                reject(
-                  new Error(
-                    streamError ||
-                      (status === "cancelled"
-                        ? "Gen-Lens scan cancelled."
-                        : "Gen-Lens scan failed."),
-                  ),
-                ),
-              );
+              finish(() => resolve(buffer));
             }
           }
         })
@@ -311,12 +309,27 @@ export async function runDiffLens(options: {
             fn();
             return;
           }
-          return service.promptRookAsk(sessionId, prompt);
+          void service.promptRookAsk(sessionId, prompt).catch((err) => {
+            finish(() =>
+              reject(
+                err instanceof Error
+                  ? err
+                  : typeof err === "object" &&
+                      err !== null &&
+                      "message" in err &&
+                      typeof (err as { message?: unknown }).message === "string"
+                    ? new Error((err as { message: string }).message)
+                    : new Error("Gen-Lens prompt failed."),
+              ),
+            );
+          });
         })
         .catch((err) => {
           finish(() =>
             reject(
-              err instanceof Error ? err : new Error("Gen-Lens prompt failed."),
+              err instanceof Error
+                ? err
+                : new Error("Gen-Lens listener failed."),
             ),
           );
         });
@@ -335,7 +348,14 @@ export async function runDiffLens(options: {
   } catch (failure) {
     if (!isCurrent()) return;
     const message =
-      failure instanceof Error ? failure.message : "Gen-Lens scan failed.";
+      failure instanceof Error
+        ? failure.message
+        : typeof failure === "object" &&
+            failure !== null &&
+            "message" in failure &&
+            typeof (failure as { message?: unknown }).message === "string"
+          ? (failure as { message: string }).message
+          : "Gen-Lens scan failed.";
     useDiffLensStore
       .getState()
       .failRun(key, runNonce, classifyXRayRuntimeError(message));
