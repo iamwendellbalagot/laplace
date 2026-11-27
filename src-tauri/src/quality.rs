@@ -1393,13 +1393,15 @@ fn parse_biome_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> 
     let diagnostics = data["diagnostics"]
         .as_array()
         .ok_or("Biome returned an invalid report")?;
-    if diagnostics.len() > MAX_FINDINGS {
-        return Err("Analyzer exceeded the finding limit".to_owned());
-    }
     let mut findings = Vec::new();
     for entry in diagnostics {
-        let Some(file) = entry["location"]["path"]["file"]
+        let severity = entry["severity"].as_str().unwrap_or("warning");
+        if severity == "information" || severity == "hint" {
+            continue;
+        }
+        let Some(file) = entry["location"]["path"]
             .as_str()
+            .or_else(|| entry["location"]["path"]["file"].as_str())
             .or_else(|| entry["location"]["resource"]["file"].as_str())
         else {
             continue;
@@ -1412,22 +1414,28 @@ fn parse_biome_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> 
             .take(128)
             .collect::<String>();
         let message: String = biome_message_text(entry).chars().take(1000).collect();
-        let severity = entry["severity"].as_str().unwrap_or("warning");
-        if severity == "information" || severity == "hint" {
-            continue;
-        }
-        let line = entry["location"]["span"]
-            .as_array()
-            .and_then(|s| s.first())
-            .and_then(|v| v.as_u64())
-            .map(|offset| line_for_byte_offset(&root.join(&path), offset))
+        let line = entry["location"]["start"]["line"]
+            .as_u64()
+            .or_else(|| {
+                entry["location"]["span"]
+                    .as_array()
+                    .and_then(|s| s.first())
+                    .and_then(|v| v.as_u64())
+                    .map(|offset| line_for_byte_offset(&root.join(&path), offset))
+            })
             .unwrap_or(1);
         let priority = if severity == "error" || severity == "fatal" {
             "error"
         } else {
             "warning"
         };
-        findings.push(make_finding("biome", rule, message, path, line, priority));
+        let mut finding = make_finding("biome", rule, message, path, line, priority);
+        finding.column = entry["location"]["start"]["column"].as_u64();
+        finding.end_line = entry["location"]["end"]["line"].as_u64();
+        findings.push(finding);
+        if findings.len() > MAX_FINDINGS {
+            return Err("Analyzer exceeded the finding limit".to_owned());
+        }
     }
     Ok(findings)
 }
@@ -1990,7 +1998,12 @@ fn tsconfig_targets(root: &Path) -> Vec<Option<String>> {
 
 fn concise_stderr_hint(stderr_bytes: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stderr_bytes);
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = text.lines().map(str::trim).find(|line| {
+        !line.is_empty()
+            && !line.contains("reporters are experimental")
+            && !line.contains("Some errors were emitted")
+            && !line.starts_with("lint ━")
+    })?;
     let clean: String = line
         .chars()
         .filter(|ch| !ch.is_control() || *ch == ' ')
@@ -2365,14 +2378,23 @@ fn run_provider_in_dir(
             }
         }
         "biome" => {
-            let subcmd = if scan_root.join("biome.json").is_file()
-                || scan_root.join("biome.jsonc").is_file()
-            {
-                "check"
-            } else {
-                "lint"
-            };
+            let has_config =
+                scan_root.join("biome.json").is_file() || scan_root.join("biome.jsonc").is_file();
+            let subcmd = if has_config { "check" } else { "lint" };
             owned_args = vec![subcmd.to_owned(), "--reporter=json".to_owned()];
+            if !has_config {
+                owned_args.push("--files-ignore-unknown=true".to_owned());
+                if repo_root.join(".git").exists() || scan_root.join(".git").exists() {
+                    owned_args.extend(
+                        [
+                            "--vcs-enabled=true",
+                            "--vcs-client-kind=git",
+                            "--vcs-use-ignore-file=true",
+                        ]
+                        .map(str::to_owned),
+                    );
+                }
+            }
             if changed_targets.is_empty() {
                 owned_args.push(".".to_owned());
             } else {
@@ -3722,11 +3744,19 @@ mod tests {
     fn biome_report_maps_diagnostics_and_line_numbers() {
         let root = test_dir("biome");
         fs::write(root.join("app.ts"), "const x = 1;\nconst y = x;\n").unwrap();
-        let json = br#"{"diagnostics":[{"category":"lint/correctness/noUnusedVariables","severity":"error","description":"This variable is unused.","location":{"path":{"file":"app.ts"},"span":[13,14]}}]}"#;
-        let findings = parse_report(&root, "biome", json).unwrap();
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].line, 2);
-        assert_eq!(findings[0].priority, "error");
+        let v1_json = br#"{"diagnostics":[{"category":"lint/correctness/noUnusedVariables","severity":"error","description":"This variable is unused.","location":{"path":{"file":"app.ts"},"span":[13,14]}}]}"#;
+        let v1_findings = parse_report(&root, "biome", v1_json).unwrap();
+        assert_eq!(v1_findings.len(), 1);
+        assert_eq!(v1_findings[0].line, 2);
+        assert_eq!(v1_findings[0].priority, "error");
+
+        let v2_json = br#"{"diagnostics":[{"category":"lint/correctness/noUnusedVariables","severity":"warning","message":"This variable is unused.","location":{"path":"app.ts","start":{"line":2,"column":7},"end":{"line":2,"column":8}}},{"severity":"information","message":"ignored info","location":{"path":"app.ts"}}]}"#;
+        let v2_findings = parse_report(&root, "biome", v2_json).unwrap();
+        assert_eq!(v2_findings.len(), 1);
+        assert_eq!(v2_findings[0].line, 2);
+        assert_eq!(v2_findings[0].column, Some(7));
+        assert_eq!(v2_findings[0].end_line, Some(2));
+        assert_eq!(v2_findings[0].priority, "warning");
         let _ = fs::remove_dir_all(root);
     }
 

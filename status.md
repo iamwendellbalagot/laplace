@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Fixed Biome `2.6.9` finding-limit overflow, schema mismatch, and experimental stderr banner noise (`src-tauri/src/quality.rs`):
+  - **Biome 2.x JSON Location & Filtering (`parse_biome_json`)**: Supported Biome 2.x string `location.path` + `location.start.{line,column}` / `location.end.line` alongside Biome 1.x `location.path.file` + `span`, and ignored `information`/`hint` entries before checking `MAX_FINDINGS` (`5_000`).
+  - **Gitignore & Unknown-File Flags (`run_provider_in_dir`)**: Passed `--files-ignore-unknown=true` plus `--vcs-enabled=true --vcs-client-kind=git --vcs-use-ignore-file=true` when running `biome lint` without a project `biome.json`/`biome.jsonc` inside a Git repository, eliminating false scanning of `dist/` and other ignored directories (cutting `asetra` diagnostics from 12,128 to 220).
+  - **Clean Error Extraction (`concise_stderr_hint`)**: Skipped Biome's benign `"reporters are experimental"` stderr banner when summarizing failures, and expanded `biome_report_maps_diagnostics_and_line_numbers` for Biome 2.x fixtures.
+  Verified: `cargo fmt`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked quality` (17 passed), and `git diff --check`. Live desktop restart and UI checks not run per `AGENTS.md`.
+
 - Completed: Fixed WebKit 107% CPU infinite re-render loop and hardened managed quality tool downloads (`src/App.tsx`, `src/features/quality/QualityScreen.tsx`, `src-tauri/src/quality.rs`):
   - **Eliminated Infinite Render Loop (`App.tsx`, `QualityScreen.tsx`)**: Replaced inline `onLatestRunChange` arrow prop with memoized `handleLatestQualityChange` (`useCallback`) and equality-checked state updates plus `lastReportedRef` guard in `QualityScreen.tsx` so `latestQuality` hydration does not re-trigger `App` -> `QualityScreen` endlessly inside `com.apple.WebKit.WebContent`.
   - **Resilient Pinned Tool Downloader (`quality.rs`)**: Added bounded 8 KiB `stderr` error reporting on `curl` failures in `download_pinned_tool`, increased `--max-time` to `900`, enabled `--retry 2 --retry-delay 2`, and preserved explicit proxy env variables alongside `--proto =https`.
