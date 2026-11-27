@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractReadFileFromToolSummary,
   extractTouchedFileFromToolSummary,
+  hasPendingTouchedDiff,
   joinRookTurnText,
   parseRookInlineSegments,
   parseRookMarkdown,
@@ -111,5 +112,32 @@ describe("rook-markdown", () => {
     expect(joinRookTurnText("Checking.\n\n", "Done.")).toBe(
       "Checking.\n\nDone.",
     );
+  });
+
+  it("hides inspect diff actions once direct edits have been committed cleanly", () => {
+    expect(
+      hasPendingTouchedDiff(["package.json", "pnpm-lock.yaml"], {
+        buildTarget: "direct",
+        directDirtyPaths: [],
+      }),
+    ).toBe(false);
+    expect(
+      hasPendingTouchedDiff(["package.json", "pnpm-lock.yaml"], {
+        buildTarget: "direct",
+        directDirtyPaths: ["package.json"],
+      }),
+    ).toBe(true);
+    expect(
+      hasPendingTouchedDiff(["package.json"], {
+        buildTarget: "worktree",
+        directDirtyPaths: [],
+        worktreeDirtyPaths: ["package.json"],
+      }),
+    ).toBe(true);
+    expect(
+      hasPendingTouchedDiff(["package.json"], {
+        buildTarget: "direct",
+      }),
+    ).toBe(true);
   });
 });

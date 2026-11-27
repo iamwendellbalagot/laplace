@@ -15,6 +15,7 @@ import {
   formatFailureContextExcerpt,
   serializeRookContextChips,
 } from "../runs/stack-trace";
+import { hasPendingTouchedDiff } from "./rook-markdown";
 import { RookMarkdown } from "./RookMarkdown";
 import { RookPermissionCard } from "./RookPermissionCard";
 
@@ -86,7 +87,7 @@ export function RookPanel({
   onPreviewRookPatch,
   onJumpToLocation,
   onOpenReview,
-  onOpenVerify,
+  onOpenVerify: _onOpenVerify,
   onUndoTurn,
   onToggleExpand,
   onRookBuildTargetChange,
@@ -126,7 +127,7 @@ export function RookPanel({
   const activeProject = useWorkspaceStore((s) => s.activeProject);
   const documents = useWorkspaceStore((s) => s.documents);
   const workspaceTrusted = useWorkspaceStore((s) => s.workspaceTrusted);
-  const executions = useWorkspaceStore((s) => s.executions);
+  const editorGitStatus = useWorkspaceStore((s) => s.editorGitStatus);
   const projectRecipes = useWorkspaceStore((s) => s.projectRecipes);
   const setExecutions = useWorkspaceStore((s) => s.setExecutions);
 
@@ -181,11 +182,6 @@ export function RookPanel({
   const [worktreeCompareOpen, setWorktreeCompareOpen] = useState(false);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
   const [selectedComparePath, setSelectedComparePath] = useState<string>();
-
-  const [runningVerifyTurn, setRunningVerifyTurn] = useState<number | null>(
-    null,
-  );
-  const [verifyFeedback, setVerifyFeedback] = useState<string>();
 
   const [search, setSearch] = useState("");
   const [sessionSearch, setSessionSearch] = useState("");
@@ -409,11 +405,10 @@ export function RookPanel({
     });
   }
 
-  async function runTurnVerifyCheck(turnIndex: number) {
+  async function runTurnVerifyCheck(_turnIndex: number) {
     if (!activeProject || !workspaceTrusted) return;
     const recipe = projectRecipes[0];
-    setRunningVerifyTurn(turnIndex);
-    setVerifyFeedback(undefined);
+    setError(undefined);
     try {
       const execution = recipe
         ? await service.runProjectRecipe(
@@ -424,17 +419,8 @@ export function RookPanel({
           )
         : await service.runCheck(activeProject.id, "pnpm", ["test"]);
       setExecutions((items) => [execution, ...items]);
-      setVerifyFeedback(
-        execution.status === "passed"
-          ? `${execution.program} ${execution.args.join(" ")} passed`
-          : `${execution.program} ${execution.args.join(" ")}: ${execution.status}`,
-      );
     } catch (failure) {
-      setVerifyFeedback(
-        errorMessage(failure, "Verification check could not start."),
-      );
-    } finally {
-      setRunningVerifyTurn(null);
+      setError(errorMessage(failure, "Verification check could not start."));
     }
   }
 
@@ -1110,127 +1096,63 @@ export function RookPanel({
 
                   {isSettledAssistant &&
                     touchedFiles.length > 0 &&
-                    !message.turnUndone && (
-                      <div className="rook-turn-diff-strip">
-                        <span className="rook-turn-diff-count">
-                          {touchedFiles.length} file
-                          {touchedFiles.length === 1 ? "" : "s"} touched
-                        </span>
-                        <div className="rook-turn-diff-actions">
-                          {onOpenReview && activeProject.isGitRepository && (
-                            <button
-                              type="button"
-                              className="button button-quiet"
-                              onClick={() =>
-                                onOpenReview(touchedFiles, "last_review")
-                              }
-                            >
-                              Inspect diff ↗
-                            </button>
-                          )}
-                          {onUndoTurn && activeProject.isGitRepository && (
-                            <button
-                              type="button"
-                              className="button button-quiet"
-                              disabled={
-                                undoingTurnIndex === index || Boolean(runId)
-                              }
-                              onClick={() => {
-                                setUndoingTurnIndex(index);
-                                void onUndoTurn(index, touchedFiles).finally(
-                                  () => setUndoingTurnIndex(null),
-                                );
-                              }}
-                            >
-                              {undoingTurnIndex === index
-                                ? "Undoing…"
-                                : "Undo turn"}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                  {isSettledAssistant &&
-                    touchedFiles.length > 0 &&
                     !message.turnUndone &&
-                    !message.planOnly &&
-                    workspaceTrusted &&
                     (() => {
-                      const projectChecks = executions.filter(
-                        (item) => item.projectId === activeProject.id,
+                      const hasPendingDiff = hasPendingTouchedDiff(
+                        touchedFiles,
+                        {
+                          buildTarget,
+                          directDirtyPaths: editorGitStatus?.files.map(
+                            (entry) => entry.path,
+                          ),
+                          worktreeDirtyPaths: worktreeSnapshot?.files.map(
+                            (entry) => entry.path,
+                          ),
+                        },
                       );
-                      const latestCheck = projectChecks[0];
-                      const primaryRecipe = projectRecipes[0];
-                      const checkFailed =
-                        latestCheck &&
-                        (latestCheck.status === "failed" ||
-                          latestCheck.status === "timed_out" ||
-                          latestCheck.status === "start_failed");
                       return (
-                        <div className="rook-verify-strip">
-                          <div className="rook-verify-strip-status">
-                            <span
-                              className={`verify-status-pill verify-status-${latestCheck?.status ?? "stale"}`}
-                            >
-                              {latestCheck
-                                ? `${latestCheck.program}: ${latestCheck.status}`
-                                : primaryRecipe
-                                  ? `Suggested: ${primaryRecipe.name}`
-                                  : "Not verified"}
-                            </span>
-                            {verifyFeedback && (
-                              <span className="rook-verify-note">
-                                {verifyFeedback}
-                              </span>
-                            )}
-                          </div>
-                          <div className="rook-turn-diff-actions">
-                            <button
-                              type="button"
-                              className="button button-quiet"
-                              disabled={runningVerifyTurn === index}
-                              onClick={() => void runTurnVerifyCheck(index)}
-                            >
-                              {runningVerifyTurn === index
-                                ? "Running…"
-                                : primaryRecipe
-                                  ? `Verify (${primaryRecipe.name})`
-                                  : "Run verify"}
-                            </button>
-                            {checkFailed && latestCheck && (
-                              <button
-                                type="button"
-                                className="button button-primary"
-                                disabled={!session || Boolean(runId)}
-                                onClick={() => {
-                                  const excerpt = formatFailureContextExcerpt(
-                                    `${latestCheck.program} ${latestCheck.args.join(" ")}`,
-                                    latestCheck.output ||
-                                      "(no output recorded)",
-                                  );
-                                  dispatchRookPrompt(
-                                    `Fix verification failure in \`${latestCheck.program}\` and prepare for re-verify`,
-                                    `Fix the failure from \`${latestCheck.program} ${latestCheck.args.join(" ")}\` (status: ${latestCheck.status}) and keep the diff minimal.\n\nFailure output:\n${excerpt}`,
-                                    excerpt,
-                                  );
-                                }}
-                              >
-                                Fix failure &amp; re-verify
-                              </button>
-                            )}
-                            {onOpenVerify && (
-                              <button
-                                type="button"
-                                className="button button-quiet"
-                                onClick={onOpenVerify}
-                              >
-                                {projectChecks.length >= 2
-                                  ? "Compare vs prev ↗"
-                                  : "Verify ↗"}
-                              </button>
-                            )}
-                          </div>
+                        <div className="rook-turn-diff-strip">
+                          <span className="rook-turn-diff-count">
+                            {touchedFiles.length} file
+                            {touchedFiles.length === 1 ? "" : "s"}{" "}
+                            {hasPendingDiff ? "touched" : "committed"}
+                          </span>
+                          {hasPendingDiff && (
+                            <div className="rook-turn-diff-actions">
+                              {onOpenReview &&
+                                activeProject.isGitRepository && (
+                                  <button
+                                    type="button"
+                                    className="button button-quiet"
+                                    onClick={() =>
+                                      onOpenReview(touchedFiles, "last_review")
+                                    }
+                                  >
+                                    Inspect diff ↗
+                                  </button>
+                                )}
+                              {onUndoTurn && activeProject.isGitRepository && (
+                                <button
+                                  type="button"
+                                  className="button button-quiet"
+                                  disabled={
+                                    undoingTurnIndex === index || Boolean(runId)
+                                  }
+                                  onClick={() => {
+                                    setUndoingTurnIndex(index);
+                                    void onUndoTurn(
+                                      index,
+                                      touchedFiles,
+                                    ).finally(() => setUndoingTurnIndex(null));
+                                  }}
+                                >
+                                  {undoingTurnIndex === index
+                                    ? "Undoing…"
+                                    : "Undo turn"}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })()}

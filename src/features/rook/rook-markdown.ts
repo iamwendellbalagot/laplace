@@ -271,3 +271,22 @@ export function joinRookTurnText(prefix: string, nextSegment: string): string {
   }
   return `${prefix}\n\n${nextSegment}`;
 }
+
+/** Return true when at least one touched file still has pending diff in direct or worktree status. */
+export function hasPendingTouchedDiff(
+  touchedFiles: readonly string[],
+  options: {
+    buildTarget: "direct" | "worktree";
+    directDirtyPaths?: readonly string[];
+    worktreeDirtyPaths?: readonly string[];
+  },
+): boolean {
+  if (touchedFiles.length === 0) return false;
+  const dirty =
+    options.buildTarget === "worktree"
+      ? options.worktreeDirtyPaths
+      : options.directDirtyPaths;
+  if (!dirty) return true;
+  const dirtySet = new Set(dirty);
+  return touchedFiles.some((file) => dirtySet.has(file));
+}
