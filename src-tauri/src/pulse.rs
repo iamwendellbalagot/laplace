@@ -69,7 +69,13 @@ pub(crate) fn inspect_git_pulse(
     let output = Command::new("git")
         .arg("-c")
         .arg("core.fsmonitor=false")
-        .args(["status", "--porcelain=v1", "-z", "--branch"])
+        .args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+        ])
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -97,6 +103,10 @@ pub(crate) fn inspect_git_pulse(
         }
         let bytes = entry.as_bytes();
         if bytes.len() >= 3 && bytes[2] == b' ' {
+            let path_part = &entry[3..];
+            if path_part.ends_with('/') {
+                continue;
+            }
             if bytes[0] == b'?' && bytes[1] == b'?' {
                 untracked_count += 1;
             } else {

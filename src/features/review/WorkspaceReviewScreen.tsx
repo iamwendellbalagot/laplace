@@ -1453,10 +1453,11 @@ export function WorkspaceReviewScreen({
                         const fileLens =
                           allLensEntries[diffLensKey(project.id, file.path)]
                             ?.result;
+                        const cleanPath = file.path.replace(/\/+$/, "");
                         const baseName =
-                          file.path.split("/").at(-1) ?? file.path;
-                        const dirName = file.path.includes("/")
-                          ? file.path.slice(0, file.path.lastIndexOf("/"))
+                          cleanPath.split("/").at(-1) || cleanPath;
+                        const dirName = cleanPath.includes("/")
+                          ? cleanPath.slice(0, cleanPath.lastIndexOf("/"))
                           : "";
                         return (
                           <div

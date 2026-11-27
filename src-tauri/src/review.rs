@@ -354,7 +354,13 @@ fn git_operation_in_progress(root: &Path) -> bool {
 fn read_git_status_at(root: &Path, operation_id: &str) -> Result<GitStatusResponse, IpcError> {
     let output = git_read_raw(
         root,
-        &["status", "--porcelain=v1", "-z", "--branch"],
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+        ],
         operation_id,
     )?;
     if !output.status.success() {
@@ -502,6 +508,15 @@ pub(crate) fn read_git_file_diff_pair_at(
             kind: ProjectFileReadKind::Text,
             original: Some(original.unwrap_or_default()),
             modified: Some(String::new()),
+        });
+    }
+    if full_path.is_dir() {
+        return Ok(GitDiffPair {
+            path: relative_path.to_owned(),
+            status: if in_head { "modified" } else { "added" }.to_owned(),
+            kind: ProjectFileReadKind::Binary,
+            original: None,
+            modified: None,
         });
     }
 
@@ -4127,6 +4142,20 @@ mod review_tests {
         let range_ref =
             list_git_ref_diff_files_at(&root, "HEAD~1..HEAD", "HEAD", "op-bad2").unwrap_err();
         assert_eq!(range_ref.code, "invalid_git_ref");
+
+        // Untracked subdirectories expand to real files, never trailing-slash directories
+        fs::create_dir_all(root.join("nested/sub")).unwrap();
+        fs::write(root.join("nested/sub/item.ts"), "export const item = 1;\n").unwrap();
+        let status = read_git_status_at(&root, "op-untracked-dir").unwrap();
+        assert!(status.files.iter().all(|f| !f.path.ends_with('/')));
+        assert!(status.files.iter().any(|f| f.path == "nested/sub/item.ts"));
+        let nested_pair =
+            read_git_file_diff_pair_at(&root, "nested/sub/item.ts", "op-nested-pair").unwrap();
+        assert_eq!(nested_pair.status, "added");
+        assert_eq!(
+            nested_pair.modified.as_deref(),
+            Some("export const item = 1;\n")
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

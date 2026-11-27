@@ -66,7 +66,8 @@ export function stepDisplayTitle(step: WalkthroughStep): string {
       ? `${step.symbolName}()`
       : step.symbolName;
   }
-  return step.filePath.split("/").at(-1) ?? step.filePath;
+  const cleanPath = step.filePath.replace(/\/+$/, "");
+  return cleanPath.split("/").at(-1) || cleanPath || step.filePath;
 }
 
 export function formatWalkthroughNarrationPrompt(

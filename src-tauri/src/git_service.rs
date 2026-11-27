@@ -100,8 +100,17 @@ pub(crate) struct WorktreeApplyResult {
 
 #[tauri::command]
 pub(crate) async fn git_status(request: GitRequest) -> Result<GitStatusResponse, IpcError> {
-    run_git(&request, &["status", "--porcelain=v1", "-z", "--branch"])
-        .and_then(|output| parse_git_status(&output.stdout, &request.operation_id))
+    run_git(
+        &request,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+        ],
+    )
+    .and_then(|output| parse_git_status(&output.stdout, &request.operation_id))
 }
 
 #[tauri::command]
@@ -219,11 +228,14 @@ pub(crate) fn parse_git_status(
                 operation_id,
             ));
         }
-        files.push(GitFileStatus {
-            index_status: status[0] as char,
-            worktree_status: status[1] as char,
-            path: entry[3..].to_owned(),
-        });
+        let path = &entry[3..];
+        if !path.ends_with('/') {
+            files.push(GitFileStatus {
+                index_status: status[0] as char,
+                worktree_status: status[1] as char,
+                path: path.to_owned(),
+            });
+        }
         if status[0] == b'R' || status[0] == b'C' || status[1] == b'R' || status[1] == b'C' {
             let _old_path = fields.next();
         }

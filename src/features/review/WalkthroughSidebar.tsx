@@ -152,8 +152,8 @@ export function WalkthroughSidebar({
                 {chapterSteps.map((step) => {
                   const isActive = step.id === activeStepId;
                   const isReviewed = reviewedIds.has(step.id);
-                  const baseName =
-                    step.filePath.split("/").at(-1) ?? step.filePath;
+                  const cleanPath = step.filePath.replace(/\/+$/, "");
+                  const baseName = cleanPath.split("/").at(-1) || cleanPath;
                   const lineLabel =
                     step.hunkIndex !== null
                       ? `${baseName}:${Math.max(1, step.newStart)}`

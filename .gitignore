@@ -9,4 +9,5 @@ src-tauri/resources/rook-runtime/
 experiments/**/node_modules/
 experiments/**/dist/
 experiments/**/target/
+experiments/**/gen/
 experiments/**/__pycache__/
