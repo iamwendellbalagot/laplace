@@ -64,6 +64,8 @@ const textPreview: ProjectFileRead = {
 function serviceFixture(overrides: Partial<AppService> = {}) {
   let receiveEvent: ((event: AppEvent) => void) | undefined;
   const service: AppService = {
+    chooseQualityReport: vi.fn(async () => null),
+    importQualitySarif: vi.fn(),
     getQualityCapabilities: vi.fn(async () => ({
       languages: [],
       providers: [],

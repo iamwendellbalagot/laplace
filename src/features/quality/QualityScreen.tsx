@@ -140,6 +140,25 @@ export function QualityScreen({
     }
   }
 
+  async function importSarif() {
+    if (!project) return;
+    setError(null);
+    try {
+      const path = await service.chooseQualityReport();
+      if (!path) return;
+      const next = await service.importQualitySarif(project.id, path);
+      setHistory((current) => {
+        const updated = [next, ...current].slice(0, 25);
+        savedReports.set(project.id, updated);
+        return updated;
+      });
+      setActiveId(next.id);
+      setSelected(null);
+    } catch (failure) {
+      setError(String(failure));
+    }
+  }
+
   if (!project || browserPreview) {
     return (
       <section className="quality-page content-page">
@@ -172,6 +191,13 @@ export function QualityScreen({
             aria-expanded={checksOpen}
           >
             Checks {ready.length}/{capabilities?.providers.length ?? 0}
+          </button>
+          <button
+            type="button"
+            onClick={() => void importSarif()}
+            disabled={running}
+          >
+            Import SARIF
           </button>
           <button
             className="quality-primary"
@@ -224,6 +250,11 @@ export function QualityScreen({
           <p>
             Project analyzers may execute project configuration and plugins. No
             tools are installed automatically.
+          </p>
+          <p>
+            Other language tools can contribute project-local SARIF 2.1.0
+            reports. Imported reports show findings but cannot verify fixes or
+            certify coverage.
           </p>
         </div>
       )}

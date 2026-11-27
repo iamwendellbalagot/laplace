@@ -1699,6 +1699,7 @@ pub fn run() {
             quality::start_quality_scan,
             quality::list_quality_scans,
             quality::cancel_quality_scan,
+            quality::import_quality_sarif,
             security::start_security_scan,
             security::list_security_scans,
             security::save_security_review_state,

@@ -86,6 +86,11 @@ import {
 } from "./contracts";
 
 export interface AppService {
+  chooseQualityReport(): Promise<string | null>;
+  importQualitySarif(
+    projectId: string,
+    reportPath: string,
+  ): Promise<QualityRun>;
   getQualityCapabilities(projectId: string): Promise<QualityCapabilities>;
   startQualityScan(projectId: string): Promise<QualityRun>;
   listQualityScans(projectId: string): Promise<QualityRun[]>;
@@ -483,6 +488,26 @@ export class AppServiceError extends Error implements IpcError {
 }
 
 export class TauriAppService implements AppService {
+  async chooseQualityReport(): Promise<string | null> {
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "SARIF reports", extensions: ["sarif", "json"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  }
+
+  async importQualitySarif(
+    projectId: string,
+    reportPath: string,
+  ): Promise<QualityRun> {
+    const request = { ...this.workspaceRequest(projectId), reportPath };
+    try {
+      return await invoke<QualityRun>("import_quality_sarif", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
   async getQualityCapabilities(
     projectId: string,
   ): Promise<QualityCapabilities> {

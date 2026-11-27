@@ -20,6 +20,15 @@ pub(crate) struct QualityRequest {
     project_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QualityImportRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    report_path: String,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Provider {
@@ -407,6 +416,97 @@ fn compare_runs(current: &mut QualityRun, previous: &QualityRun) {
     }
     current.resolved_count = remaining.values().sum();
     current.compared_to = Some(previous.id.clone());
+}
+
+fn parse_sarif(root: &Path, output: &[u8]) -> Result<(Vec<Finding>, Vec<Provider>), String> {
+    let report: serde_json::Value =
+        serde_json::from_slice(output).map_err(|_| "Invalid SARIF JSON")?;
+    if report["version"].as_str() != Some("2.1.0") {
+        return Err("Only SARIF 2.1.0 is supported".to_owned());
+    }
+    let runs = report["runs"]
+        .as_array()
+        .ok_or("SARIF report omitted runs")?;
+    if runs.len() > 50 {
+        return Err("SARIF report exceeded the run limit".to_owned());
+    }
+    let mut providers = Vec::new();
+    let mut findings = Vec::new();
+    for run in runs {
+        let name = run["tool"]["driver"]["name"]
+            .as_str()
+            .ok_or("SARIF run omitted the tool name")?
+            .chars()
+            .take(100)
+            .collect::<String>();
+        if run["invocations"].as_array().is_some_and(|invocations| {
+            invocations
+                .iter()
+                .any(|invocation| invocation["executionSuccessful"].as_bool() == Some(false))
+        }) {
+            return Err("SARIF tool reported incomplete execution".to_owned());
+        }
+        providers.push(Provider {
+            id: name.clone(),
+            language: "Imported report".to_owned(),
+            available: false,
+            description: "Imported SARIF; coverage unknown".to_owned(),
+        });
+        let results = run["results"]
+            .as_array()
+            .ok_or("SARIF run omitted results")?;
+        if findings.len() + results.len() > MAX_FINDINGS {
+            return Err("SARIF report exceeded the finding limit".to_owned());
+        }
+        for entry in results {
+            if entry["suppressions"]
+                .as_array()
+                .is_some_and(|suppressions| !suppressions.is_empty())
+            {
+                continue;
+            }
+            let location = &entry["locations"][0]["physicalLocation"];
+            let uri = location["artifactLocation"]["uri"]
+                .as_str()
+                .ok_or("SARIF result omitted a source URI")?;
+            // Do not resolve URI schemes, encoded traversal, or remote sources from untrusted reports.
+            if uri.contains('%')
+                || uri.contains(':')
+                || uri.contains('?')
+                || uri.contains('#')
+                || uri.contains('\\')
+            {
+                return Err("SARIF report contained an unsupported source URI".to_owned());
+            }
+            let path =
+                safe_path(root, uri).ok_or("SARIF report referenced an inaccessible file")?;
+            let message = entry["message"]["text"]
+                .as_str()
+                .ok_or("SARIF result omitted a message")?;
+            findings.push(Finding {
+                provider: name.clone(),
+                rule: entry["ruleId"]
+                    .as_str()
+                    .unwrap_or("sarif")
+                    .chars()
+                    .take(128)
+                    .collect(),
+                message: message.chars().take(1000).collect(),
+                path,
+                line: location["region"]["startLine"]
+                    .as_u64()
+                    .ok_or("SARIF result omitted a line")?,
+                priority: if entry["level"].as_str() == Some("error") {
+                    "error"
+                } else {
+                    "warning"
+                }
+                .to_owned(),
+                change: None,
+            });
+        }
+    }
+    Ok((findings, providers))
 }
 
 fn safe_path(root: &Path, reported: &str) -> Option<String> {
@@ -1005,11 +1105,21 @@ pub(crate) async fn start_quality_scan(
             &request.operation_id,
         )
     })?;
-    let json = serde_json::to_string(&run).map_err(|_| {
+    persist_run(&pool, &root, &run, &request.operation_id).await?;
+    Ok(run)
+}
+
+async fn persist_run(
+    pool: &SqlitePool,
+    root: &Path,
+    run: &QualityRun,
+    operation_id: &str,
+) -> Result<(), IpcError> {
+    let json = serde_json::to_string(run).map_err(|_| {
         terminal_error(
             "quality_store_failed",
             "Quality results could not be saved.",
-            &request.operation_id,
+            operation_id,
         )
     })?;
     sqlx::query(
@@ -1019,21 +1129,67 @@ pub(crate) async fn start_quality_scan(
     .bind(root.to_string_lossy().as_ref())
     .bind(json)
     .bind(run.completed_at)
-    .execute(&pool)
+    .execute(pool)
     .await
     .map_err(|_| {
         terminal_error(
             "quality_store_failed",
             "Quality results could not be saved.",
-            &request.operation_id,
+            operation_id,
         )
     })?;
     sqlx::query("DELETE FROM quality_runs WHERE project_id = ? AND id NOT IN (SELECT id FROM quality_runs WHERE project_id = ? ORDER BY completed_at DESC LIMIT 25)")
         .bind(root.to_string_lossy().as_ref())
         .bind(root.to_string_lossy().as_ref())
-        .execute(&pool)
+        .execute(pool)
         .await
-        .map_err(|_| terminal_error("quality_store_failed", "Quality history could not be pruned.", &request.operation_id))?;
+        .map_err(|_| terminal_error("quality_store_failed", "Quality history could not be pruned.", operation_id))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn import_quality_sarif(
+    app: tauri::AppHandle,
+    database: tauri::State<'_, DomainDatabase>,
+    request: QualityImportRequest,
+) -> Result<QualityRun, IpcError> {
+    let root = validate(&QualityRequest {
+        schema_version: request.schema_version,
+        operation_id: request.operation_id.clone(),
+        project_id: request.project_id.clone(),
+    })?;
+    let report = fs::canonicalize(&request.report_path).map_err(|_| {
+        terminal_error(
+            "quality_import_invalid",
+            "The selected report could not be opened.",
+            &request.operation_id,
+        )
+    })?;
+    if !report.starts_with(&root) || !report.is_file() {
+        return Err(terminal_error(
+            "quality_import_invalid",
+            "Select a SARIF file inside the project.",
+            &request.operation_id,
+        ));
+    }
+    let operation_id = request.operation_id.clone();
+    let run = tokio::task::spawn_blocking(move || {
+        if fs::metadata(&report).map_err(|_| "The selected report could not be read")?.len() > MAX_REPORT as u64 {
+            return Err("SARIF report exceeded 8 MiB".to_owned());
+        }
+        let bytes = fs::read(&report).map_err(|_| "The selected report could not be read".to_owned())?;
+        if bytes.len() > MAX_REPORT { return Err("SARIF report exceeded 8 MiB".to_owned()); }
+        let (findings, providers) = parse_sarif(&root, &bytes)?;
+        Ok::<_, String>(QualityRun { id: operation_id, completed_at: now_ms(), status: "partial".to_owned(), findings, providers, warnings: vec!["Imported SARIF coverage and source version are unknown. Imported findings cannot verify resolved issues.".to_owned()], source_digest: String::new(), environment_digest: None, compared_to: None, resolved_count: 0, introduced_count: 0 })
+    }).await.map_err(|_| terminal_error("quality_import_failed", "SARIF import was interrupted.", &request.operation_id))?
+        .map_err(|error| terminal_error("quality_import_invalid", &error, &request.operation_id))?;
+    let pool = open_domain_database(&app, &database).await?;
+    let project = validate(&QualityRequest {
+        schema_version: request.schema_version,
+        operation_id: request.operation_id.clone(),
+        project_id: request.project_id,
+    })?;
+    persist_run(&pool, &project, &run, &request.operation_id).await?;
     Ok(run)
 }
 
@@ -1291,5 +1447,24 @@ mod tests {
         assert_eq!(candidate.resolved_count, 1);
         assert_eq!(candidate.introduced_count, 0);
         assert_eq!(candidate.findings[0].change.as_deref(), Some("existing"));
+    }
+
+    #[test]
+    fn sarif_import_keeps_local_issues_but_rejects_remote_locations() {
+        let directory =
+            std::env::temp_dir().join(format!("laplace-quality-sarif-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let root = fs::canonicalize(directory).unwrap();
+        fs::write(root.join("src.rs"), "fn main() {}\n").unwrap();
+        let report = br#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Clippy"}},"invocations":[{"executionSuccessful":true}],"results":[{"ruleId":"clippy::needless_return","level":"warning","message":{"text":"Needless return"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src.rs"},"region":{"startLine":1}}}]}]}]}"#;
+        let (findings, providers) = parse_sarif(&root, report).unwrap();
+        assert_eq!(findings[0].rule, "clippy::needless_return");
+        assert_eq!(providers[0].id, "Clippy");
+        let unsafe_report = br#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Tool"}},"results":[{"message":{"text":"outside"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"https://host/file.rs"},"region":{"startLine":1}}}]}]}]}"#;
+        assert!(parse_sarif(&root, unsafe_report).is_err());
+        let failed_tool = br#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Tool"}},"invocations":[{"executionSuccessful":false}],"results":[]}]}"#;
+        assert!(parse_sarif(&root, failed_tool).is_err());
+        fs::remove_file(root.join("src.rs")).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 }
