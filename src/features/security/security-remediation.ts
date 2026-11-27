@@ -286,13 +286,13 @@ export function buildRookRemediationPrompt(input: {
     "3. For secret/credential findings (values are redacted), replace hardcoded credentials with environment/config lookups; never fabricate or inline secret values, and clearly note that the user must rotate any exposed secret.",
     ...(hasDependencies
       ? [
-          "4. For dependency findings, check the manifest/lockfile and local dependency tree first (no curl/wget network lookups); if fixedVersion requires a semver-major or upstream framework bump locked by a parent dependency, stop promptly and report SKIPPED or MANUAL_ACTION with that constraint.",
+          "4. For dependency findings, check the manifest/lockfile and one local offline tree command first (no curl/wget lookups). If fixedVersion requires a semver-major or upstream framework bump locked by a parent dependency, stop promptly without changing files.",
           "5. Run relevant project unit/type/build checks only if you modified files.",
-          "6. End with a concise status list using each exact finding ID tagged FIXED, SKIPPED (with reason), or MANUAL_ACTION.",
+          '6. Format the final answer for a developer reading the chat: start each outcome on a new line tagged **Fixed**, **Skipped**, or **Manual action** with a plain explanation of the package/file and blocker (cite the exact finding ID briefly in parentheses at the end, and never say "per your rule").',
         ]
       : [
           "4. Run relevant project unit/type/build checks for the files you modified.",
-          "5. End with a concise status list using each exact finding ID tagged FIXED, SKIPPED (with reason), or MANUAL_ACTION.",
+          '5. Format the final answer on clean lines tagged **Fixed**, **Skipped**, or **Manual action** with a concise plain-language summary (cite the exact finding ID briefly in parentheses at the end, and never say "per your rule").',
         ]),
   );
 

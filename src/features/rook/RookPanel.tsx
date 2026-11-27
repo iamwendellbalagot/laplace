@@ -1251,9 +1251,7 @@ export function RookPanel({
                             )
                           }
                         >
-                          {rookMode === "build"
-                            ? "Review Rook edits ↗"
-                            : "Open Review ↗"}
+                          Open Review ↗
                         </button>
                       </div>
                     )}
