@@ -627,6 +627,7 @@ fn provider_tested_spec(id: &str) -> &'static str {
         "cargo" => "1.x",
         "dotnet" => "8.x / 9.x",
         "jscpd" => "4.x",
+        "knip" => "5.x",
         _ => "pinned",
     }
 }
@@ -738,6 +739,13 @@ fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bo
             false,
             "npm install -D jscpd@^4",
         ),
+        (
+            "knip",
+            "JavaScript / TypeScript",
+            "Dead files, unused exports, and unused dependencies",
+            false,
+            "npm install -D knip@^5",
+        ),
     ]
 }
 
@@ -802,6 +810,7 @@ fn is_version_compatible(id: &str, version: &str) -> bool {
         "cargo" => major == 1,
         "dotnet" => matches!(major, 8 | 9),
         "jscpd" => major == 4,
+        "knip" => matches!(major, 5 | 6),
         _ => true,
     }
 }
@@ -812,6 +821,7 @@ fn node_package_version(root: &Path, roots: &[String], provider_id: &str) -> Opt
         "eslint" => "eslint",
         "tsc" => "typescript",
         "jscpd" => "jscpd",
+        "knip" => "knip",
         _ => return None,
     };
     let search_roots = if roots.is_empty() {
@@ -978,10 +988,20 @@ fn capabilities_with_managed(root: &Path, managed_bin: Option<&Path>) -> Quality
         || roots
             .iter()
             .any(|rel| root.join(rel).join("tsconfig.json").is_file());
+    let has_knip_config = [
+        "knip.json",
+        "knip.jsonc",
+        "knip.ts",
+        "knip.config.ts",
+        "knip.config.js",
+    ]
+    .iter()
+    .any(|name| root.join(name).is_file());
     let has_biome_bin = executable_with_roots(root, &roots, managed_bin, "biome").is_some();
     let has_eslint_bin = executable_with_roots(root, &roots, managed_bin, "eslint").is_some();
     let has_tsc_bin = executable_with_roots(root, &roots, managed_bin, "tsc").is_some();
     let has_jscpd_bin = executable_with_roots(root, &roots, managed_bin, "jscpd").is_some();
+    let has_knip_bin = executable_with_roots(root, &roots, managed_bin, "knip").is_some();
 
     let all_entries: Vec<Provider> = provider_catalog()
         .iter()
@@ -1015,6 +1035,9 @@ fn capabilities_with_managed(root: &Path, managed_bin: Option<&Path>) -> Quality
             }
             if id == "jscpd" {
                 return !files.is_empty() && has_jscpd_bin;
+            }
+            if id == "knip" {
+                return lang_present && (has_knip_bin || has_knip_config);
             }
             lang_present
         })
@@ -1794,6 +1817,169 @@ fn line_for_byte_offset(path: &Path, offset: u64) -> u64 {
     (bytes[..end].iter().filter(|b| **b == b'\n').count() as u64) + 1
 }
 
+fn knip_item_name(item: &serde_json::Value) -> Option<&str> {
+    item.as_str()
+        .or_else(|| item["name"].as_str())
+        .or_else(|| item["symbol"].as_str())
+        .or_else(|| item["specifier"].as_str())
+}
+
+fn push_knip_finding(
+    findings: &mut Vec<Finding>,
+    path: String,
+    rule: &str,
+    message: String,
+    line: u64,
+    col: Option<u64>,
+) -> Result<(), String> {
+    let mut finding = make_finding(
+        "knip",
+        rule.to_owned(),
+        message.chars().take(1000).collect(),
+        path,
+        line.max(1),
+        "warning",
+    );
+    finding.category = "maintainability".to_owned();
+    finding.column = col;
+    findings.push(finding);
+    if findings.len() > MAX_FINDINGS {
+        return Err("Analyzer exceeded the finding limit".to_owned());
+    }
+    Ok(())
+}
+
+fn parse_knip_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> {
+    if output.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(Vec::new());
+    }
+    let data: serde_json::Value =
+        serde_json::from_slice(output).map_err(|_| "Knip returned invalid JSON")?;
+    let mut findings = Vec::new();
+
+    if let Some(files) = data["files"].as_array() {
+        for entry in files {
+            let raw = entry
+                .as_str()
+                .or_else(|| entry["file"].as_str())
+                .ok_or("Knip unused file entry omitted a path")?;
+            let path = safe_path(root, raw).ok_or("Analyzer reported an inaccessible file")?;
+            push_knip_finding(
+                &mut findings,
+                path,
+                "knip/unused-file",
+                "Unused file (never imported from any project entry point)".to_owned(),
+                1,
+                None,
+            )?;
+        }
+    }
+
+    const KNIP_KINDS: &[(&str, &str, &str)] = &[
+        ("exports", "knip/unused-export", "Unused export"),
+        ("types", "knip/unused-type", "Unused exported type"),
+        (
+            "enumMembers",
+            "knip/unused-enum-member",
+            "Unused enum member",
+        ),
+        (
+            "dependencies",
+            "knip/unused-dependency",
+            "Unused dependency",
+        ),
+        (
+            "devDependencies",
+            "knip/unused-dev-dependency",
+            "Unused devDependency",
+        ),
+        (
+            "optionalPeerDependencies",
+            "knip/unused-peer-dependency",
+            "Unused optionalPeerDependency",
+        ),
+        (
+            "unlisted",
+            "knip/unlisted-dependency",
+            "Unlisted dependency imported in code",
+        ),
+        (
+            "binaries",
+            "knip/unlisted-binary",
+            "Unlisted binary referenced",
+        ),
+        (
+            "unresolved",
+            "knip/unresolved-import",
+            "Unresolved import specifier",
+        ),
+        (
+            "duplicates",
+            "knip/duplicate-export",
+            "Duplicate exported symbol",
+        ),
+    ];
+
+    if let Some(issues) = data["issues"].as_array() {
+        for record in issues {
+            let Some(raw_file) = record["file"].as_str() else {
+                continue;
+            };
+            let path = safe_path(root, raw_file).ok_or("Analyzer reported an inaccessible file")?;
+            if record["fileIssues"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty())
+            {
+                push_knip_finding(
+                    &mut findings,
+                    path.clone(),
+                    "knip/unused-file",
+                    "Unused file (never imported from any project entry point)".to_owned(),
+                    1,
+                    None,
+                )?;
+            }
+            for (field, rule, prefix) in KNIP_KINDS {
+                if let Some(entries) = record[*field].as_array() {
+                    for entry in entries {
+                        let name = knip_item_name(entry).unwrap_or("symbol");
+                        let line = entry["line"].as_u64().unwrap_or(1);
+                        let col = entry["col"].as_u64();
+                        push_knip_finding(
+                            &mut findings,
+                            path.clone(),
+                            rule,
+                            format!("{prefix}: {name}"),
+                            line,
+                            col,
+                        )?;
+                    }
+                } else if let Some(obj) = record[*field].as_object() {
+                    for (parent_name, nested) in obj {
+                        if let Some(entries) = nested.as_array() {
+                            for entry in entries {
+                                let name = knip_item_name(entry).unwrap_or(parent_name);
+                                let line = entry["line"].as_u64().unwrap_or(1);
+                                let col = entry["col"].as_u64();
+                                push_knip_finding(
+                                    &mut findings,
+                                    path.clone(),
+                                    rule,
+                                    format!("{prefix}: {parent_name}.{name}"),
+                                    line,
+                                    col,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(findings)
+}
+
 fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Finding>, String> {
     if provider == "detekt" || provider == "dotnet" {
         let (mut findings, _) = parse_sarif(root, output)?;
@@ -1808,6 +1994,9 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
     }
     if provider == "jscpd" {
         return parse_jscpd_json(root, output);
+    }
+    if provider == "knip" {
+        return parse_knip_json(root, output);
     }
     if provider == "biome" {
         return parse_biome_json(root, output);
@@ -2427,7 +2616,8 @@ fn spawn_and_parse(
                     | "rubocop"
                     | "swiftlint"
                     | "staticcheck"
-                    | "dotnet",
+                    | "dotnet"
+                    | "knip",
                 Some(1)
             ) | ("tsc", Some(1 | 2))
                 | ("detekt", Some(2))
@@ -2477,6 +2667,14 @@ fn provider_matches_dir(dir: &Path, provider_id: &str) -> bool {
             ".eslintrc.json",
         ]),
         "biome" => any(&["package.json", "biome.json", "biome.jsonc"]),
+        "knip" => any(&[
+            "package.json",
+            "knip.json",
+            "knip.jsonc",
+            "knip.ts",
+            "knip.config.ts",
+            "knip.config.js",
+        ]),
         "ruff" => any(&["pyproject.toml", "ruff.toml", ".ruff.toml"]),
         "phpstan" => any(&[
             "composer.json",
@@ -2511,7 +2709,10 @@ fn provider_target_roots(root: &Path, roots: &[String], provider_id: &str) -> Ve
             .collect();
         // If root itself is the manifest host (e.g. Cargo workspace or root tsconfig), run at root plus independent subprojects unless root handles them cleanly.
         if matched.is_empty()
-            || matches!(provider_id, "tsc" | "eslint" | "biome" | "cargo" | "ruff")
+            || matches!(
+                provider_id,
+                "tsc" | "eslint" | "biome" | "cargo" | "ruff" | "knip"
+            )
         {
             return vec![root.to_path_buf()];
         }
@@ -2786,6 +2987,13 @@ fn run_provider_in_dir(
                 ".".to_owned(),
             ];
             temp_report_path = Some(report);
+        }
+        "knip" => {
+            owned_args = vec![
+                "--reporter".to_owned(),
+                "json".to_owned(),
+                "--no-progress".to_owned(),
+            ];
         }
         _ => return Err("Unknown analyzer".to_owned()),
     }
@@ -4561,6 +4769,41 @@ mod tests {
         assert_eq!(biome.installed_version.as_deref(), Some("3.0.0"));
         assert_eq!(biome.version_compatible, Some(false));
         assert_eq!(biome.tested_version.as_deref(), Some("2.x"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn knip_report_maps_unused_files_exports_dependencies_and_rejects_traversal() {
+        let root = test_dir("knip-parse");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/unused.ts"), "export const dead = 1;\n").unwrap();
+        fs::write(root.join("src/api.ts"), "export const unusedHelper = 2;\n").unwrap();
+        fs::write(root.join("package.json"), "{}\n").unwrap();
+
+        let report = br#"{
+            "files": ["src/unused.ts"],
+            "issues": [
+                {
+                    "file": "src/api.ts",
+                    "exports": [{"name": "unusedHelper", "line": 1, "col": 14}],
+                    "unlisted": [{"name": "zod", "line": 3, "col": 1}]
+                },
+                {
+                    "file": "package.json",
+                    "dependencies": [{"name": "lodash", "line": 5, "col": 5}]
+                }
+            ]
+        }"#;
+        let findings = parse_knip_json(&root, report).unwrap();
+        assert_eq!(findings.len(), 4);
+        assert_eq!(findings[0].rule, "knip/unused-file");
+        assert_eq!(findings[0].category, "maintainability");
+        assert_eq!(findings[1].rule, "knip/unused-export");
+        assert_eq!(findings[2].rule, "knip/unlisted-dependency");
+        assert_eq!(findings[3].rule, "knip/unused-dependency");
+
+        let bad_report = br#"{"files": ["../escape.ts"], "issues": []}"#;
+        assert!(parse_knip_json(&root, bad_report).is_err());
         let _ = fs::remove_dir_all(root);
     }
 }

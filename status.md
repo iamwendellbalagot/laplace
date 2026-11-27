@@ -1,5 +1,9 @@
 # Status
 
+- Completed: Integrated pinned Knip (`knip@^5`) dead-code, unused-export, and dependency analyzer into Code Quality (`src-tauri/src/quality.rs`):
+  - Added `knip` to `provider_catalog` (`npm install -D knip@^5`, tested range `5.x`, Node package version detection, monorepo root resolution, and optional JS/TS project activation when installed/configured so non-Knip repos keep clean coverage).
+  - Implemented `parse_knip_json` handling unused files, unused exports/types/enum members, unused/unlisted dependencies, unresolved imports, and duplicate exports mapped to `maintainability` warnings with path traversal validation.
+  - Verified with `cargo fmt`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked quality` (21 passed), and `git diff --check`.
 - Completed: Upgraded Quality setup into a pinned Analyzer Manager modal with version-manager path discovery and integrated Terminal handoff (`src-tauri/src/quality.rs`, `src/services/contracts.ts`, `src/features/quality/QualitySetupModal.tsx`, `src/features/quality/QualityChecksDrawer.tsx`, `src/features/quality/QualityScreen.tsx`, `src/features/quality/quality.css`, `src/App.tsx`):
   - Expanded `extra_tool_dirs` to probe `volta`, `mise`, `asdf`, `fnm`, `nvm`, `composer`, and `sdkman` paths without executing project scripts or spawning subshells.
   - Pinned external install commands (`staticcheck@2025.1.1`, `@biomejs/biome@2.6.9`, `ruff==0.17.6`, `eslint@^9`, `typescript@^5`, `jscpd@^4`), added `testedVersion`, `installedVersion`, `versionCompatible`, `resolvedPath`, and full `catalog` (`all 15 analyzers`) to `QualityCapabilities` via safe `node_modules` JSON inspection and bounded external native `--version` checks.
