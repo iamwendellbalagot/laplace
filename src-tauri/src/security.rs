@@ -467,6 +467,11 @@ fn append_snapshot_warnings(
             snapshot.skipped_oversized_files
         ));
     }
+    if snapshot.git_ignore_unavailable {
+        warnings.push(format!(
+            "{prefix}.git metadata is incomplete in this workspace, so .gitignore rules were skipped; built-in build and vendor exclusions still applied."
+        ));
+    }
 }
 
 fn count_original_rules(rules_path: &Path) -> usize {

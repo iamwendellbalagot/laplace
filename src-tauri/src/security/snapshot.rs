@@ -19,11 +19,14 @@ pub(crate) struct SnapshotSummary {
     pub(crate) skipped_policy_files: usize,
     pub(crate) skipped_ignored_files: usize,
     pub(crate) skipped_oversized_files: usize,
+    pub(crate) git_ignore_unavailable: bool,
 }
 
+#[derive(Default)]
 struct IgnoredEntries {
     files: std::collections::HashSet<PathBuf>,
     dirs: std::collections::HashSet<PathBuf>,
+    unavailable: bool,
 }
 
 impl IgnoredEntries {
@@ -531,6 +534,7 @@ impl SnapshotBuilder {
     }
 
     fn finish(self) -> SnapshotSummary {
+        let git_ignore_unavailable = self.ignored.unavailable;
         SnapshotSummary {
             path: self.destination_root,
             digest: format!("{:x}", self.manifest.finalize()),
@@ -541,6 +545,7 @@ impl SnapshotBuilder {
             skipped_policy_files: self.skipped_policy_files,
             skipped_ignored_files: self.skipped_ignored_files,
             skipped_oversized_files: self.skipped_oversized_files,
+            git_ignore_unavailable,
         }
     }
 }
@@ -692,10 +697,7 @@ pub(crate) fn create_git_tree_snapshot(
         let mut builder = SnapshotBuilder {
             source_root: source_root.clone(),
             destination_root: destination_root.clone(),
-            ignored: IgnoredEntries {
-                files: std::collections::HashSet::new(),
-                dirs: std::collections::HashSet::new(),
-            },
+            ignored: IgnoredEntries::default(),
             manifest: Sha256::new(),
             file_count: 0,
             total_bytes: 0,
@@ -865,12 +867,27 @@ fn collect_ignored_ls_files(
     Ok(())
 }
 
+fn is_usable_git_worktree(root: &Path) -> bool {
+    git_command(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true")
+}
+
 fn ignored_entries(root: &Path) -> Result<IgnoredEntries, String> {
-    let mut ignored = IgnoredEntries {
-        files: std::collections::HashSet::new(),
-        dirs: std::collections::HashSet::new(),
-    };
+    let mut ignored = IgnoredEntries::default();
     if !root.join(".git").exists() {
+        return Ok(ignored);
+    }
+    if !is_usable_git_worktree(root) {
+        // Incomplete or evicted `.git` folders (common in synced workspaces) should fall back
+        // to standard directory/file exclusions instead of blocking full-project scans.
+        ignored.unavailable = true;
         return Ok(ignored);
     }
     // Use git ls-files directly so glob characters in filenames (e.g. `[id].tsx`), submodules,
@@ -1099,6 +1116,30 @@ mod tests {
         assert!(!snapshot.path.join("submod").exists());
         assert_eq!(snapshot.skipped_ignored_files, 1);
         assert_eq!(snapshot.skipped_submodules, 1);
+
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    #[test]
+    fn allows_full_snapshot_when_git_metadata_is_incomplete() {
+        let root = temp_path("incomplete-git");
+        let output = temp_path("incomplete-git-output");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&output);
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(root.join("src/main.ts"), "export const ready = true;\n").unwrap();
+        fs::write(root.join("node_modules/pkg/index.js"), "ignored build").unwrap();
+
+        let snapshot = create_full_snapshot(&root, &output, "test-run-incomplete-git").unwrap();
+
+        assert!(snapshot.git_ignore_unavailable);
+        assert!(snapshot.path.join("src/main.ts").exists());
+        assert!(!snapshot.path.join("node_modules").exists());
+        assert!(!snapshot.path.join(".git").exists());
 
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(output);
