@@ -82,6 +82,7 @@ import { WorkspaceReviewScreen } from "./features/review/WorkspaceReviewScreen";
 import {
   extractReadFileFromToolSummary,
   extractTouchedFileFromToolSummary,
+  joinRookTurnText,
 } from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { SecurityScreen } from "./features/security/SecurityScreen";
@@ -1793,10 +1794,17 @@ export function App({ service, browserPreview = false }: AppProps) {
           agentEvent?.type === "text_delta" &&
           typeof agentEvent.text === "string"
         ) {
-          updateAssistant(runId, (message) => ({
-            ...message,
-            text: (message.text ?? "") + (agentEvent.text as string),
-          }));
+          updateAssistant(runId, (message) => {
+            const currentText = message.text ?? "";
+            const start = message.activeTextStart ?? currentText.length;
+            return {
+              ...message,
+              text:
+                currentText.length === start
+                  ? joinRookTurnText(currentText, agentEvent.text as string)
+                  : currentText + (agentEvent.text as string),
+            };
+          });
         } else if (
           agentEvent?.type === "message_complete" &&
           typeof agentEvent.text === "string"
@@ -1805,7 +1813,13 @@ export function App({ service, browserPreview = false }: AppProps) {
             const currentText = message.text ?? "";
             return {
               ...message,
-              text: `${currentText.slice(0, message.activeTextStart ?? currentText.length)}${agentEvent.text as string}`,
+              text: joinRookTurnText(
+                currentText.slice(
+                  0,
+                  message.activeTextStart ?? currentText.length,
+                ),
+                agentEvent.text as string,
+              ),
               activeTextStart: undefined,
               stopReason:
                 typeof agentEvent.stopReason === "string"

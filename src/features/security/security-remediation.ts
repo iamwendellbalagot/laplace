@@ -288,11 +288,11 @@ export function buildRookRemediationPrompt(input: {
       ? [
           "4. For dependency findings, check the manifest/lockfile and one local offline tree command first (no curl/wget lookups). If fixedVersion requires a semver-major or upstream framework bump locked by a parent dependency, stop promptly without changing files.",
           "5. Run relevant project unit/type/build checks only if you modified files.",
-          '6. Format the final answer for a developer reading the chat: start each outcome on a new line tagged **Fixed**, **Skipped**, or **Manual action** with a plain explanation of the package/file and blocker (cite the exact finding ID briefly in parentheses at the end, and never say "per your rule").',
+          '6. Format the final reply clearly with blank lines: one concise bullet per finding (`- **Fixed**` / `**Skipped**` / `**Manual action** — package/file: 1-sentence reason, finding ID in trailing parentheses), then a separate short line for checks/next step. Never say "per your rule".',
         ]
       : [
           "4. Run relevant project unit/type/build checks for the files you modified.",
-          '5. Format the final answer on clean lines tagged **Fixed**, **Skipped**, or **Manual action** with a concise plain-language summary (cite the exact finding ID briefly in parentheses at the end, and never say "per your rule").',
+          '5. Format the final reply clearly with blank lines: one concise bullet per finding (`- **Fixed**` / `**Skipped**` / `**Manual action** — 1-sentence summary, finding ID in trailing parentheses), then a separate line for checks. Never say "per your rule".',
         ]),
   );
 

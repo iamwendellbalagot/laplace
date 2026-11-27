@@ -258,3 +258,16 @@ export function extractReadFileFromToolSummary(
   }
   return extractToolFilePath(summary, projectPath);
 }
+
+/** Separate multi-turn assistant segments with a paragraph break when needed. */
+export function joinRookTurnText(prefix: string, nextSegment: string): string {
+  if (!prefix) return nextSegment;
+  if (!nextSegment) return prefix;
+  if (prefix.endsWith("\n\n") || nextSegment.startsWith("\n\n")) {
+    return `${prefix}${nextSegment}`;
+  }
+  if (prefix.endsWith("\n") || nextSegment.startsWith("\n")) {
+    return `${prefix}\n${nextSegment}`;
+  }
+  return `${prefix}\n\n${nextSegment}`;
+}

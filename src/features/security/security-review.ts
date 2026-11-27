@@ -1,6 +1,7 @@
 import type { AppService } from "../../services/app-service";
 import type { SecurityScanRecord } from "../../services/contracts";
 import { useRookStore } from "../../state/rook-store";
+import { joinRookTurnText } from "../rook/rook-markdown";
 import {
   checkRookModelAvailability,
   classifyXRayRuntimeError,
@@ -355,12 +356,18 @@ export async function runIsolatedDeepReview(options: {
               agentEvent.type === "text_delta" &&
               typeof agentEvent.text === "string"
             ) {
-              buffer += agentEvent.text;
+              buffer =
+                buffer.length === activeTextStart
+                  ? joinRookTurnText(buffer, agentEvent.text)
+                  : buffer + agentEvent.text;
             } else if (
               agentEvent.type === "message_complete" &&
               typeof agentEvent.text === "string"
             ) {
-              buffer = `${buffer.slice(0, activeTextStart)}${agentEvent.text}`;
+              buffer = joinRookTurnText(
+                buffer.slice(0, activeTextStart),
+                agentEvent.text,
+              );
             } else if (
               agentEvent.type === "error" &&
               typeof agentEvent.message === "string"

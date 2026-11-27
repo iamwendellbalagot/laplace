@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractReadFileFromToolSummary,
   extractTouchedFileFromToolSummary,
+  joinRookTurnText,
   parseRookInlineSegments,
   parseRookMarkdown,
 } from "./rook-markdown";
@@ -95,5 +96,20 @@ describe("rook-markdown", () => {
     expect(
       extractReadFileFromToolSummary("edit", "Edited src/App.tsx (+2/-1)"),
     ).toBeNull();
+  });
+
+  it("separates multi-turn assistant text chunks with a clean paragraph break", () => {
+    expect(joinRookTurnText("", "Hello")).toBe("Hello");
+    expect(joinRookTurnText("Checking.", "")).toBe("Checking.");
+    expect(
+      joinRookTurnText("Checking manifest.", "**Skipped** — locked."),
+    ).toBe("Checking manifest.\n\n**Skipped** — locked.");
+    expect(joinRookTurnText("Checking.\n", "Done.")).toBe("Checking.\n\nDone.");
+    expect(joinRookTurnText("Checking.", "\n- Item")).toBe(
+      "Checking.\n\n- Item",
+    );
+    expect(joinRookTurnText("Checking.\n\n", "Done.")).toBe(
+      "Checking.\n\nDone.",
+    );
   });
 });

@@ -227,7 +227,7 @@ describe("security-remediation", () => {
     expect(prompt).toContain("lodash@4.17.20");
     expect(prompt).toContain("upgrade to >= 4.17.21");
     expect(prompt).toContain("no curl/wget lookups");
-    expect(prompt).toContain("**Fixed**, **Skipped**, or **Manual action**");
+    expect(prompt).toContain("**Fixed**` / `**Skipped**` / `**Manual action**");
     expect(prompt).toContain(
       "Secret notice: matched secret material is redacted",
     );
