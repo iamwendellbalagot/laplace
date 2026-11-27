@@ -45,6 +45,13 @@ export const navigationItems: NavigationItem[] = [
     available: true,
   },
   {
+    id: "quality",
+    label: "Code Quality",
+    description: "Local checks and actionable issues",
+    symbol: "▦",
+    available: true,
+  },
+  {
     id: "settings",
     label: "Settings",
     description: "Appearance, runtime, and layout preferences",
@@ -60,6 +67,7 @@ export const screenTitles: Record<PageId, string> = {
   context: "System Map",
   verify: "Verification",
   security: "Security",
+  quality: "Code Quality",
   rook: "Rook",
   tools: "Skills & MCP",
   settings: "Settings",

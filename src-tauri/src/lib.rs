@@ -31,6 +31,7 @@ mod fs_service;
 mod git_service;
 mod impact;
 mod pulse;
+mod quality;
 mod redact;
 mod review;
 mod rook_runtime;
@@ -1648,6 +1649,7 @@ pub fn run() {
         .manage(TerminalSessions::default())
         .manage(TrustedWorkspaces::default())
         .manage(DomainDatabase::default())
+        .manage(quality::QualityJobs::default())
         .manage(RookProcesses::default())
         .manage(watcher::WorkspaceWatchers::default())
         .manage(runs::RunProcesses::default())
@@ -1693,6 +1695,10 @@ pub fn run() {
             context::delete_context_pinned_link,
             get_workspace_trust,
             security::get_security_capabilities,
+            quality::get_quality_capabilities,
+            quality::start_quality_scan,
+            quality::list_quality_scans,
+            quality::cancel_quality_scan,
             security::start_security_scan,
             security::list_security_scans,
             security::save_security_review_state,

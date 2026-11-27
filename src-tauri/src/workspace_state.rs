@@ -316,8 +316,8 @@ pub(crate) async fn save_workspace_layout_with_pool(
         _ => "terminal",
     };
     let safe_page = match active_page {
-        "home" | "editor" | "changes" | "context" | "verify" | "security" | "rook" | "tools"
-        | "settings" => active_page,
+        "home" | "editor" | "changes" | "context" | "verify" | "security" | "quality" | "rook"
+        | "tools" | "settings" => active_page,
         _ => "editor",
     };
     let safe_split_layout = split_layout_json.filter(|value| value.len() <= 65_536);

@@ -64,6 +64,14 @@ const textPreview: ProjectFileRead = {
 function serviceFixture(overrides: Partial<AppService> = {}) {
   let receiveEvent: ((event: AppEvent) => void) | undefined;
   const service: AppService = {
+    getQualityCapabilities: vi.fn(async () => ({
+      languages: [],
+      providers: [],
+      truncated: false,
+    })),
+    startQualityScan: vi.fn(),
+    listQualityScans: vi.fn(async () => []),
+    cancelQualityScan: vi.fn(async () => undefined),
     getSecurityCapabilities: vi.fn(async () => ({
       opengrep: {
         engine: "opengrep" as const,

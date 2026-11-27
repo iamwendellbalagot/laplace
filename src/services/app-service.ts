@@ -81,9 +81,15 @@ import {
   type SecurityCapabilities,
   type SecurityScanRecord,
   type SecurityScanScope,
+  type QualityCapabilities,
+  type QualityRun,
 } from "./contracts";
 
 export interface AppService {
+  getQualityCapabilities(projectId: string): Promise<QualityCapabilities>;
+  startQualityScan(projectId: string): Promise<QualityRun>;
+  listQualityScans(projectId: string): Promise<QualityRun[]>;
+  cancelQualityScan(projectId: string): Promise<void>;
   getSecurityCapabilities(projectId: string): Promise<SecurityCapabilities>;
   startSecurityScan(
     projectId: string,
@@ -477,6 +483,46 @@ export class AppServiceError extends Error implements IpcError {
 }
 
 export class TauriAppService implements AppService {
+  async getQualityCapabilities(
+    projectId: string,
+  ): Promise<QualityCapabilities> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<QualityCapabilities>("get_quality_capabilities", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async startQualityScan(projectId: string): Promise<QualityRun> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<QualityRun>("start_quality_scan", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async listQualityScans(projectId: string): Promise<QualityRun[]> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<QualityRun[]>("list_quality_scans", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async cancelQualityScan(projectId: string): Promise<void> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      await invoke("cancel_quality_scan", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
   async getSecurityCapabilities(
     projectId: string,
   ): Promise<SecurityCapabilities> {

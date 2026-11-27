@@ -91,6 +91,7 @@ import {
 } from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { SecurityScreen } from "./features/security/SecurityScreen";
+import { QualityScreen } from "./features/quality/QualityScreen";
 import type { SecurityRemediationLaunchRequest } from "./features/security/security-remediation";
 import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
 import {
@@ -3554,6 +3555,23 @@ export function App({ service, browserPreview = false }: AppProps) {
         />
       );
     }
+  } else if (page === "quality") {
+    nonEditorView = (
+      <QualityScreen
+        service={service}
+        project={activeProject ?? null}
+        browserPreview={browserPreview}
+        trusted={workspaceTrusted}
+        onOpenFile={(path, line) => void openProjectFile(path, { line })}
+        onAskRook={(prompt) => {
+          useRookStore.getState().setDraft(prompt);
+          if (activeProject)
+            rookDraftByProject.current[activeProject.id] = prompt;
+          focusDockedRook();
+          if (rookMode !== "ask") void switchRookMode("ask");
+        }}
+      />
+    );
   } else if (page === "security") {
     nonEditorView = (
       <SecurityScreen

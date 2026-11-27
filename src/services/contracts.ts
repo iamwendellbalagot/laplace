@@ -1,5 +1,37 @@
 export const IPC_SCHEMA_VERSION = 1 as const;
 
+export interface QualityProvider {
+  id: string;
+  language: string;
+  available: boolean;
+  description: string;
+}
+
+export interface QualityCapabilities {
+  languages: string[];
+  providers: QualityProvider[];
+  truncated: boolean;
+}
+
+export interface QualityFinding {
+  provider: string;
+  rule: string;
+  message: string;
+  path: string;
+  line: number;
+  priority: string;
+}
+
+export interface QualityRun {
+  id: string;
+  completedAt: number;
+  status: string;
+  findings: QualityFinding[];
+  providers: QualityProvider[];
+  warnings: string[];
+  sourceDigest: string;
+}
+
 export interface PingRequest {
   schemaVersion: number;
   operationId: string;

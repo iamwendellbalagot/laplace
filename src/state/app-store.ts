@@ -21,6 +21,7 @@ export type PageId =
   | "context"
   | "verify"
   | "security"
+  | "quality"
   | "rook"
   | "tools"
   | "settings";
