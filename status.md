@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Expanded Review tab UI scale, typography, and cockpit telemetry to eliminate empty space (`src/features/review/review.css`, `src/features/review/WorkspaceReviewScreen.tsx`):
+  - Expanded 3-pane layout columns from `236-276px / 1fr / 308-360px` to `minmax(280px, 340px) minmax(0, 1fr) minmax(360px, 440px)` with `gap: 12px` and `padding: 14px 18px 16px`, eliminating cramped side rails and wide empty center voids on desktop viewports.
+  - Scaled up typography, badge sizes, button heights, and input fields across Command Bar (title 17.5px, reticle badge 36px), Left Navigator Rail (search input 28px, font 11.5px), and Right Telemetry Dock (tabs 38px, font 11.5px, cards padding 12px).
+  - Enriched Standby Plate with a 4-pillar Mecha HUD Telemetry grid (`Branch`, `Status`, `Latest Commit`, `Quality Gate`), a quick actions cockpit (`Open Editor ↗`, `Code Quality ↗`, `Browse Git Log ↗`), and expanded recent commit cards with author attribution.
+  - Verified with `npx prettier --check`, `npx tsc --noEmit`, `npx vitest run src/features/review` (4 files, 12 passed), `npx vite build`, and `git diff --check`.
+
 - Completed: Fixed Review tab standby plate overlap and pane height inconsistency (`src/features/review/review.css`, `src/features/review/WorkspaceReviewScreen.tsx`):
   - Made `.rev-standby-plate` stretch to 100% height (`flex: 1 1 0%`, `margin: 0`, `overflow-y: auto`, `scrollbar-gutter: stable`, `box-sizing: border-box`, `gap: 16px`) and pinned `.review-center` to `height: 100%; overflow: hidden`, preventing the clean working-tree plate from floating with arbitrary margins or overflowing sibling and bottom containers.
   - Kept `.review-files-sidebar` persistently visible in the 3-column mecha grid with dedicated empty-state feedback (`.review-sidebar-empty-state` with 1-click git log browse) and matched full 100% height across Left Navigator, Center Standby, and Right Telemetry Dock panes.

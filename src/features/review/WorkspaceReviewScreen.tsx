@@ -1950,14 +1950,93 @@ export function WorkspaceReviewScreen({
                     {scopeMode === "last_review" &&
                     (snapshot?.changedFiles.length ?? 0) > 0
                       ? "Switch to 01 Working Tree to inspect earlier changes, or open a recent commit below via GitLens Archive Compare."
-                      : "No uncommitted working-tree edits detected. Inspect any recent commit below or return to the editor."}
+                      : "No uncommitted working-tree edits detected. Inspect any recent commit below, browse commit history, or return to the editor."}
                   </p>
+
+                  <div
+                    className="rev-standby-specs"
+                    role="region"
+                    aria-label="Working tree telemetry"
+                  >
+                    <div className="rev-standby-spec-tile">
+                      <span className="rev-spec-label">BRANCH</span>
+                      <strong className="rev-spec-val is-cyan">
+                        {snapshot?.branch || "main"}
+                      </strong>
+                      <small className="rev-spec-sub">Repository HEAD</small>
+                    </div>
+                    <div className="rev-standby-spec-tile">
+                      <span className="rev-spec-label">STATUS</span>
+                      <strong className="rev-spec-val is-green">
+                        TREE CLEAN
+                      </strong>
+                      <small className="rev-spec-sub">
+                        No uncommitted diffs
+                      </small>
+                    </div>
+                    <div className="rev-standby-spec-tile">
+                      <span className="rev-spec-label">LATEST COMMIT</span>
+                      <strong className="rev-spec-val is-brass">
+                        {snapshot?.lastCommitSha
+                          ? snapshot.lastCommitSha.slice(0, 10)
+                          : "HEAD"}
+                      </strong>
+                      <small className="rev-spec-sub">
+                        {commitsSnapshot?.commits[0]?.subject
+                          ? commitsSnapshot.commits[0].subject.slice(0, 36) +
+                            "…"
+                          : "Up to date"}
+                      </small>
+                    </div>
+                    <div className="rev-standby-spec-tile">
+                      <span className="rev-spec-label">QUALITY GATE</span>
+                      <strong className="rev-spec-val">
+                        {latestQualityRun?.status
+                          ? latestQualityRun.status.toUpperCase()
+                          : "READY"}
+                      </strong>
+                      <small className="rev-spec-sub">
+                        {latestQualityStale
+                          ? "Analysis stale"
+                          : "Analyzers armed"}
+                      </small>
+                    </div>
+                  </div>
+
+                  <div
+                    className="rev-standby-actions"
+                    role="group"
+                    aria-label="Review actions"
+                  >
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      onClick={() => onOpenInEditor("")}
+                    >
+                      Open Editor ↗
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      onClick={() => onOpenQuality()}
+                    >
+                      Code Quality ↗
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-primary anime-cta-chamfer"
+                      onClick={() => setViewMode("commits")}
+                    >
+                      Browse Git Log ({commitsSnapshot?.commits.length ?? 0}) ↗
+                    </button>
+                  </div>
+
                   {(commitsSnapshot?.commits.length ?? 0) > 0 && (
                     <div className="rev-standby-commits">
                       <span className="rev-kicker">
                         RECENT COMMITS // ARCHIVE
                       </span>
-                      {commitsSnapshot!.commits.slice(0, 10).map((commit) => (
+                      {commitsSnapshot!.commits.slice(0, 12).map((commit) => (
                         <div
                           key={commit.sha}
                           className="rev-standby-commit-row"
@@ -1967,6 +2046,9 @@ export function WorkspaceReviewScreen({
                               {commit.shortSha}
                             </code>
                             <strong>{commit.subject}</strong>
+                            <span className="rev-commit-author">
+                              {commit.author}
+                            </span>
                             <span className="rev-commit-age">
                               {formatRelativeAge(commit.committedAt)}
                             </span>
