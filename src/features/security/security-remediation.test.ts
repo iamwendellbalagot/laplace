@@ -226,6 +226,10 @@ describe("security-remediation", () => {
     expect(prompt).toContain("Missing CSRF origin check on POST handler.");
     expect(prompt).toContain("lodash@4.17.20");
     expect(prompt).toContain("upgrade to >= 4.17.21");
+    expect(prompt).toContain("no curl/wget network lookups");
+    expect(prompt).toContain(
+      "stop promptly and report SKIPPED or MANUAL_ACTION",
+    );
     expect(prompt).toContain(
       "Secret notice: matched secret material is redacted",
     );

@@ -274,14 +274,26 @@ export function buildRookRemediationPrompt(input: {
     );
   }
 
+  const hasDependencies =
+    plan.dependencyFindings.length > 0 ||
+    plan.advisoryOnlyDependencies.length > 0;
+
   lines.push(
     "",
     "Rules:",
-    "1. Inspect the surrounding code and callers before modifying each file.",
+    "1. Inspect only the implicated files, lockfiles, and direct callers needed for the targeted findings.",
     "2. Make minimal, idiomatic fixes that resolve the root vulnerability without breaking behavior.",
     "3. For secret/credential findings (values are redacted), replace hardcoded credentials with environment/config lookups; never fabricate or inline secret values, and clearly note that the user must rotate any exposed secret.",
-    "4. Run relevant project unit/type/build checks for the files you modified.",
-    "5. End with a concise status list using each exact finding ID tagged FIXED, SKIPPED (with reason), or MANUAL_ACTION.",
+    ...(hasDependencies
+      ? [
+          "4. For dependency findings, check the manifest/lockfile and local dependency tree first (no curl/wget network lookups); if fixedVersion requires a semver-major or upstream framework bump locked by a parent dependency, stop promptly and report SKIPPED or MANUAL_ACTION with that constraint.",
+          "5. Run relevant project unit/type/build checks only if you modified files.",
+          "6. End with a concise status list using each exact finding ID tagged FIXED, SKIPPED (with reason), or MANUAL_ACTION.",
+        ]
+      : [
+          "4. Run relevant project unit/type/build checks for the files you modified.",
+          "5. End with a concise status list using each exact finding ID tagged FIXED, SKIPPED (with reason), or MANUAL_ACTION.",
+        ]),
   );
 
   if (plan.codeGroups.length > 0) {
