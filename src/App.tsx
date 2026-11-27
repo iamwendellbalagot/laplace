@@ -561,6 +561,20 @@ export function App({ service, browserPreview = false }: AppProps) {
     recordNav("editor");
   }
 
+  function openTerminalWithCommand(command?: string) {
+    setBottomDrawerTab("terminal");
+    if (preferences.bottomDrawerCollapsed) {
+      void savePreferences({
+        ...preferences,
+        bottomDrawerCollapsed: false,
+      });
+    }
+    navigateTracked("editor");
+    if (command && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(command).catch(() => undefined);
+    }
+  }
+
   async function refreshWorkspacePulse(projectId: string) {
     if (browserPreview || !projectId) return;
     const pulse = await service.getWorkspacePulse(projectId).catch(() => null);
@@ -3749,6 +3763,7 @@ export function App({ service, browserPreview = false }: AppProps) {
           focusDockedRook();
           useRookStore.getState().requestOpenModelPicker();
         }}
+        onOpenTerminal={openTerminalWithCommand}
         onMarkRemediationReScanned={() => {
           const current = useRookStore.getState().qualityBatch;
           if (current) {
@@ -3889,21 +3904,7 @@ export function App({ service, browserPreview = false }: AppProps) {
             setWorkspaceTrusted(true);
           }}
           onOpenRookWorkspace={() => focusDockedRook()}
-          onOpenRookTerminal={(command?: string) => {
-            setBottomDrawerTab("terminal");
-            if (preferences.bottomDrawerCollapsed) {
-              void savePreferences({
-                ...preferences,
-                bottomDrawerCollapsed: false,
-              });
-            }
-            navigateTracked("editor");
-            if (command && navigator.clipboard?.writeText) {
-              void navigator.clipboard
-                .writeText(command)
-                .catch(() => undefined);
-            }
-          }}
+          onOpenRookTerminal={openTerminalWithCommand}
         />
       );
     }

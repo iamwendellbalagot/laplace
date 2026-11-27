@@ -68,6 +68,7 @@ interface Props {
   onApplyRookWorktree: () => Promise<void>;
   onFocusRook: () => void;
   onOpenRookModelPicker: () => void;
+  onOpenTerminal?: (command?: string) => void;
   onMarkRemediationReScanned: (runId: string) => void;
   onDismissRemediationBanner: () => void;
   onLatestRunChange?: (
@@ -144,6 +145,7 @@ export function QualityScreen({
   onApplyRookWorktree,
   onFocusRook,
   onOpenRookModelPicker,
+  onOpenTerminal,
   onMarkRemediationReScanned,
   onDismissRemediationBanner,
   onLatestRunChange,
@@ -1129,6 +1131,15 @@ export function QualityScreen({
             </button>
             <button
               type="button"
+              className="button button-quiet qs-compact-btn"
+              disabled={running || !capabilities}
+              title="Open analyzer package & pinned version manager"
+              onClick={() => setSetupOpen(true)}
+            >
+              Analyzers ↗
+            </button>
+            <button
+              type="button"
               className={`button button-quiet qs-compact-btn qs-checks-toggle ${subView === "overview" ? "is-open" : ""}`}
               onClick={() =>
                 setSubView((view) =>
@@ -1637,9 +1648,16 @@ export function QualityScreen({
         <QualitySetupModal
           open={setupOpen}
           providers={capabilities.providers}
+          catalog={capabilities.catalog}
           trusted={trusted}
+          refreshing={recheckingTools}
           onClose={() => setSetupOpen(false)}
           onInstall={installTools}
+          onRemoveManaged={
+            service.removeQualityTools ? removeManagedTool : undefined
+          }
+          onRefreshCapabilities={() => void refreshCapabilities()}
+          onOpenTerminal={onOpenTerminal}
           onListenProgress={
             service.listenQualityInstallProgress
               ? (listener) => service.listenQualityInstallProgress!(listener)
@@ -1710,6 +1728,7 @@ export function QualityScreen({
               onRemoveManaged={
                 service.removeQualityTools ? removeManagedTool : undefined
               }
+              onOpenTerminal={onOpenTerminal}
             />
           )}
         </div>

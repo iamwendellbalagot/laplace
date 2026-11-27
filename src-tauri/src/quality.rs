@@ -97,6 +97,14 @@ struct Provider {
     download_bytes: Option<u64>,
     #[serde(default)]
     managed_installed: bool,
+    #[serde(default)]
+    tested_version: Option<String>,
+    #[serde(default)]
+    installed_version: Option<String>,
+    #[serde(default)]
+    version_compatible: Option<bool>,
+    #[serde(default)]
+    resolved_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -104,6 +112,7 @@ struct Provider {
 pub(crate) struct QualityCapabilities {
     languages: Vec<String>,
     providers: Vec<Provider>,
+    catalog: Vec<Provider>,
     truncated: bool,
     source_digest: String,
     roots: Vec<String>,
@@ -421,7 +430,50 @@ fn extra_tool_dirs(managed_bin: Option<&Path>) -> Vec<PathBuf> {
             home.join(".pub-cache").join("bin"),
             home.join(".rbenv").join("shims"),
             home.join(".pyenv").join("shims"),
+            home.join(".volta").join("bin"),
+            home.join(".local").join("share").join("mise").join("shims"),
+            home.join(".asdf").join("shims"),
+            home.join(".local")
+                .join("share")
+                .join("fnm")
+                .join("aliases")
+                .join("default")
+                .join("bin"),
+            home.join("Library")
+                .join("Application Support")
+                .join("fnm")
+                .join("aliases")
+                .join("default")
+                .join("bin"),
+            home.join(".composer").join("vendor").join("bin"),
+            home.join(".sdkman")
+                .join("candidates")
+                .join("java")
+                .join("current")
+                .join("bin"),
+            home.join(".sdkman")
+                .join("candidates")
+                .join("kotlin")
+                .join("current")
+                .join("bin"),
+            home.join(".sdkman")
+                .join("candidates")
+                .join("gradle")
+                .join("current")
+                .join("bin"),
         ]);
+        let nvm_versions = home.join(".nvm").join("versions").join("node");
+        if let Ok(entries) = fs::read_dir(&nvm_versions) {
+            let mut nvm_bins: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .take(16)
+                .map(|entry| entry.path().join("bin"))
+                .filter(|path| path.is_dir())
+                .collect();
+            nvm_bins.sort();
+            nvm_bins.reverse();
+            dirs.extend(nvm_bins);
+        }
     }
     dirs.extend([
         PathBuf::from("/opt/homebrew/bin"),
@@ -558,6 +610,27 @@ fn provider_role(id: &str) -> &'static str {
     }
 }
 
+fn provider_tested_spec(id: &str) -> &'static str {
+    match id {
+        "ruff" => "0.17.x",
+        "biome" => "2.x",
+        "eslint" => "8.x / 9.x",
+        "tsc" => "5.x",
+        "phpstan" => "1.x / 2.x",
+        "rubocop" => "1.x",
+        "pmd" => "7.x",
+        "detekt" => "1.x",
+        "swiftlint" => "0.5x / 0.6x",
+        "staticcheck" => "2024.x / 2025.x",
+        "cppcheck" => "2.x",
+        "dart" => "3.x",
+        "cargo" => "1.x",
+        "dotnet" => "8.x / 9.x",
+        "jscpd" => "4.x",
+        _ => "pinned",
+    }
+}
+
 fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bool, &'static str)] {
     &[
         (
@@ -565,42 +638,42 @@ fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bo
             "Python",
             "Python correctness and style",
             false,
-            "pip install ruff or brew install ruff",
+            "pip install 'ruff==0.17.6' or brew install ruff",
         ),
         (
             "eslint",
             "JavaScript / TypeScript",
             "JavaScript and TypeScript project rules",
             false,
-            "npm install -D eslint",
+            "npm install -D eslint@^9",
         ),
         (
             "biome",
             "JavaScript / TypeScript",
             "Biome JS/TS lint and correctness checks",
             false,
-            "npm install -D @biomejs/biome",
+            "npm install -D @biomejs/biome@2.6.9",
         ),
         (
             "tsc",
             "JavaScript / TypeScript",
             "TypeScript compiler type checks",
             false,
-            "npm install -D typescript",
+            "npm install -D typescript@^5",
         ),
         (
             "phpstan",
             "PHP",
             "PHP static analysis",
             false,
-            "composer require --dev phpstan/phpstan",
+            "composer require --dev phpstan/phpstan:^2.1",
         ),
         (
             "rubocop",
             "Ruby",
             "Ruby correctness and style",
             false,
-            "gem install rubocop",
+            "gem install rubocop -v '~> 1.75'",
         ),
         (
             "pmd",
@@ -628,7 +701,7 @@ fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bo
             "Go",
             "Go static analysis",
             false,
-            "go install honnef.co/go/tools/cmd/staticcheck@latest",
+            "go install honnef.co/go/tools/cmd/staticcheck@2025.1.1",
         ),
         (
             "cppcheck",
@@ -663,7 +736,7 @@ fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bo
             "Duplication",
             "Cross-language copy/paste duplication signal (ranking signal only)",
             false,
-            "npm install -D jscpd",
+            "npm install -D jscpd@^4",
         ),
     ]
 }
@@ -676,6 +749,202 @@ fn managed_metadata(id: &str) -> Option<(&'static str, &'static str, &'static st
         "biome" => Some((BIOME_VERSION, BIOME_URL, BIOME_SHA256, BIOME_BYTES)),
         "ruff" => Some((RUFF_VERSION, RUFF_URL, RUFF_SHA256, RUFF_BYTES)),
         _ => None,
+    }
+}
+
+fn extract_semver_token(raw: &str) -> Option<String> {
+    for token in raw.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')) {
+        let trimmed = token.trim_start_matches('v').trim_matches('.');
+        let mut parts = trimmed.split('.');
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        let Some(second) = parts.next() else {
+            continue;
+        };
+        if !first.is_empty()
+            && !second.is_empty()
+            && first.chars().all(|c| c.is_ascii_digit())
+            && second
+                .split('-')
+                .next()
+                .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        {
+            return Some(trimmed.chars().take(32).collect());
+        }
+    }
+    None
+}
+
+fn is_version_compatible(id: &str, version: &str) -> bool {
+    let mut parts = version.split('.').filter_map(|p| {
+        p.split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|d| d.parse::<u64>().ok())
+    });
+    let Some(major) = parts.next() else {
+        return true;
+    };
+    let minor = parts.next().unwrap_or(0);
+    match id {
+        "biome" => major == 2,
+        "ruff" => major == 0 && minor <= 25,
+        "eslint" => matches!(major, 8 | 9),
+        "tsc" => major == 5,
+        "phpstan" => matches!(major, 1 | 2),
+        "rubocop" => major == 1,
+        "pmd" => major == 7,
+        "detekt" => major == 1,
+        "swiftlint" => major == 0 && minor >= 45,
+        "staticcheck" => matches!(major, 2023..=2026),
+        "cppcheck" => major == 2,
+        "dart" => major == 3,
+        "cargo" => major == 1,
+        "dotnet" => matches!(major, 8 | 9),
+        "jscpd" => major == 4,
+        _ => true,
+    }
+}
+
+fn node_package_version(root: &Path, roots: &[String], provider_id: &str) -> Option<String> {
+    let pkg = match provider_id {
+        "biome" => "@biomejs/biome",
+        "eslint" => "eslint",
+        "tsc" => "typescript",
+        "jscpd" => "jscpd",
+        _ => return None,
+    };
+    let search_roots = if roots.is_empty() {
+        vec![root.to_path_buf()]
+    } else {
+        roots
+            .iter()
+            .map(|rel| {
+                if rel == "." {
+                    root.to_path_buf()
+                } else {
+                    root.join(rel)
+                }
+            })
+            .collect()
+    };
+    for base in search_roots {
+        let mut pkg_json = base.join("node_modules");
+        for part in pkg.split('/') {
+            pkg_json.push(part);
+        }
+        pkg_json.push("package.json");
+        if let Ok(bytes) = fs::read(&pkg_json) {
+            if bytes.len() <= 256 * 1024 {
+                if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(version) = json["version"].as_str() {
+                        return Some(version.chars().take(32).collect());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn probe_native_version(id: &str, program: &Path) -> Option<String> {
+    let arg = match id {
+        "biome" | "ruff" | "cppcheck" | "cargo" => "--version",
+        "staticcheck" => "-version",
+        "swiftlint" => "version",
+        _ => return None,
+    };
+    let mut cmd = Command::new(program);
+    cmd.arg(arg)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let start = Instant::now();
+    loop {
+        if start.elapsed() > Duration::from_millis(800) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let out = child.wait_with_output().ok()?;
+                let text = String::from_utf8_lossy(&out.stdout);
+                return extract_semver_token(&text);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn detect_provider_version(
+    root: &Path,
+    roots: &[String],
+    managed_bin: Option<&Path>,
+    id: &str,
+    program: &Path,
+) -> (Option<String>, Option<bool>) {
+    if let (Some(bin_dir), Some((managed_ver, _, _, _))) = (managed_bin, managed_metadata(id)) {
+        if program == bin_dir.join(id) {
+            return (Some(managed_ver.to_owned()), Some(true));
+        }
+    }
+    if let Some(ver) = node_package_version(root, roots, id) {
+        let compat = is_version_compatible(id, &ver);
+        return (Some(ver), Some(compat));
+    }
+    // Never spawn binaries residing inside an untrusted repo before execution consent.
+    if !program.starts_with(root) {
+        if let Some(ver) = probe_native_version(id, program) {
+            let compat = is_version_compatible(id, &ver);
+            return (Some(ver), Some(compat));
+        }
+    }
+    (None, None)
+}
+
+fn build_provider_entry(
+    root: &Path,
+    roots: &[String],
+    managed_bin: Option<&Path>,
+    entry: &(&'static str, &'static str, &'static str, bool, &'static str),
+) -> Provider {
+    let (id, lang, description, requires_build, install_hint) = *entry;
+    let managed = managed_metadata(id);
+    let managed_installed = managed_bin.is_some_and(|dir| dir.join(id).is_file());
+    let resolved = executable_with_roots(root, roots, managed_bin, id);
+    let available = resolved.is_some();
+    let (installed_version, version_compatible) = match resolved.as_deref() {
+        Some(program) => detect_provider_version(root, roots, managed_bin, id, program),
+        None => (None, None),
+    };
+    let resolved_path = resolved.map(|path| path.to_string_lossy().into_owned());
+    Provider {
+        id: id.to_owned(),
+        language: lang.to_owned(),
+        description: description.to_owned(),
+        role: provider_role(id).to_owned(),
+        available,
+        requires_build,
+        install_hint: install_hint.to_owned(),
+        installable: managed.is_some() && (!available || !managed_installed),
+        managed_version: managed.map(|(v, _, _, _)| v.to_owned()),
+        download_bytes: managed.map(|(_, _, _, b)| b),
+        managed_installed,
+        tested_version: Some(provider_tested_spec(id).to_owned()),
+        installed_version,
+        version_compatible,
+        resolved_path,
     }
 }
 
@@ -714,14 +983,21 @@ fn capabilities_with_managed(root: &Path, managed_bin: Option<&Path>) -> Quality
     let has_tsc_bin = executable_with_roots(root, &roots, managed_bin, "tsc").is_some();
     let has_jscpd_bin = executable_with_roots(root, &roots, managed_bin, "jscpd").is_some();
 
-    let providers = provider_catalog()
+    let all_entries: Vec<Provider> = provider_catalog()
         .iter()
-        .filter(|(id, lang, _, _, _)| {
+        .map(|entry| build_provider_entry(root, &roots, managed_bin, entry))
+        .collect();
+
+    let providers = all_entries
+        .iter()
+        .filter(|item| {
+            let id = item.id.as_str();
+            let lang = item.language.as_str();
             let lang_present = languages.iter().any(|value| value == lang);
-            if *id == "tsc" {
+            if id == "tsc" {
                 return lang_present && (has_tsconfig || has_tsc_bin);
             }
-            if *id == "biome" {
+            if id == "biome" {
                 return lang_present
                     && (has_biome_config
                         || has_biome_bin
@@ -729,7 +1005,7 @@ fn capabilities_with_managed(root: &Path, managed_bin: Option<&Path>) -> Quality
                             && !has_eslint_config
                             && managed_metadata("biome").is_some()));
             }
-            if *id == "eslint" {
+            if id == "eslint" {
                 return lang_present
                     && (has_eslint_bin
                         || has_eslint_config
@@ -737,33 +1013,17 @@ fn capabilities_with_managed(root: &Path, managed_bin: Option<&Path>) -> Quality
                             && !has_biome_bin
                             && managed_metadata("biome").is_none()));
             }
-            if *id == "jscpd" {
+            if id == "jscpd" {
                 return !files.is_empty() && has_jscpd_bin;
             }
             lang_present
         })
-        .map(|(id, lang, description, requires_build, install_hint)| {
-            let managed = managed_metadata(id);
-            let managed_installed = managed_bin.is_some_and(|dir| dir.join(id).is_file());
-            let available = executable_with_roots(root, &roots, managed_bin, id).is_some();
-            Provider {
-                id: (*id).to_owned(),
-                language: (*lang).to_owned(),
-                description: (*description).to_owned(),
-                role: provider_role(id).to_owned(),
-                available,
-                requires_build: *requires_build,
-                install_hint: (*install_hint).to_owned(),
-                installable: !available && managed.is_some(),
-                managed_version: managed.map(|(v, _, _, _)| v.to_owned()),
-                download_bytes: managed.map(|(_, _, _, b)| b),
-                managed_installed,
-            }
-        })
+        .cloned()
         .collect();
     QualityCapabilities {
         languages,
         providers,
+        catalog: all_entries,
         truncated: truncated || digest_truncated,
         source_digest,
         roots,
@@ -1163,6 +1423,10 @@ fn parse_sarif(root: &Path, output: &[u8]) -> Result<(Vec<Finding>, Vec<Provider
             managed_version: None,
             download_bytes: None,
             managed_installed: false,
+            tested_version: None,
+            installed_version: None,
+            version_compatible: None,
+            resolved_path: None,
         });
         let results = run["results"]
             .as_array()
@@ -3804,6 +4068,10 @@ mod tests {
             managed_version: None,
             download_bytes: None,
             managed_installed: false,
+            tested_version: None,
+            installed_version: None,
+            version_compatible: None,
+            resolved_path: None,
         };
         let previous = QualityRun {
             id: "baseline".to_owned(),
@@ -3881,6 +4149,10 @@ mod tests {
             managed_version: None,
             download_bytes: None,
             managed_installed: false,
+            tested_version: None,
+            installed_version: None,
+            version_compatible: None,
+            resolved_path: None,
         };
         let previous = QualityRun {
             id: "a".to_owned(),
@@ -4128,6 +4400,10 @@ mod tests {
             managed_version: None,
             download_bytes: None,
             managed_installed: false,
+            tested_version: None,
+            installed_version: None,
+            version_compatible: None,
+            resolved_path: None,
         };
         let untouched = make_finding(
             "tsc",
@@ -4250,6 +4526,41 @@ mod tests {
             fs::read_to_string(root.join("dirty.py")).unwrap(),
             "fixed\n"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn version_pinning_and_full_catalog_discovery_work() {
+        assert_eq!(
+            extract_semver_token("Biome version 2.6.9"),
+            Some("2.6.9".to_owned())
+        );
+        assert_eq!(
+            extract_semver_token("staticcheck 2025.1.1 (0.6.1)"),
+            Some("2025.1.1".to_owned())
+        );
+        assert!(is_version_compatible("biome", "2.6.9"));
+        assert!(!is_version_compatible("biome", "3.0.0"));
+        assert!(is_version_compatible("eslint", "9.22.0"));
+        assert!(!is_version_compatible("eslint", "10.0.0"));
+
+        let root = test_dir("pinned-catalog");
+        fs::create_dir_all(root.join("node_modules/@biomejs/biome")).unwrap();
+        fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+        fs::write(root.join("index.ts"), "export const ok = 1;\n").unwrap();
+        fs::write(
+            root.join("node_modules/@biomejs/biome/package.json"),
+            r#"{"name":"@biomejs/biome","version":"3.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(root.join("node_modules/.bin/biome"), "#!/bin/sh\n").unwrap();
+
+        let caps = capabilities(&root);
+        assert_eq!(caps.catalog.len(), provider_catalog().len());
+        let biome = caps.providers.iter().find(|p| p.id == "biome").unwrap();
+        assert_eq!(biome.installed_version.as_deref(), Some("3.0.0"));
+        assert_eq!(biome.version_compatible, Some(false));
+        assert_eq!(biome.tested_version.as_deref(), Some("2.x"));
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -13,6 +13,7 @@ interface Props {
   onOpenSetup: () => void;
   onImportSarif: () => void;
   onRemoveManaged?: (providerId: string) => Promise<void>;
+  onOpenTerminal?: (command?: string) => void;
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -33,6 +34,7 @@ export function QualityChecksDrawer({
   onOpenSetup,
   onImportSarif,
   onRemoveManaged,
+  onOpenTerminal,
 }: Props) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -87,16 +89,14 @@ export function QualityChecksDrawer({
               {refreshing ? "Checking PATH…" : "Re-check tools"}
             </button>
           )}
-          {providers.some((p) => !p.available && p.installable) && (
-            <button
-              type="button"
-              className="button button-primary anime-cta-chamfer qs-compact-btn"
-              disabled={running}
-              onClick={onOpenSetup}
-            >
-              Managed Setup ↗
-            </button>
-          )}
+          <button
+            type="button"
+            className="button button-primary anime-cta-chamfer qs-compact-btn"
+            disabled={running}
+            onClick={onOpenSetup}
+          >
+            Analyzer Manager ↗
+          </button>
           <button
             type="button"
             className="button button-quiet qs-compact-btn"
@@ -140,12 +140,22 @@ export function QualityChecksDrawer({
                       ? provider.requiresBuild
                         ? "READY · BUILD-BACKED"
                         : provider.managedInstalled
-                          ? `READY · MANAGED ${provider.managedVersion ?? ""}`.trim()
-                          : "READY"
+                          ? `READY · PINNED ${provider.managedVersion ?? ""}`.trim()
+                          : provider.installedVersion
+                            ? `READY · ${provider.installedVersion}`
+                            : "READY"
                       : provider.installable
-                        ? `INSTALLABLE ${provider.managedVersion ?? ""}`.trim()
+                        ? `PINNED ${provider.managedVersion ?? ""}`.trim()
                         : "NOT INSTALLED"}
                   </span>
+                  {provider.testedVersion && (
+                    <span className="qs-tag">
+                      TESTED {provider.testedVersion}
+                    </span>
+                  )}
+                  {provider.versionCompatible === false && (
+                    <span className="qs-tag is-new">UNTESTED VERSION</span>
+                  )}
                   {provider.available && (
                     <span className="qs-tag">EXECUTES CONFIG</span>
                   )}
@@ -160,7 +170,7 @@ export function QualityChecksDrawer({
                         disabled={running}
                         onClick={onOpenSetup}
                       >
-                        Install managed ↗
+                        Install pinned ↗
                       </button>
                     )}
                     {provider.installHint && (
@@ -178,6 +188,17 @@ export function QualityChecksDrawer({
                         >
                           {copiedId === provider.id ? "Copied" : "Copy"}
                         </button>
+                        {onOpenTerminal && (
+                          <button
+                            type="button"
+                            className="qs-mini-btn is-cyan"
+                            onClick={() =>
+                              onOpenTerminal(provider.installHint ?? undefined)
+                            }
+                          >
+                            Terminal ↗
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

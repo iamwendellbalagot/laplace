@@ -12,11 +12,16 @@ export interface QualityProvider {
   managedVersion?: string | null;
   downloadBytes?: number | null;
   managedInstalled?: boolean;
+  testedVersion?: string | null;
+  installedVersion?: string | null;
+  versionCompatible?: boolean | null;
+  resolvedPath?: string | null;
 }
 
 export interface QualityCapabilities {
   languages: string[];
   providers: QualityProvider[];
+  catalog?: QualityProvider[];
   truncated: boolean;
   sourceDigest: string;
   roots?: string[];
