@@ -13,6 +13,7 @@ export function WalkthroughSidebar({
   activeStepId,
   reviewedIds,
   filter,
+  searchQuery = "",
   onFilterChange,
   onSelectStep,
   onToggleReviewed,
@@ -22,6 +23,7 @@ export function WalkthroughSidebar({
   activeStepId: string | undefined;
   reviewedIds: ReadonlySet<string>;
   filter: WalkthroughFilter;
+  searchQuery?: string;
   onFilterChange: (next: WalkthroughFilter) => void;
   onSelectStep: (step: WalkthroughStep) => void;
   onToggleReviewed: (stepId: string) => void;
@@ -34,11 +36,18 @@ export function WalkthroughSidebar({
   const progressPct =
     totalCount > 0 ? Math.round((reviewedCount / totalCount) * 100) : 0;
 
+  const q = searchQuery.trim().toLowerCase();
   const visibleSteps = filterWalkthroughSteps(
     walkthrough.steps,
     reviewedIds,
     filter,
-  );
+  ).filter((step) => {
+    if (!q) return true;
+    return (
+      step.filePath.toLowerCase().includes(q) ||
+      (step.symbolName?.toLowerCase().includes(q) ?? false)
+    );
+  });
   const visibleIds = new Set(visibleSteps.map((s) => s.id));
   const stepById = new Map(walkthrough.steps.map((s) => [s.id, s]));
 

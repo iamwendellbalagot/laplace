@@ -1,0 +1,256 @@
+import type {
+  ExecutionRecord,
+  QualityRun,
+  WorkspaceReviewSnapshot,
+} from "../../services/contracts";
+import type { DiffLensEntry } from "./diff-lens-runner";
+import type { ReviewCompareRange } from "./review-domain";
+
+export type ReviewScopeMode = "head" | "last_review" | "history";
+
+export function ReviewHeaderBar({
+  snapshot,
+  scopeMode,
+  compareRange,
+  fileCount,
+  totalAdded,
+  totalRemoved,
+  loading,
+  actionPending,
+  lensEntry,
+  latestQualityRun,
+  latestQualityStale,
+  onSelectScope,
+  onClearCompare,
+  onSaveCheckpoint,
+  onRunDiffLens,
+  onCancelDiffLens,
+  onCopySummary,
+  onRefresh,
+  onOpenQuality,
+}: {
+  snapshot?: WorkspaceReviewSnapshot;
+  scopeMode: ReviewScopeMode;
+  compareRange: ReviewCompareRange | null;
+  fileCount: number;
+  totalAdded: number;
+  totalRemoved: number;
+  loading: boolean;
+  actionPending: boolean;
+  lensEntry?: DiffLensEntry;
+  latestQualityRun?: QualityRun | null;
+  latestQualityStale?: boolean;
+  executions?: ExecutionRecord[];
+  onSelectScope: (next: ReviewScopeMode) => void;
+  onClearCompare: () => void;
+  onSaveCheckpoint: () => void;
+  onRunDiffLens: () => void;
+  onCancelDiffLens: () => void;
+  onCopySummary: () => void;
+  onRefresh: () => void;
+  onOpenQuality: () => void;
+}) {
+  const lensRunning = lensEntry?.status === "running";
+  const isArchive = scopeMode === "history" && Boolean(compareRange);
+  const beaconTone = isArchive
+    ? "is-archive"
+    : fileCount > 0
+      ? "is-active"
+      : "is-standby";
+  const beaconLabel = isArchive
+    ? "ARCHIVE COMPARE"
+    : scopeMode === "last_review"
+      ? "CHECKPOINT DELTA"
+      : fileCount > 0
+        ? "WORKING TREE"
+        : "STANDBY";
+
+  return (
+    <header className="rev-command-bar" aria-label="Review command header">
+      <div className="rev-command-main">
+        <div className="rev-brand-group">
+          <span className="rev-reticle-badge" aria-hidden="true">
+            ⌖
+          </span>
+          <div className="rev-title-stack">
+            <div className="rev-title-row">
+              <span className="rev-kicker">REV-01 // DIFF &amp; GEN-LENS</span>
+              <span className={`rev-status-badge ${beaconTone}`}>
+                <span className="rev-led" aria-hidden="true" />
+                {beaconLabel}
+              </span>
+            </div>
+            <div className="rev-title-row">
+              <h1 id="screen-title" className="rev-title">
+                Review
+              </h1>
+              {snapshot && (
+                <div className="rev-meta-strip">
+                  <span className="rev-branch-chip">
+                    {snapshot.branch ?? "detached"}
+                  </span>
+                  <span>HEAD {snapshot.headRevision.slice(0, 8)}</span>
+                  <span>{fileCount} file(s)</span>
+                  {(totalAdded > 0 || totalRemoved > 0) && (
+                    <span className="rev-delta-pill">
+                      <em className="is-add">+{totalAdded}</em>{" "}
+                      <em className="is-del">-{totalRemoved}</em>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div
+          className="rev-scope-tabs"
+          role="tablist"
+          aria-label="Review diff scope"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scopeMode === "head"}
+            className={`rev-scope-tab${scopeMode === "head" ? " is-active" : ""}`}
+            onClick={() => onSelectScope("head")}
+          >
+            <span className="rev-scope-code">01</span>
+            <span>Working Tree</span>
+            {snapshot && (
+              <span className="rev-scope-count">
+                {snapshot.changedFiles.length}
+              </span>
+            )}
+          </button>
+          {snapshot?.lastCheckpointDigest && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scopeMode === "last_review"}
+              className={`rev-scope-tab${scopeMode === "last_review" ? " is-active" : ""}`}
+              title={snapshot.lastCheckpointLabel ?? "Since last checkpoint"}
+              onClick={() => onSelectScope("last_review")}
+            >
+              <span className="rev-scope-code">02</span>
+              <span>Checkpoint</span>
+              <span className="rev-scope-count">
+                {snapshot.changedSinceCheckpoint.length}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scopeMode === "history"}
+            className={`rev-scope-tab${scopeMode === "history" ? " is-active" : ""}`}
+            onClick={() => onSelectScope("history")}
+          >
+            <span className="rev-scope-code">03</span>
+            <span>History</span>
+          </button>
+        </div>
+
+        <div className="rev-command-actions">
+          {snapshot && (
+            <span
+              className={`rev-verify-chip ${snapshot.hasFreshPassingCheck ? "is-pass" : "is-stale"}`}
+              title={`Digest ${snapshot.sourceDigest.slice(0, 8)}`}
+            >
+              {snapshot.hasFreshPassingCheck ? "VERIFY PASS" : "VERIFY STALE"}
+            </span>
+          )}
+          {latestQualityRun && (
+            <button
+              type="button"
+              className="rev-chip-btn"
+              onClick={onOpenQuality}
+              title="Open Code Quality workbench"
+            >
+              QL {latestQualityRun.findings.length}
+              {latestQualityStale ? "*" : ""} ↗
+            </button>
+          )}
+          <button
+            type="button"
+            className="button button-quiet rev-compact-btn"
+            disabled={actionPending || loading || isArchive}
+            title="Save working-tree checkpoint for incremental review"
+            onClick={onSaveCheckpoint}
+          >
+            Checkpoint
+          </button>
+          {lensRunning ? (
+            <button
+              type="button"
+              className="button button-quiet rev-compact-btn is-cyan"
+              onClick={onCancelDiffLens}
+            >
+              Stop Lens
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button button-primary anime-cta-chamfer rev-compact-btn"
+              disabled={fileCount === 0}
+              title="Run Gen-Lens AI diff inspection on active file (g)"
+              onClick={onRunDiffLens}
+            >
+              Gen-Lens Scan ↗
+            </button>
+          )}
+          <button
+            type="button"
+            className="button button-quiet rev-compact-btn"
+            disabled={!snapshot}
+            onClick={onCopySummary}
+          >
+            Summary
+          </button>
+          <button
+            type="button"
+            className="button button-quiet rev-compact-btn"
+            disabled={loading}
+            onClick={onRefresh}
+          >
+            {loading ? "Sync…" : "Refresh"}
+          </button>
+        </div>
+      </div>
+
+      {(isArchive || lensRunning) && (
+        <div
+          className={`rev-command-footer${lensRunning ? " is-scanning" : ""}`}
+        >
+          {isArchive && compareRange ? (
+            <div className="rev-archive-strip">
+              <span className="rev-archive-tag">READ-ONLY ARCHIVE</span>
+              <code>
+                {compareRange.baseRef === "EMPTY_TREE"
+                  ? "ROOT"
+                  : compareRange.baseRef.slice(0, 8)}
+                ..{compareRange.headRef.slice(0, 8)}
+              </code>
+              <span className="rev-archive-label">{compareRange.label}</span>
+              <button
+                type="button"
+                className="rev-mini-btn"
+                onClick={onClearCompare}
+              >
+                ← Working Tree
+              </button>
+            </div>
+          ) : null}
+          {lensRunning && (
+            <>
+              <span className="rev-scan-copy">
+                GEN-LENS // Analyzing active diff hunks via ephemeral Rook Ask…
+              </span>
+              <div className="rev-command-sweep" aria-hidden="true" />
+            </>
+          )}
+        </div>
+      )}
+    </header>
+  );
+}

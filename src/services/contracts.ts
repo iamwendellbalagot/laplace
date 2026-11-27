@@ -397,6 +397,53 @@ export interface ChangeReviewSnapshot {
 
 export type ReviewDiffBaseline = "head" | "last_review";
 
+export interface GitBlameCommit {
+  sha: string;
+  shortSha: string;
+  author: string;
+  authoredAt: number;
+  summary: string;
+  uncommitted: boolean;
+}
+
+export interface GitBlameLine {
+  line: number;
+  sha: string;
+  origLine: number;
+}
+
+export interface GitFileBlame {
+  path: string;
+  revision: string;
+  commits: Record<string, GitBlameCommit>;
+  lines: GitBlameLine[];
+  truncated: boolean;
+}
+
+export interface ReviewCommitSummary {
+  sha: string;
+  shortSha: string;
+  parentShas: string[];
+  refs: string[];
+  subject: string;
+  author: string;
+  committedAt: number;
+}
+
+export interface ReviewCommitsSnapshot {
+  branch: string | null;
+  headSha: string;
+  commits: ReviewCommitSummary[];
+  refs: string[];
+}
+
+export interface GitRefDiffFile {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed" | string;
+  addedLines: number;
+  removedLines: number;
+}
+
 export type RevertTarget = "head" | "checkpoint";
 
 export interface WorkspaceReviewSnapshot {

@@ -91,6 +91,102 @@ pub(crate) struct DiffPairRequest {
     change_id: Option<String>,
     #[serde(default)]
     baseline: Option<String>,
+    #[serde(default)]
+    base_ref: Option<String>,
+    #[serde(default)]
+    head_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitBlameCommit {
+    pub(crate) sha: String,
+    pub(crate) short_sha: String,
+    pub(crate) author: String,
+    pub(crate) authored_at: i64,
+    pub(crate) summary: String,
+    pub(crate) uncommitted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitBlameLine {
+    pub(crate) line: usize,
+    pub(crate) sha: String,
+    pub(crate) orig_line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitFileBlame {
+    pub(crate) path: String,
+    pub(crate) revision: String,
+    pub(crate) commits: HashMap<String, GitBlameCommit>,
+    pub(crate) lines: Vec<GitBlameLine>,
+    pub(crate) truncated: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitFileBlameRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    relative_path: String,
+    #[serde(default)]
+    revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewCommitSummary {
+    pub(crate) sha: String,
+    pub(crate) short_sha: String,
+    pub(crate) parent_shas: Vec<String>,
+    pub(crate) refs: Vec<String>,
+    pub(crate) subject: String,
+    pub(crate) author: String,
+    pub(crate) committed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewCommitsSnapshot {
+    pub(crate) branch: Option<String>,
+    pub(crate) head_sha: String,
+    pub(crate) commits: Vec<ReviewCommitSummary>,
+    pub(crate) refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListReviewCommitsRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    #[serde(default)]
+    relative_path: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitRefDiffFile {
+    pub(crate) path: String,
+    pub(crate) status: String,
+    pub(crate) added_lines: usize,
+    pub(crate) removed_lines: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListGitRefDiffFilesRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    base_ref: String,
+    head_ref: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -292,49 +388,111 @@ pub(crate) fn validate_safe_relative_path(
     Ok(())
 }
 
+const EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const ZERO_BLAME_SHA: &str = "0000000000000000000000000000000000000000";
+
+enum RevisionFileRead {
+    Missing,
+    Text(String),
+    NonText(ProjectFileReadKind),
+}
+
+fn validate_git_ref_token(raw: &str, operation_id: &str) -> Result<String, IpcError> {
+    let trimmed = raw.trim();
+    if trimmed == "EMPTY_TREE" || trimmed == EMPTY_TREE_SHA {
+        return Ok(EMPTY_TREE_SHA.to_owned());
+    }
+    let valid = !trimmed.is_empty()
+        && trimmed.len() <= 180
+        && !trimmed.starts_with('-')
+        && !trimmed.starts_with('/')
+        && !trimmed.ends_with('/')
+        && !trimmed.contains("..")
+        && !trimmed.contains("//")
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '/'));
+    if !valid {
+        return Err(terminal_error(
+            "invalid_git_ref",
+            "The Git revision reference is invalid.",
+            operation_id,
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn resolve_git_commit_or_empty_tree(
+    root: &Path,
+    raw_ref: &str,
+    operation_id: &str,
+) -> Result<String, IpcError> {
+    let token = validate_git_ref_token(raw_ref, operation_id)?;
+    if token == EMPTY_TREE_SHA {
+        return Ok(EMPTY_TREE_SHA.to_owned());
+    }
+    let spec = format!("{token}^{{commit}}");
+    let output = git_read_raw(
+        root,
+        &["rev-parse", "--verify", "--end-of-options", &spec],
+        operation_id,
+    )?;
+    if !output.status.success() {
+        return Err(terminal_error(
+            "git_ref_not_found",
+            "The requested Git commit or branch could not be resolved.",
+            operation_id,
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn read_git_file_at_revision(
+    root: &Path,
+    rev_sha: &str,
+    relative_path: &str,
+    operation_id: &str,
+) -> Result<RevisionFileRead, IpcError> {
+    if rev_sha == EMPTY_TREE_SHA {
+        return Ok(RevisionFileRead::Missing);
+    }
+    let spec = format!("{rev_sha}:{relative_path}");
+    let output = git_read_raw(root, &["show", &spec], operation_id)?;
+    if !output.status.success() {
+        return Ok(RevisionFileRead::Missing);
+    }
+    if output.stdout.len() as u64 > MAX_PROJECT_FILE_BYTES {
+        return Ok(RevisionFileRead::NonText(ProjectFileReadKind::TooLarge));
+    }
+    if output.stdout.contains(&0) {
+        return Ok(RevisionFileRead::NonText(ProjectFileReadKind::Binary));
+    }
+    match String::from_utf8(output.stdout) {
+        Ok(text) => Ok(RevisionFileRead::Text(text)),
+        Err(_) => Ok(RevisionFileRead::NonText(ProjectFileReadKind::Binary)),
+    }
+}
+
 pub(crate) fn read_git_file_diff_pair_at(
     root: &Path,
     relative_path: &str,
     operation_id: &str,
 ) -> Result<GitDiffPair, IpcError> {
     validate_safe_relative_path(relative_path, operation_id)?;
-    let spec = format!("HEAD:{relative_path}");
-    let head_output = git_read_raw(root, &["show", &spec], operation_id)?;
-    let in_head = head_output.status.success();
-    let original = if in_head {
-        if head_output.stdout.len() as u64 > MAX_PROJECT_FILE_BYTES {
-            return Ok(GitDiffPair {
-                path: relative_path.to_owned(),
-                status: "modified".to_owned(),
-                kind: ProjectFileReadKind::TooLarge,
-                original: None,
-                modified: None,
-            });
-        }
-        if head_output.stdout.contains(&0) {
-            return Ok(GitDiffPair {
-                path: relative_path.to_owned(),
-                status: "modified".to_owned(),
-                kind: ProjectFileReadKind::Binary,
-                original: None,
-                modified: None,
-            });
-        }
-        match String::from_utf8(head_output.stdout) {
-            Ok(text) => Some(text),
-            Err(_) => {
+    let (in_head, original) =
+        match read_git_file_at_revision(root, "HEAD", relative_path, operation_id)? {
+            RevisionFileRead::Missing => (false, None),
+            RevisionFileRead::Text(text) => (true, Some(text)),
+            RevisionFileRead::NonText(kind) => {
                 return Ok(GitDiffPair {
                     path: relative_path.to_owned(),
                     status: "modified".to_owned(),
-                    kind: ProjectFileReadKind::Binary,
+                    kind,
                     original: None,
                     modified: None,
-                })
+                });
             }
-        }
-    } else {
-        None
-    };
+        };
 
     let full_path = root.join(relative_path);
     if !full_path.exists() {
@@ -364,6 +522,71 @@ pub(crate) fn read_git_file_diff_pair_at(
         kind: ProjectFileReadKind::Text,
         original: Some(original.unwrap_or_default()),
         modified: Some(disk.content.unwrap_or_default()),
+    })
+}
+
+pub(crate) fn read_git_file_diff_pair_refs_at(
+    root: &Path,
+    relative_path: &str,
+    base_ref: &str,
+    head_ref: &str,
+    operation_id: &str,
+) -> Result<GitDiffPair, IpcError> {
+    validate_safe_relative_path(relative_path, operation_id)?;
+    let base_sha = resolve_git_commit_or_empty_tree(root, base_ref, operation_id)?;
+    let head_sha = resolve_git_commit_or_empty_tree(root, head_ref, operation_id)?;
+    if head_sha == EMPTY_TREE_SHA {
+        return Err(terminal_error(
+            "invalid_git_ref",
+            "Target revision cannot be empty tree.",
+            operation_id,
+        ));
+    }
+
+    let base_read = read_git_file_at_revision(root, &base_sha, relative_path, operation_id)?;
+    let head_read = read_git_file_at_revision(root, &head_sha, relative_path, operation_id)?;
+
+    let (in_base, original) = match base_read {
+        RevisionFileRead::Missing => (false, None),
+        RevisionFileRead::Text(text) => (true, Some(text)),
+        RevisionFileRead::NonText(kind) => {
+            return Ok(GitDiffPair {
+                path: relative_path.to_owned(),
+                status: "modified".to_owned(),
+                kind,
+                original: None,
+                modified: None,
+            });
+        }
+    };
+
+    let (in_head, modified) = match head_read {
+        RevisionFileRead::Missing => (false, None),
+        RevisionFileRead::Text(text) => (true, Some(text)),
+        RevisionFileRead::NonText(kind) => {
+            return Ok(GitDiffPair {
+                path: relative_path.to_owned(),
+                status: if in_base { "modified" } else { "added" }.to_owned(),
+                kind,
+                original: None,
+                modified: None,
+            });
+        }
+    };
+
+    let status = match (in_base, in_head) {
+        (false, true) => "added",
+        (true, false) => "deleted",
+        (false, false) => "missing",
+        (true, true) => "modified",
+    };
+
+    Ok(GitDiffPair {
+        path: relative_path.to_owned(),
+        status: status.to_owned(),
+        kind: ProjectFileReadKind::Text,
+        original: Some(original.unwrap_or_default()),
+        modified: Some(modified.unwrap_or_default()),
     })
 }
 
@@ -1417,6 +1640,17 @@ pub(crate) async fn read_git_file_diff_pair(
         ));
     }
     let root = canonical_git_root(&request.project_id, &request.operation_id)?;
+    if let (Some(base_ref), Some(head_ref)) =
+        (request.base_ref.as_deref(), request.head_ref.as_deref())
+    {
+        return read_git_file_diff_pair_refs_at(
+            &root,
+            &request.relative_path,
+            base_ref,
+            head_ref,
+            &request.operation_id,
+        );
+    }
     if request.baseline.as_deref() == Some("last_review") {
         let pool = open_domain_database(&app, &db).await?;
         let target_id = match request.change_id.as_deref() {
@@ -2809,6 +3043,480 @@ pub(crate) async fn commit_workspace_review(
     .await
 }
 
+fn parse_blame_porcelain(path: &str, revision: &str, raw: &[u8]) -> GitFileBlame {
+    let text = String::from_utf8_lossy(raw);
+    let mut commits: HashMap<String, GitBlameCommit> = HashMap::new();
+    let mut lines: Vec<GitBlameLine> = Vec::new();
+    let mut current_sha: Option<String> = None;
+    let mut current_orig_line = 0usize;
+    let mut current_final_line = 0usize;
+
+    for raw_line in text.lines() {
+        if raw_line.starts_with('\t') {
+            if let Some(sha) = current_sha.take() {
+                if current_final_line > 0 {
+                    lines.push(GitBlameLine {
+                        line: current_final_line,
+                        sha,
+                        orig_line: current_orig_line,
+                    });
+                }
+            }
+            continue;
+        }
+        if current_sha.is_none() {
+            let mut parts = raw_line.split_whitespace();
+            if let (Some(sha), Some(orig_s), Some(final_s)) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                if sha.len() == 40
+                    && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    && orig_s.parse::<usize>().is_ok()
+                    && final_s.parse::<usize>().is_ok()
+                {
+                    let orig_line = orig_s.parse::<usize>().unwrap_or(0);
+                    let final_line = final_s.parse::<usize>().unwrap_or(0);
+                    let uncommitted = sha == ZERO_BLAME_SHA;
+                    commits
+                        .entry(sha.to_owned())
+                        .or_insert_with(|| GitBlameCommit {
+                            sha: sha.to_owned(),
+                            short_sha: if uncommitted {
+                                "LOCAL".to_owned()
+                            } else {
+                                sha[..8].to_owned()
+                            },
+                            author: if uncommitted {
+                                "Uncommitted".to_owned()
+                            } else {
+                                "Unknown".to_owned()
+                            },
+                            authored_at: 0,
+                            summary: if uncommitted {
+                                "Working tree edit".to_owned()
+                            } else {
+                                String::new()
+                            },
+                            uncommitted,
+                        });
+                    current_sha = Some(sha.to_owned());
+                    current_orig_line = orig_line;
+                    current_final_line = final_line;
+                }
+            }
+            continue;
+        }
+
+        if let Some(sha) = current_sha.as_deref() {
+            if let Some(entry) = commits.get_mut(sha) {
+                if let Some(author) = raw_line.strip_prefix("author ") {
+                    if !entry.uncommitted {
+                        entry.author = author.trim().to_owned();
+                    }
+                } else if let Some(ts) = raw_line.strip_prefix("author-time ") {
+                    if let Ok(secs) = ts.trim().parse::<i64>() {
+                        entry.authored_at = secs * 1000;
+                    }
+                } else if let Some(summary) = raw_line.strip_prefix("summary ") {
+                    if !entry.uncommitted {
+                        entry.summary = summary.trim().to_owned();
+                    }
+                }
+            }
+        }
+    }
+
+    lines.sort_by_key(|item| item.line);
+    GitFileBlame {
+        path: path.to_owned(),
+        revision: revision.to_owned(),
+        commits,
+        lines,
+        truncated: false,
+    }
+}
+
+pub(crate) fn get_git_file_blame_at(
+    root: &Path,
+    relative_path: &str,
+    revision: Option<&str>,
+    operation_id: &str,
+) -> Result<GitFileBlame, IpcError> {
+    validate_safe_relative_path(relative_path, operation_id)?;
+    let rev_label = match revision.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_ref) => resolve_git_commit_or_empty_tree(root, raw_ref, operation_id)?,
+        None => "WORKTREE".to_owned(),
+    };
+    if rev_label == EMPTY_TREE_SHA {
+        return Ok(GitFileBlame {
+            path: relative_path.to_owned(),
+            revision: rev_label,
+            commits: HashMap::new(),
+            lines: Vec::new(),
+            truncated: false,
+        });
+    }
+
+    if rev_label == "WORKTREE" {
+        let full_path = root.join(relative_path);
+        if !full_path.is_file() {
+            return Ok(GitFileBlame {
+                path: relative_path.to_owned(),
+                revision: rev_label,
+                commits: HashMap::new(),
+                lines: Vec::new(),
+                truncated: false,
+            });
+        }
+        if let Ok(meta) = fs::metadata(&full_path) {
+            if meta.len() > MAX_PROJECT_FILE_BYTES {
+                return Ok(GitFileBlame {
+                    path: relative_path.to_owned(),
+                    revision: rev_label,
+                    commits: HashMap::new(),
+                    lines: Vec::new(),
+                    truncated: true,
+                });
+            }
+        }
+        let tracked = git_read_raw(
+            root,
+            &["ls-files", "--error-unmatch", "--", relative_path],
+            operation_id,
+        )?;
+        if !tracked.status.success() {
+            return Ok(GitFileBlame {
+                path: relative_path.to_owned(),
+                revision: rev_label,
+                commits: HashMap::new(),
+                lines: Vec::new(),
+                truncated: false,
+            });
+        }
+        let output = git_read_raw(
+            root,
+            &["blame", "--line-porcelain", "-w", "--", relative_path],
+            operation_id,
+        )?;
+        if !output.status.success() {
+            return Ok(GitFileBlame {
+                path: relative_path.to_owned(),
+                revision: rev_label,
+                commits: HashMap::new(),
+                lines: Vec::new(),
+                truncated: false,
+            });
+        }
+        return Ok(parse_blame_porcelain(
+            relative_path,
+            &rev_label,
+            &output.stdout,
+        ));
+    }
+
+    let spec = format!("{rev_label}:{relative_path}");
+    let exists = git_read_raw(root, &["cat-file", "-e", &spec], operation_id)?;
+    if !exists.status.success() {
+        return Ok(GitFileBlame {
+            path: relative_path.to_owned(),
+            revision: rev_label,
+            commits: HashMap::new(),
+            lines: Vec::new(),
+            truncated: false,
+        });
+    }
+    let output = git_read_raw(
+        root,
+        &[
+            "blame",
+            "--line-porcelain",
+            "-w",
+            &rev_label,
+            "--",
+            relative_path,
+        ],
+        operation_id,
+    )?;
+    if !output.status.success() {
+        return Ok(GitFileBlame {
+            path: relative_path.to_owned(),
+            revision: rev_label,
+            commits: HashMap::new(),
+            lines: Vec::new(),
+            truncated: false,
+        });
+    }
+    Ok(parse_blame_porcelain(
+        relative_path,
+        &rev_label,
+        &output.stdout,
+    ))
+}
+
+pub(crate) fn list_review_commits_at(
+    root: &Path,
+    relative_path: Option<&str>,
+    limit: usize,
+    operation_id: &str,
+) -> Result<ReviewCommitsSnapshot, IpcError> {
+    if let Some(rel) = relative_path {
+        validate_safe_relative_path(rel, operation_id)?;
+    }
+    let status = read_git_status_at(root, operation_id)?;
+    let head_sha = read_git_head(root, operation_id)?;
+    let bounded_limit = limit.clamp(1, 60);
+    let limit_arg = format!("-n{bounded_limit}");
+    let mut args = vec![
+        "log",
+        &limit_arg,
+        "--format=%H%x1f%h%x1f%P%x1f%D%x1f%s%x1f%an%x1f%at",
+    ];
+    if let Some(rel) = relative_path {
+        args.push("--follow");
+        args.push("--");
+        args.push(rel);
+    }
+    let commits = match git_read_raw(root, &args, operation_id) {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split('\x1f');
+                let sha = parts.next()?.trim().to_owned();
+                let short_sha = parts.next()?.trim().to_owned();
+                let parents_raw = parts.next()?.trim();
+                let refs_raw = parts.next()?.trim();
+                let subject = parts.next()?.trim().to_owned();
+                let author = parts.next()?.trim().to_owned();
+                let secs: i64 = parts.next()?.trim().parse().ok()?;
+                if sha.is_empty() {
+                    return None;
+                }
+                let parent_shas = parents_raw.split_whitespace().map(str::to_owned).collect();
+                let refs = refs_raw
+                    .split(',')
+                    .map(|item| item.trim().trim_start_matches("HEAD -> ").trim().to_owned())
+                    .filter(|item| !item.is_empty() && item != "HEAD")
+                    .collect();
+                Some(ReviewCommitSummary {
+                    sha,
+                    short_sha,
+                    parent_shas,
+                    refs,
+                    subject,
+                    author,
+                    committed_at: secs * 1000,
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let refs = match git_read_raw(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+        operation_id,
+    ) {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.ends_with("/HEAD"))
+            .take(30)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    Ok(ReviewCommitsSnapshot {
+        branch: status.branch,
+        head_sha,
+        commits,
+        refs,
+    })
+}
+
+pub(crate) fn list_git_ref_diff_files_at(
+    root: &Path,
+    base_ref: &str,
+    head_ref: &str,
+    operation_id: &str,
+) -> Result<Vec<GitRefDiffFile>, IpcError> {
+    let base_sha = resolve_git_commit_or_empty_tree(root, base_ref, operation_id)?;
+    let head_sha = resolve_git_commit_or_empty_tree(root, head_ref, operation_id)?;
+    if head_sha == EMPTY_TREE_SHA {
+        return Err(terminal_error(
+            "invalid_git_ref",
+            "Target revision cannot be empty tree.",
+            operation_id,
+        ));
+    }
+
+    let status_out = git_read_raw(
+        root,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            &base_sha,
+            &head_sha,
+            "--",
+        ],
+        operation_id,
+    )?;
+    if !status_out.status.success() {
+        return Err(terminal_error(
+            "git_diff_failed",
+            "Git could not compare the selected revisions.",
+            operation_id,
+        ));
+    }
+
+    let numstat_out = git_read_raw(
+        root,
+        &[
+            "diff",
+            "--no-renames",
+            "--numstat",
+            "-z",
+            &base_sha,
+            &head_sha,
+            "--",
+        ],
+        operation_id,
+    )?;
+
+    let mut stats_by_path: HashMap<String, (usize, usize)> = HashMap::new();
+    if numstat_out.status.success() {
+        let raw = String::from_utf8_lossy(&numstat_out.stdout);
+        for rec in raw.split('\0').filter(|item| !item.is_empty()) {
+            let mut cols = rec.splitn(3, '\t');
+            if let (Some(add_s), Some(del_s), Some(path)) = (cols.next(), cols.next(), cols.next())
+            {
+                let added = add_s.trim().parse::<usize>().unwrap_or(0);
+                let removed = del_s.trim().parse::<usize>().unwrap_or(0);
+                stats_by_path.insert(path.to_owned(), (added, removed));
+            }
+        }
+    }
+
+    let status_raw = String::from_utf8_lossy(&status_out.stdout);
+    let mut fields = status_raw.split('\0').filter(|item| !item.is_empty());
+    let mut files = Vec::new();
+    while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
+        if files.len() >= 500 {
+            break;
+        }
+        let status = match code.chars().next() {
+            Some('A') => "added",
+            Some('D') => "deleted",
+            Some('R') => "renamed",
+            _ => "modified",
+        };
+        let (added_lines, removed_lines) = stats_by_path.get(path).copied().unwrap_or((0, 0));
+        files.push(GitRefDiffFile {
+            path: path.to_owned(),
+            status: status.to_owned(),
+            added_lines,
+            removed_lines,
+        });
+    }
+    Ok(files)
+}
+
+#[tauri::command]
+pub(crate) async fn get_git_file_blame(
+    request: GitFileBlameRequest,
+) -> Result<GitFileBlame, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_blame_request",
+            "The Git blame request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let root = canonical_git_root(&request.project_id, &request.operation_id)?;
+    let relative_path = request.relative_path.clone();
+    let revision = request.revision.clone();
+    let operation_id = request.operation_id.clone();
+    tokio::task::spawn_blocking(move || {
+        get_git_file_blame_at(&root, &relative_path, revision.as_deref(), &operation_id)
+    })
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "git_blame_failed",
+            "Git blame execution failed.",
+            &request.operation_id,
+        )
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn list_review_commits(
+    request: ListReviewCommitsRequest,
+) -> Result<ReviewCommitsSnapshot, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_commits_request",
+            "The commit history request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let root = canonical_git_root(&request.project_id, &request.operation_id)?;
+    let relative_path = request.relative_path.clone();
+    let limit = request.limit.unwrap_or(30);
+    let operation_id = request.operation_id.clone();
+    tokio::task::spawn_blocking(move || {
+        list_review_commits_at(&root, relative_path.as_deref(), limit, &operation_id)
+    })
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "git_log_failed",
+            "Commit history could not be loaded.",
+            &request.operation_id,
+        )
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn list_git_ref_diff_files(
+    request: ListGitRefDiffFilesRequest,
+) -> Result<Vec<GitRefDiffFile>, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_diff_request",
+            "The revision comparison request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let root = canonical_git_root(&request.project_id, &request.operation_id)?;
+    let base_ref = request.base_ref.clone();
+    let head_ref = request.head_ref.clone();
+    let operation_id = request.operation_id.clone();
+    tokio::task::spawn_blocking(move || {
+        list_git_ref_diff_files_at(&root, &base_ref, &head_ref, &operation_id)
+    })
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "git_diff_failed",
+            "Revision diff comparison failed.",
+            &request.operation_id,
+        )
+    })?
+}
+
 #[cfg(test)]
 mod review_tests {
     use super::*;
@@ -3331,6 +4039,94 @@ mod review_tests {
 
         let disk_after = fs::read_to_string(root.join("app.ts")).unwrap();
         assert_eq!(disk_after, "line 1\nline 2\nline 3\nline FOUR\nline 5\n");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn blame_commit_history_and_ref_compare_handle_worktree_root_and_invalid_refs() {
+        let (base, root, _pool, _change_id) = setup_fixture().await;
+
+        // Second commit modifies app.ts and adds added.ts
+        fs::write(
+            root.join("app.ts"),
+            "export const version = 1;\nexport const two = 2;\n",
+        )
+        .unwrap();
+        fs::write(root.join("added.ts"), "export const added = true;\n").unwrap();
+        let add = Command::new("git")
+            .args(["add", "."])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(add.status.success());
+        let commit2 = Command::new("git")
+            .args(["commit", "-m", "feat: add second line and added.ts"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(commit2.status.success());
+
+        // Working tree edit on app.ts + untracked file
+        fs::write(
+            root.join("app.ts"),
+            "export const version = 1;\nexport const two = 2;\nexport const local = 3;\n",
+        )
+        .unwrap();
+        fs::write(root.join("untracked.ts"), "export const u = 0;\n").unwrap();
+
+        let blame = get_git_file_blame_at(&root, "app.ts", None, "op-blame-1").unwrap();
+        assert_eq!(blame.revision, "WORKTREE");
+        assert_eq!(blame.lines.len(), 3);
+        let line1_commit = &blame.commits[&blame.lines[0].sha];
+        let line3_commit = &blame.commits[&blame.lines[2].sha];
+        assert!(!line1_commit.uncommitted);
+        assert_eq!(line1_commit.author, "Laplace Test");
+        assert!(line3_commit.uncommitted);
+        assert_eq!(line3_commit.short_sha, "LOCAL");
+
+        // Untracked file returns clean empty blame
+        let untracked_blame =
+            get_git_file_blame_at(&root, "untracked.ts", None, "op-blame-2").unwrap();
+        assert!(untracked_blame.lines.is_empty());
+
+        // Commit list returns newest-first with parent SHAs
+        let history = list_review_commits_at(&root, None, 10, "op-log").unwrap();
+        assert_eq!(history.commits.len(), 2);
+        assert_eq!(
+            history.commits[0].subject,
+            "feat: add second line and added.ts"
+        );
+        assert_eq!(history.commits[0].parent_shas.len(), 1);
+        assert!(history.commits[1].parent_shas.is_empty());
+
+        // Root commit diff against EMPTY_TREE
+        let root_sha = &history.commits[1].sha;
+        let root_files =
+            list_git_ref_diff_files_at(&root, "EMPTY_TREE", root_sha, "op-root-diff").unwrap();
+        assert_eq!(root_files.len(), 2);
+        assert!(root_files
+            .iter()
+            .any(|f| f.path == "app.ts" && f.status == "added" && f.added_lines == 1));
+
+        // Second commit diff pair against parent
+        let head_sha = &history.commits[0].sha;
+        let pair =
+            read_git_file_diff_pair_refs_at(&root, "added.ts", root_sha, head_sha, "op-ref-pair")
+                .unwrap();
+        assert_eq!(pair.status, "added");
+        assert_eq!(pair.original.as_deref(), Some(""));
+        assert_eq!(
+            pair.modified.as_deref(),
+            Some("export const added = true;\n")
+        );
+
+        // Unsafe refs rejected
+        let bad_ref = list_git_ref_diff_files_at(&root, "--exec=sh", "HEAD", "op-bad").unwrap_err();
+        assert_eq!(bad_ref.code, "invalid_git_ref");
+        let range_ref =
+            list_git_ref_diff_files_at(&root, "HEAD~1..HEAD", "HEAD", "op-bad2").unwrap_err();
+        assert_eq!(range_ref.code, "invalid_git_ref");
 
         let _ = fs::remove_dir_all(&base);
     }

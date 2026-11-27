@@ -7,15 +7,22 @@ import {
   useRef,
   useState,
 } from "react";
+import "./review.css";
 import type { AppService } from "../../services/app-service";
 import type {
   BehaviorComparisonRecord,
   ExecutionRecord,
+  GitBlameCommit,
   GitDiffPair,
+  GitFileBlame,
+  GitRefDiffFile,
   ImpactFileAnalysis,
   ProjectRecipeSummary,
   ProjectSummary,
+  QualityRun,
   RevertTarget,
+  ReviewCommitSummary,
+  ReviewCommitsSnapshot,
   ReviewDiffBaseline,
   RookContextChip,
   RookMode,
@@ -25,12 +32,34 @@ import type {
   WorkspaceReviewSnapshot,
   WorkspaceWalkthrough,
 } from "../../services/contracts";
-import {
-  comparisonOutcomeLabel,
-  comparisonOutcomeTone,
-  formatComparisonMarkdown,
-} from "../compare/comparison-helpers";
+import { formatComparisonMarkdown } from "../compare/comparison-helpers";
 import { computeDiffHunks, impactRoleLabel, type DiffHunk } from "./diff-hunks";
+import type { DiffLensFinding } from "./diff-lens";
+import { diffLensKey } from "./diff-lens";
+import {
+  cancelDiffLens,
+  runDiffLens,
+  useDiffLensStore,
+} from "./diff-lens-runner";
+import { ReviewCommitTimeline } from "./ReviewCommitTimeline";
+import { ReviewHeaderBar, type ReviewScopeMode } from "./ReviewHeaderBar";
+import {
+  ReviewInspectorDock,
+  type ReviewInspectorTab,
+} from "./ReviewInspectorDock";
+import {
+  computeCommitCompareRefs,
+  filterReviewFiles,
+  formatInlineBlameLabel,
+  formatRelativeAge,
+  lookupBlameForLine,
+  refDiffStatusToGitChars,
+  reviewFileBadge,
+  reviewFileBadgeTone,
+  type ReviewCompareRange,
+  type ReviewFileBadgeFilter,
+  type ReviewListFile,
+} from "./review-domain";
 import { WalkthroughSidebar } from "./WalkthroughSidebar";
 import {
   findNextUnreviewedStep,
@@ -57,23 +86,6 @@ function errorText(error: unknown, fallback: string): string {
     return error.message;
   }
   return fallback;
-}
-
-function fileBadge(indexStatus: string, worktreeStatus: string): string {
-  if (indexStatus === "?" && worktreeStatus === "?") return "NEW";
-  if (indexStatus === "D" || worktreeStatus === "D") return "DEL";
-  if (indexStatus === "A") return "ADD";
-  return "MOD";
-}
-
-function fileBadgeTone(
-  indexStatus: string,
-  worktreeStatus: string,
-): "new" | "del" | "add" | "mod" {
-  if (indexStatus === "?" && worktreeStatus === "?") return "new";
-  if (indexStatus === "D" || worktreeStatus === "D") return "del";
-  if (indexStatus === "A") return "add";
-  return "mod";
 }
 
 export function WorkspaceReviewScreen({
@@ -115,7 +127,7 @@ export function WorkspaceReviewScreen({
   onOpenInEditor: (relativePath: string) => void;
   onOpenVerify: () => void;
   onOpenQuality: () => void;
-  latestQualityRun?: import("../../services/contracts").QualityRun | null;
+  latestQualityRun?: QualityRun | null;
   latestQualityStale?: boolean;
   onRunQuickRecipe?: (recipeName: string) => Promise<void>;
   onRunQuickCheck?: (program: string, args: string[]) => Promise<void>;
@@ -130,9 +142,24 @@ export function WorkspaceReviewScreen({
   const [snapshot, setSnapshot] = useState<WorkspaceReviewSnapshot>();
   const [impactReport, setImpactReport] = useState<WorkspaceImpactReport>();
   const [walkthrough, setWalkthrough] = useState<WorkspaceWalkthrough>();
-  const [viewMode, setViewMode] = useState<"walkthrough" | "role" | "flat">(
-    "walkthrough",
+  const [commitsSnapshot, setCommitsSnapshot] =
+    useState<ReviewCommitsSnapshot>();
+  const [commitsLoading, setCommitsLoading] = useState(false);
+  const [commitsError, setCommitsError] = useState<string>();
+
+  const [scopeMode, setScopeMode] = useState<ReviewScopeMode>(initialBaseline);
+  const [compareRange, setCompareRange] = useState<ReviewCompareRange | null>(
+    null,
   );
+  const [archiveFiles, setArchiveFiles] = useState<GitRefDiffFile[]>([]);
+
+  const [viewMode, setViewMode] = useState<
+    "walkthrough" | "role" | "flat" | "commits"
+  >("walkthrough");
+  const [inspectorTab, setInspectorTab] = useState<ReviewInspectorTab>("lens");
+  const [fileSearch, setFileSearch] = useState("");
+  const [badgeFilter, setBadgeFilter] = useState<ReviewFileBadgeFilter>("all");
+
   const [activeStepId, setActiveStepId] = useState<string>();
   const [reviewedStepIds, setReviewedStepIds] = useState<Set<string>>(
     () => new Set(),
@@ -143,6 +170,7 @@ export function WorkspaceReviewScreen({
     useState<WalkthroughFilter>("all");
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [revealModifiedLine, setRevealModifiedLine] = useState<number>();
+  const [cursorLine, setCursorLine] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [statusMessage, setStatusMessage] = useState<string>();
@@ -150,15 +178,20 @@ export function WorkspaceReviewScreen({
   const [selectedPaths, setSelectedPaths] = useState<string[]>(
     initialSelectedPaths ?? [],
   );
-  const [diffBaseline, setDiffBaseline] =
-    useState<ReviewDiffBaseline>(initialBaseline);
+
   const [diffPair, setDiffPair] = useState<GitDiffPair>();
   const [diffLoading, setDiffLoading] = useState(false);
+  const [blame, setBlame] = useState<GitFileBlame | null>(null);
+  const [showBlame, setShowBlame] = useState(true);
+  const [showLensMarkers, setShowLensMarkers] = useState(true);
+  const [hideUnchanged, setHideUnchanged] = useState(false);
+
   const [editedContent, setEditedContent] = useState<string>();
   const [savingInline, setSavingInline] = useState(false);
   const [sideBySide, setSideBySide] = useState(true);
   const [commentBody, setCommentBody] = useState("");
   const [commentLine, setCommentLine] = useState("");
+  const commentInputRef = useRef<HTMLInputElement>(null);
   const [commitMessage, setCommitMessage] = useState("");
   const [allowUnverified, setAllowUnverified] = useState(false);
   const [actionPending, setActionPending] = useState(false);
@@ -172,9 +205,18 @@ export function WorkspaceReviewScreen({
     [],
   );
 
+  const isArchiveMode = scopeMode === "history" && Boolean(compareRange);
+  const workingBaseline: ReviewDiffBaseline =
+    scopeMode === "last_review" ? "last_review" : "head";
+
   useEffect(() => {
     hasLoadedRef.current = false;
-  }, [project.id]);
+    setCompareRange(null);
+    setArchiveFiles([]);
+    setScopeMode(initialBaseline);
+    setFileSearch("");
+    setBadgeFilter("all");
+  }, [initialBaseline, project.id]);
 
   useEffect(() => {
     const dialog = revertDialogRef.current;
@@ -187,15 +229,27 @@ export function WorkspaceReviewScreen({
   }, [pendingRevert]);
 
   useEffect(() => {
-    setDiffBaseline(initialBaseline);
-  }, [initialBaseline]);
-
-  useEffect(() => {
     if (initialSelectedPaths && initialSelectedPaths.length > 0) {
       setSelectedPaths(initialSelectedPaths);
       setSelectedFile(initialSelectedPaths[0]);
     }
   }, [initialSelectedPaths]);
+
+  const loadCommits = useCallback(async () => {
+    if (!service.listReviewCommits) return;
+    setCommitsLoading(true);
+    setCommitsError(undefined);
+    try {
+      const result = await service.listReviewCommits(project.id, { limit: 35 });
+      setCommitsSnapshot(result);
+    } catch (failure) {
+      setCommitsError(
+        errorText(failure, "Commit history could not be loaded."),
+      );
+    } finally {
+      setCommitsLoading(false);
+    }
+  }, [project.id, service]);
 
   const loadReview = useCallback(
     async (showLoading = false) => {
@@ -215,11 +269,13 @@ export function WorkspaceReviewScreen({
           );
           return stillPresent.length > 0 ? stillPresent : changedList;
         });
-        setSelectedFile((current) =>
-          current && changedList.includes(current) ? current : changedList[0],
-        );
-        if (diffBaseline === "last_review" && !next.lastCheckpointDigest) {
-          setDiffBaseline("head");
+        if (!isArchiveMode) {
+          setSelectedFile((current) =>
+            current && changedList.includes(current) ? current : changedList[0],
+          );
+        }
+        if (scopeMode === "last_review" && !next.lastCheckpointDigest) {
+          setScopeMode("head");
         }
         if (next.changedFiles.length > 0 && service.getWorkspaceImpactReport) {
           void service
@@ -231,7 +287,7 @@ export function WorkspaceReviewScreen({
         }
         if (next.changedFiles.length > 0 && service.getWorkspaceWalkthrough) {
           const effectiveBaseline: ReviewDiffBaseline =
-            diffBaseline === "last_review" && next.lastCheckpointDigest
+            scopeMode === "last_review" && next.lastCheckpointDigest
               ? "last_review"
               : "head";
           void service
@@ -266,48 +322,168 @@ export function WorkspaceReviewScreen({
         setLoading(false);
       }
     },
-    [diffBaseline, project.id, service],
+    [isArchiveMode, project.id, scopeMode, service],
   );
 
   useEffect(() => {
     void loadReview();
+    void loadCommits();
     void service
       .listBehaviorComparisons(project.id)
       .then(setComparisons)
       .catch(() => setComparisons([]));
-  }, [loadReview, project.id, service, syncVersion]);
+  }, [loadCommits, loadReview, project.id, service, syncVersion]);
 
-  const visibleFiles = useMemo(() => {
+  const enterCommitCompare = useCallback(
+    async (range: ReviewCompareRange) => {
+      if (!service.listGitRefDiffFiles) return;
+      setError(undefined);
+      setLoading(true);
+      try {
+        const files = await service.listGitRefDiffFiles(
+          project.id,
+          range.baseRef,
+          range.headRef,
+        );
+        setCompareRange(range);
+        setArchiveFiles(files);
+        setScopeMode("history");
+        setSelectedFile(files[0]?.path);
+        if (viewMode === "walkthrough" || viewMode === "role") {
+          setViewMode("flat");
+        }
+      } catch (failure) {
+        setError(errorText(failure, "Commit diff could not be loaded."));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [project.id, service, viewMode],
+  );
+
+  const handleInspectCommit = useCallback(
+    (commit: ReviewCommitSummary) => {
+      void enterCommitCompare(computeCommitCompareRefs(commit));
+    },
+    [enterCommitCompare],
+  );
+
+  const handleCompareCommitToHead = useCallback(
+    (commit: ReviewCommitSummary) => {
+      void enterCommitCompare({
+        baseRef: commit.sha,
+        headRef: "HEAD",
+        label: `${commit.shortSha}..HEAD`,
+        commit,
+      });
+    },
+    [enterCommitCompare],
+  );
+
+  const handleInspectBlameCommit = useCallback(
+    (blameCommit: GitBlameCommit) => {
+      if (blameCommit.uncommitted) return;
+      const found = commitsSnapshot?.commits.find(
+        (c) => c.sha === blameCommit.sha,
+      );
+      if (found) {
+        handleInspectCommit(found);
+        return;
+      }
+      void enterCommitCompare({
+        baseRef: `${blameCommit.sha}~1`,
+        headRef: blameCommit.sha,
+        label: `${blameCommit.shortSha} (${blameCommit.summary})`,
+      });
+    },
+    [commitsSnapshot?.commits, enterCommitCompare, handleInspectCommit],
+  );
+
+  const handleSelectScope = useCallback(
+    (next: ReviewScopeMode) => {
+      if (next === "history") {
+        setScopeMode("history");
+        setViewMode("commits");
+        if (!compareRange && commitsSnapshot?.commits[0]) {
+          handleInspectCommit(commitsSnapshot.commits[0]);
+        }
+        return;
+      }
+      setCompareRange(null);
+      setArchiveFiles([]);
+      setScopeMode(next);
+      if (viewMode === "commits") {
+        setViewMode("walkthrough");
+      }
+    },
+    [commitsSnapshot?.commits, compareRange, handleInspectCommit, viewMode],
+  );
+
+  const rawVisibleFiles: ReviewListFile[] = useMemo(() => {
+    if (isArchiveMode) {
+      return archiveFiles.map((file) => ({
+        path: file.path,
+        ...refDiffStatusToGitChars(file.status),
+        addedLines: file.addedLines,
+        removedLines: file.removedLines,
+      }));
+    }
     const all = snapshot?.changedFiles ?? [];
-    if (diffBaseline === "last_review" && snapshot?.lastCheckpointDigest) {
+    if (scopeMode === "last_review" && snapshot?.lastCheckpointDigest) {
       const delta = new Set(snapshot.changedSinceCheckpoint);
       return all.filter((file) => delta.has(file.path));
     }
     return all;
-  }, [diffBaseline, snapshot]);
+  }, [archiveFiles, isArchiveMode, scopeMode, snapshot]);
+
+  const visibleFiles = useMemo(
+    () => filterReviewFiles(rawVisibleFiles, fileSearch, badgeFilter),
+    [badgeFilter, fileSearch, rawVisibleFiles],
+  );
+
+  const { totalAdded, totalRemoved } = useMemo(() => {
+    let added = 0;
+    let removed = 0;
+    for (const file of rawVisibleFiles) {
+      added += file.addedLines ?? 0;
+      removed += file.removedLines ?? 0;
+    }
+    if (!isArchiveMode && walkthrough) {
+      added = walkthrough.steps.reduce((s, step) => s + step.addedLines, 0);
+      removed = walkthrough.steps.reduce((s, step) => s + step.removedLines, 0);
+    }
+    return { totalAdded: added, totalRemoved: removed };
+  }, [isArchiveMode, rawVisibleFiles, walkthrough]);
 
   useEffect(() => {
     if (visibleFiles.length === 0) {
-      setSelectedFile(undefined);
+      if (rawVisibleFiles.length === 0) setSelectedFile(undefined);
       return;
     }
     if (!selectedFile || !visibleFiles.some((f) => f.path === selectedFile)) {
       setSelectedFile(visibleFiles[0].path);
     }
-  }, [selectedFile, visibleFiles]);
+  }, [rawVisibleFiles.length, selectedFile, visibleFiles]);
 
   useEffect(() => {
     if (!selectedFile) {
       setDiffPair(undefined);
       setEditedContent(undefined);
+      setBlame(null);
       return;
     }
     let cancelled = false;
     setDiffLoading(true);
-    void service
-      .readGitFileDiffPair(project.id, selectedFile, {
-        baseline: diffBaseline,
-      })
+    const pairPromise =
+      isArchiveMode && compareRange
+        ? service.readGitFileDiffPair(project.id, selectedFile, {
+            baseRef: compareRange.baseRef,
+            headRef: compareRange.headRef,
+          })
+        : service.readGitFileDiffPair(project.id, selectedFile, {
+            baseline: workingBaseline,
+          });
+    void pairPromise
       .then((pair) => {
         if (cancelled) return;
         setDiffPair(pair);
@@ -324,7 +500,44 @@ export function WorkspaceReviewScreen({
     return () => {
       cancelled = true;
     };
-  }, [diffBaseline, project.id, selectedFile, service, snapshot?.sourceDigest]);
+  }, [
+    compareRange,
+    isArchiveMode,
+    project.id,
+    selectedFile,
+    service,
+    snapshot?.sourceDigest,
+    workingBaseline,
+  ]);
+
+  useEffect(() => {
+    if (!selectedFile || !showBlame || !service.getGitFileBlame) {
+      setBlame(null);
+      return;
+    }
+    let cancelled = false;
+    const revision =
+      isArchiveMode && compareRange ? compareRange.headRef : undefined;
+    void service
+      .getGitFileBlame(project.id, selectedFile, revision)
+      .then((res) => {
+        if (!cancelled) setBlame(res);
+      })
+      .catch(() => {
+        if (!cancelled) setBlame(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    compareRange,
+    isArchiveMode,
+    project.id,
+    selectedFile,
+    service,
+    showBlame,
+    snapshot?.sourceDigest,
+  ]);
 
   const hunks = useMemo<DiffHunk[]>(() => {
     if (
@@ -343,7 +556,8 @@ export function WorkspaceReviewScreen({
   useEffect(() => {
     setActiveHunkIndex(0);
     setRevealModifiedLine(undefined);
-  }, [selectedFile, diffBaseline]);
+    setCursorLine(1);
+  }, [selectedFile, scopeMode, compareRange?.headRef]);
 
   useEffect(() => {
     if (hunks.length === 0) {
@@ -355,7 +569,9 @@ export function WorkspaceReviewScreen({
 
   const activeHunk = hunks[activeHunkIndex];
 
-  const hasWalkthrough = Boolean(walkthrough && walkthrough.steps.length > 0);
+  const hasWalkthrough = Boolean(
+    !isArchiveMode && walkthrough && walkthrough.steps.length > 0,
+  );
   const inWalkthroughMode = viewMode === "walkthrough" && hasWalkthrough;
 
   const activeWalkthroughStep = useMemo(() => {
@@ -380,14 +596,12 @@ export function WorkspaceReviewScreen({
     setRevealModifiedLine(Math.max(1, step.newStart || step.oldStart || 1));
   }, []);
 
-  // Keep selectedFile and diff scroll synced when entering Walkthrough mode or changing steps
   useEffect(() => {
     if (!inWalkthroughMode || !activeWalkthroughStep) return;
     if (selectedFile !== activeWalkthroughStep.filePath) {
       setSelectedFile(activeWalkthroughStep.filePath);
     }
-    const targetHunk = activeWalkthroughStep.hunkIndex ?? 0;
-    setActiveHunkIndex(targetHunk);
+    setActiveHunkIndex(activeWalkthroughStep.hunkIndex ?? 0);
     setRevealModifiedLine(
       Math.max(
         1,
@@ -396,14 +610,71 @@ export function WorkspaceReviewScreen({
     );
   }, [activeWalkthroughStep, inWalkthroughMode, selectedFile]);
 
+  const activeDigest = isArchiveMode
+    ? `${compareRange?.baseRef ?? ""}:${compareRange?.headRef ?? ""}`
+    : (snapshot?.sourceDigest ?? "");
+
+  const lensMapKey = selectedFile
+    ? diffLensKey(project.id, selectedFile)
+    : undefined;
+  const allLensEntries = useDiffLensStore((s) => s.entries);
+  const activeLensEntry = lensMapKey ? allLensEntries[lensMapKey] : undefined;
+  const activeLensStale = Boolean(
+    activeLensEntry?.result &&
+      activeDigest &&
+      activeLensEntry.result.digest !== activeDigest,
+  );
+
+  const fileAnalysisByPath = useMemo(() => {
+    const map = new Map<string, ImpactFileAnalysis>();
+    for (const entry of impactReport?.files ?? []) {
+      map.set(entry.path, entry);
+    }
+    return map;
+  }, [impactReport]);
+
+  const activeFileImpact = selectedFile
+    ? fileAnalysisByPath.get(selectedFile)
+    : undefined;
+
+  const handleRunDiffLens = useCallback(() => {
+    if (!selectedFile || hunks.length === 0) return;
+    setInspectorTab("lens");
+    void runDiffLens({
+      service,
+      projectId: project.id,
+      filePath: selectedFile,
+      digest: activeDigest || "live",
+      hunks,
+      impact: activeFileImpact,
+      baselineLabel: isArchiveMode
+        ? (compareRange?.label ?? "Archive compare")
+        : workingBaseline === "last_review"
+          ? "Since checkpoint"
+          : "Working tree vs HEAD",
+    });
+  }, [
+    activeDigest,
+    activeFileImpact,
+    compareRange?.label,
+    hunks,
+    isArchiveMode,
+    project.id,
+    selectedFile,
+    service,
+    workingBaseline,
+  ]);
+
+  const handleCancelDiffLens = useCallback(() => {
+    if (!lensMapKey) return;
+    cancelDiffLens(service, lensMapKey);
+  }, [lensMapKey, service]);
+
   const handleToggleStepReviewed = useCallback((stepId: string) => {
     setReviewedStepIds((prev) => {
       const next = new Set(prev);
-      if (next.has(stepId)) {
-        next.delete(stepId);
-      } else {
-        next.add(stepId);
-      }
+      if (next.has(stepId)) next.delete(stepId);
+      else next.add(stepId);
       return next;
     });
   }, []);
@@ -425,9 +696,7 @@ export function WorkspaceReviewScreen({
         (s) => s.id === activeWalkthroughStep.id,
       );
       const fallbackNext = walkthrough.steps[currentIdx + 1];
-      if (fallbackNext) {
-        selectWalkthroughStep(fallbackNext);
-      }
+      if (fallbackNext) selectWalkthroughStep(fallbackNext);
     }
   }, [
     activeWalkthroughStep,
@@ -447,15 +716,44 @@ export function WorkspaceReviewScreen({
         Math.min(walkthrough.steps.length - 1, currentIdx + delta),
       );
       const target = walkthrough.steps[nextIdx];
-      if (target) {
-        selectWalkthroughStep(target);
-      }
+      if (target) selectWalkthroughStep(target);
     },
     [activeWalkthroughStep, selectWalkthroughStep, walkthrough],
   );
 
+  const handleJumpHunk = useCallback(
+    (delta: -1 | 1) => {
+      if (hunks.length === 0) return;
+      const targetIdx = Math.max(
+        0,
+        Math.min(hunks.length - 1, activeHunkIndex + delta),
+      );
+      setActiveHunkIndex(targetIdx);
+      setRevealModifiedLine(
+        Math.max(1, hunks[targetIdx].newStart || hunks[targetIdx].oldStart),
+      );
+    },
+    [activeHunkIndex, hunks],
+  );
+
+  const handleSelectFileOffset = useCallback(
+    (delta: -1 | 1) => {
+      if (visibleFiles.length === 0) return;
+      const currentIdx = selectedFile
+        ? visibleFiles.findIndex((f) => f.path === selectedFile)
+        : 0;
+      const nextIdx = Math.max(
+        0,
+        Math.min(visibleFiles.length - 1, currentIdx + delta),
+      );
+      if (visibleFiles[nextIdx]) {
+        setSelectedFile(visibleFiles[nextIdx].path);
+      }
+    },
+    [selectedFile, visibleFiles],
+  );
+
   useEffect(() => {
-    if (!inWalkthroughMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -469,20 +767,43 @@ export function WorkspaceReviewScreen({
       ) {
         return;
       }
-      if (event.key === "n" || event.key === "]") {
+      if (event.key === "j") {
         event.preventDefault();
-        handleStepOffset(1);
-      } else if (event.key === "p" || event.key === "[") {
+        if (inWalkthroughMode) handleStepOffset(1);
+        else handleSelectFileOffset(1);
+      } else if (event.key === "k") {
         event.preventDefault();
-        handleStepOffset(-1);
-      } else if (event.key === "r") {
+        if (inWalkthroughMode) handleStepOffset(-1);
+        else handleSelectFileOffset(-1);
+      } else if (event.key === "]" || event.key === "n") {
+        event.preventDefault();
+        if (inWalkthroughMode && event.key === "n") handleStepOffset(1);
+        else handleJumpHunk(1);
+      } else if (event.key === "[" || event.key === "p") {
+        event.preventDefault();
+        if (inWalkthroughMode && event.key === "p") handleStepOffset(-1);
+        else handleJumpHunk(-1);
+      } else if (event.key === "r" && inWalkthroughMode) {
         event.preventDefault();
         handleMarkReviewedAndNext();
+      } else if (event.key === "b") {
+        event.preventDefault();
+        setShowBlame((v) => !v);
+      } else if (event.key === "g") {
+        event.preventDefault();
+        handleRunDiffLens();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleMarkReviewedAndNext, handleStepOffset, inWalkthroughMode]);
+  }, [
+    handleJumpHunk,
+    handleMarkReviewedAndNext,
+    handleRunDiffLens,
+    handleSelectFileOffset,
+    handleStepOffset,
+    inWalkthroughMode,
+  ]);
 
   function handleNarrateWalkthroughInRook() {
     if (!walkthrough || walkthrough.steps.length === 0) return;
@@ -503,8 +824,15 @@ export function WorkspaceReviewScreen({
     }
   }
 
+  const inlineDirty =
+    !isArchiveMode &&
+    diffPair?.kind === "text" &&
+    diffPair.status !== "deleted" &&
+    editedContent !== undefined &&
+    editedContent !== (diffPair.modified ?? "");
+
   function handleRevertHunk(hunk: DiffHunk) {
-    if (!selectedFile || !diffPair || inlineDirty) return;
+    if (isArchiveMode || !selectedFile || !diffPair || inlineDirty) return;
     setPendingRevert({ kind: "hunk", path: selectedFile, hunk });
   }
 
@@ -527,14 +855,15 @@ export function WorkspaceReviewScreen({
     );
   }
 
-  const inlineDirty =
-    diffPair?.kind === "text" &&
-    diffPair.status !== "deleted" &&
-    editedContent !== undefined &&
-    editedContent !== (diffPair.modified ?? "");
-
   async function saveInlineEdit() {
-    if (!selectedFile || !diffPair || editedContent === undefined) return;
+    if (
+      isArchiveMode ||
+      !selectedFile ||
+      !diffPair ||
+      editedContent === undefined
+    ) {
+      return;
+    }
     setSavingInline(true);
     setError(undefined);
     try {
@@ -574,6 +903,7 @@ export function WorkspaceReviewScreen({
   }
 
   function handleRevertFile(relativePath: string, target: RevertTarget) {
+    if (isArchiveMode) return;
     setPendingRevert({ kind: "file", path: relativePath, target });
   }
 
@@ -602,7 +932,7 @@ export function WorkspaceReviewScreen({
           return;
         }
         next = await service.revertWorkspaceHunk(project.id, item.path, {
-          baseline: diffBaseline,
+          baseline: workingBaseline,
           oldStart: item.hunk.oldStart,
           oldCount: item.hunk.oldCount,
           newStart: item.hunk.newStart,
@@ -706,8 +1036,61 @@ export function WorkspaceReviewScreen({
     onSendNotesToRook(prompt);
   }
 
+  function handleLensFindingToNote(finding: DiffLensFinding) {
+    setCommentLine(String(finding.line));
+    setCommentBody(
+      `[${finding.kind.toUpperCase()}] ${finding.title}: ${finding.detail}`,
+    );
+    setInspectorTab("notes");
+    window.setTimeout(() => commentInputRef.current?.focus(), 0);
+  }
+
+  function handleLensFindingAskRook(finding: DiffLensFinding) {
+    if (!selectedFile) return;
+    const prompt = `Explain this Gen-Lens finding in ${selectedFile}:${finding.line} (${finding.title}): ${finding.detail}`;
+    if (onAskRookWithContext) {
+      onAskRookWithContext(
+        {
+          id: finding.id,
+          kind: "selection",
+          label: `${selectedFile}:${finding.line}`,
+          filePath: selectedFile,
+          startLine: finding.line,
+          endLine: finding.line,
+          content: `${finding.title}\n${finding.detail}`,
+        },
+        prompt,
+        "ask",
+      );
+    } else {
+      onSendNotesToRook(prompt);
+    }
+  }
+
+  function handleLensFindingFixRook(finding: DiffLensFinding) {
+    if (!selectedFile) return;
+    const prompt = `Fix this Gen-Lens issue in ${selectedFile}:${finding.line} (${finding.title}): ${finding.detail}`;
+    if (onAskRookWithContext) {
+      onAskRookWithContext(
+        {
+          id: finding.id,
+          kind: "selection",
+          label: `${selectedFile}:${finding.line}`,
+          filePath: selectedFile,
+          startLine: finding.line,
+          endLine: finding.line,
+          content: `${finding.title}\n${finding.detail}`,
+        },
+        prompt,
+        "build",
+      );
+    } else {
+      onSendNotesToRook(prompt);
+    }
+  }
+
   async function handleCommit() {
-    if (!snapshot) return;
+    if (!snapshot || isArchiveMode) return;
     if (dirtyCount > 0 || inlineDirty) {
       setError("Save all unsaved edits before committing.");
       return;
@@ -729,7 +1112,7 @@ export function WorkspaceReviewScreen({
         `Committed ${completed.selectedPaths.length} file(s) · ${completed.commitSha?.slice(0, 10) ?? ""}`,
       );
       await onWorkspaceMutated();
-      await loadReview();
+      await Promise.all([loadReview(), loadCommits()]);
     } catch (failure) {
       setError(
         errorText(failure, "Git commit failed; your files were preserved."),
@@ -775,21 +1158,10 @@ export function WorkspaceReviewScreen({
     }
   }
 
-  const fileAnalysisByPath = useMemo(() => {
-    const map = new Map<string, ImpactFileAnalysis>();
-    for (const entry of impactReport?.files ?? []) {
-      map.set(entry.path, entry);
-    }
-    return map;
-  }, [impactReport]);
-
-  const activeFileImpact = selectedFile
-    ? fileAnalysisByPath.get(selectedFile)
-    : undefined;
-
   const groupedVisibleFiles = useMemo(() => {
     if (
       viewMode !== "role" ||
+      isArchiveMode ||
       !impactReport ||
       impactReport.files.length === 0
     ) {
@@ -803,7 +1175,7 @@ export function WorkspaceReviewScreen({
       "tests",
       "config_docs",
     ];
-    const buckets = new Map<string, typeof visibleFiles>();
+    const buckets = new Map<string, ReviewListFile[]>();
     for (const file of visibleFiles) {
       const role = fileAnalysisByPath.get(file.path)?.role ?? "ui";
       const list = buckets.get(role) ?? [];
@@ -821,12 +1193,8 @@ export function WorkspaceReviewScreen({
         label: impactRoleLabel(role),
         files,
       }));
-  }, [fileAnalysisByPath, impactReport, viewMode, visibleFiles]);
+  }, [fileAnalysisByPath, impactReport, isArchiveMode, viewMode, visibleFiles]);
 
-  const projectChecks = useMemo(
-    () => executions.filter((item) => item.projectId === project.id),
-    [executions, project.id],
-  );
   const fileComments = useMemo(
     () =>
       (snapshot?.comments ?? []).filter(
@@ -838,80 +1206,58 @@ export function WorkspaceReviewScreen({
     (comment) => !comment.resolved,
   ).length;
   const selectedIsChangedSinceCheckpoint = Boolean(
-    selectedFile &&
+    !isArchiveMode &&
+      selectedFile &&
       snapshot?.lastCheckpointDigest &&
       snapshot.changedSinceCheckpoint.includes(selectedFile),
   );
+
+  const activeLineCommit = useMemo(
+    () => lookupBlameForLine(blame, cursorLine),
+    [blame, cursorLine],
+  );
+
+  const activeLensHunk = useMemo(() => {
+    const result = activeLensEntry?.result;
+    if (!result || !activeHunk) return undefined;
+    return result.hunks.find((h) => h.hunkIndex === activeHunk.index);
+  }, [activeHunk, activeLensEntry?.result]);
+
+  const showSidebar =
+    viewMode === "commits" ||
+    rawVisibleFiles.length > 0 ||
+    (commitsSnapshot?.commits.length ?? 0) > 0;
 
   return (
     <section
       className="content-page review-page"
       aria-label="Working tree review and commit"
     >
-      <div className="review-top-bar">
-        <div className="review-inline-actions">
-          <h1 id="screen-title" className="review-compact-title">
-            Review
-          </h1>
-          {snapshot && (
-            <div className="review-meta">
-              <span>{snapshot.branch ?? "detached"}</span>
-              <span>HEAD {snapshot.headRevision.slice(0, 8)}</span>
-              <span>{snapshot.changedFiles.length} changed</span>
-            </div>
-          )}
-        </div>
-        <div className="review-inline-actions">
-          {snapshot?.lastCheckpointDigest && (
-            <div
-              className="review-baseline-toggle"
-              role="group"
-              aria-label="Diff baseline"
-            >
-              <button
-                type="button"
-                className={`button button-quiet${diffBaseline === "head" ? " is-active" : ""}`}
-                onClick={() => setDiffBaseline("head")}
-              >
-                All uncommitted ({snapshot.changedFiles.length})
-              </button>
-              <button
-                type="button"
-                className={`button button-quiet${diffBaseline === "last_review" ? " is-active" : ""}`}
-                title={snapshot.lastCheckpointLabel ?? "Last checkpoint"}
-                onClick={() => setDiffBaseline("last_review")}
-              >
-                Since {snapshot.lastCheckpointLabel ?? "checkpoint"} (
-                {snapshot.changedSinceCheckpoint.length})
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            className="button button-quiet"
-            disabled={actionPending || loading}
-            onClick={() => void handleSaveCheckpoint()}
-          >
-            Save checkpoint
-          </button>
-          <button
-            type="button"
-            className="button button-quiet"
-            disabled={!snapshot}
-            onClick={handleCopyBundle}
-          >
-            Copy summary
-          </button>
-          <button
-            type="button"
-            className="button button-quiet"
-            disabled={loading}
-            onClick={() => void loadReview(true)}
-          >
-            {loading ? "Refreshing…" : "Refresh"}
-          </button>
-        </div>
-      </div>
+      <ReviewHeaderBar
+        snapshot={snapshot}
+        scopeMode={scopeMode}
+        compareRange={compareRange}
+        fileCount={rawVisibleFiles.length}
+        totalAdded={totalAdded}
+        totalRemoved={totalRemoved}
+        loading={loading}
+        actionPending={actionPending}
+        lensEntry={activeLensEntry}
+        latestQualityRun={latestQualityRun}
+        latestQualityStale={latestQualityStale}
+        executions={executions}
+        onSelectScope={handleSelectScope}
+        onClearCompare={() => handleSelectScope("head")}
+        onSaveCheckpoint={() => void handleSaveCheckpoint()}
+        onRunDiffLens={handleRunDiffLens}
+        onCancelDiffLens={handleCancelDiffLens}
+        onCopySummary={handleCopyBundle}
+        onRefresh={() => {
+          void loadReview(true);
+          void loadCommits();
+        }}
+        onOpenQuality={onOpenQuality}
+      />
 
       {error && (
         <p className="inline-error" role="alert">
@@ -923,7 +1269,7 @@ export function WorkspaceReviewScreen({
           {statusMessage}
         </p>
       )}
-      {(dirtyCount > 0 || inlineDirty) && (
+      {!isArchiveMode && (dirtyCount > 0 || inlineDirty) && (
         <div className="verify-dirty-banner" role="status">
           <p>
             <strong>Unsaved edits detected.</strong> Save so the diff and commit
@@ -959,29 +1305,33 @@ export function WorkspaceReviewScreen({
       )}
 
       <div className="review-layout">
-        {snapshot && visibleFiles.length > 0 && (
+        {showSidebar && (
           <aside className="review-files-sidebar" aria-label="Changed files">
             <div className="review-files-sidebar-head">
               <div className="review-files-sidebar-title">
-                <input
-                  type="checkbox"
-                  aria-label="Select all changed files for commit"
-                  checked={
-                    visibleFiles.length > 0 &&
-                    visibleFiles.every((f) => selectedPaths.includes(f.path))
-                  }
-                  onChange={(event) => {
-                    if (event.target.checked) {
-                      setSelectedPaths(visibleFiles.map((f) => f.path));
-                    } else {
-                      setSelectedPaths([]);
+                {!isArchiveMode && viewMode !== "commits" && (
+                  <input
+                    type="checkbox"
+                    aria-label="Select all changed files for commit"
+                    checked={
+                      visibleFiles.length > 0 &&
+                      visibleFiles.every((f) => selectedPaths.includes(f.path))
                     }
-                  }}
-                />
+                    onChange={(event) => {
+                      if (event.target.checked) {
+                        setSelectedPaths(visibleFiles.map((f) => f.path));
+                      } else {
+                        setSelectedPaths([]);
+                      }
+                    }}
+                  />
+                )}
                 <span>
-                  {inWalkthroughMode
-                    ? "Walkthrough"
-                    : `Changed (${visibleFiles.length})`}
+                  {viewMode === "commits"
+                    ? `Commits (${commitsSnapshot?.commits.length ?? 0})`
+                    : inWalkthroughMode
+                      ? "Story"
+                      : `Files (${visibleFiles.length})`}
                 </span>
               </div>
               <div
@@ -998,30 +1348,81 @@ export function WorkspaceReviewScreen({
                     Story
                   </button>
                 )}
-                {impactReport && impactReport.files.length > 0 && (
-                  <button
-                    type="button"
-                    className={`review-view-btn${viewMode === "role" ? " is-active" : ""}`}
-                    onClick={() => setViewMode("role")}
-                  >
-                    Role
-                  </button>
-                )}
+                {!isArchiveMode &&
+                  impactReport &&
+                  impactReport.files.length > 0 && (
+                    <button
+                      type="button"
+                      className={`review-view-btn${viewMode === "role" ? " is-active" : ""}`}
+                      onClick={() => setViewMode("role")}
+                    >
+                      Role
+                    </button>
+                  )}
                 <button
                   type="button"
                   className={`review-view-btn${viewMode === "flat" ? " is-active" : ""}`}
                   onClick={() => setViewMode("flat")}
                 >
-                  Flat
+                  Files
+                </button>
+                <button
+                  type="button"
+                  className={`review-view-btn${viewMode === "commits" ? " is-active" : ""}`}
+                  onClick={() => setViewMode("commits")}
+                >
+                  Log
                 </button>
               </div>
             </div>
-            {inWalkthroughMode && walkthrough ? (
+
+            {viewMode !== "commits" && rawVisibleFiles.length > 0 && (
+              <div className="rev-sidebar-filters">
+                <input
+                  type="search"
+                  className="rev-search-input"
+                  placeholder="Filter path or symbol…"
+                  aria-label="Filter changed files"
+                  value={fileSearch}
+                  onChange={(e) => setFileSearch(e.currentTarget.value)}
+                />
+                {!inWalkthroughMode && (
+                  <div
+                    className="rev-badge-filter-row"
+                    role="group"
+                    aria-label="Filter by change kind"
+                  >
+                    {(["all", "new", "mod", "del"] as const).map((kind) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        className={`rev-filter-chip${badgeFilter === kind ? " is-active" : ""}`}
+                        onClick={() => setBadgeFilter(kind)}
+                      >
+                        {kind.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {viewMode === "commits" ? (
+              <ReviewCommitTimeline
+                commits={commitsSnapshot?.commits ?? []}
+                activeHeadSha={compareRange?.headRef}
+                loading={commitsLoading}
+                error={commitsError}
+                onInspectCommit={handleInspectCommit}
+                onCompareToHead={handleCompareCommitToHead}
+              />
+            ) : inWalkthroughMode && walkthrough ? (
               <WalkthroughSidebar
                 walkthrough={walkthrough}
                 activeStepId={activeWalkthroughStep?.id}
                 reviewedIds={reviewedStepIds}
                 filter={walkthroughFilter}
+                searchQuery={fileSearch}
                 onFilterChange={setWalkthroughFilter}
                 onSelectStep={selectWalkthroughStep}
                 onToggleReviewed={handleToggleStepReviewed}
@@ -1033,69 +1434,97 @@ export function WorkspaceReviewScreen({
                 role="list"
                 aria-label="Changed files list"
               >
-                {groupedVisibleFiles.map((group) => (
-                  <div className="review-role-group" key={group.role}>
-                    {groupedVisibleFiles.length > 1 && (
-                      <span className="review-role-heading">
-                        {group.label} ({group.files.length})
-                      </span>
-                    )}
-                    {group.files.map((file) => {
-                      const checked = selectedPaths.includes(file.path);
-                      const active = selectedFile === file.path;
-                      const fileImpact = fileAnalysisByPath.get(file.path);
-                      const baseName = file.path.split("/").at(-1) ?? file.path;
-                      const dirName = file.path.includes("/")
-                        ? file.path.slice(0, file.path.lastIndexOf("/"))
-                        : "";
-                      return (
-                        <div
-                          key={file.path}
-                          className={`review-file-row${active ? " is-active" : ""}`}
-                          role="listitem"
-                          title={fileImpact?.summary ?? file.path}
-                        >
-                          <input
-                            type="checkbox"
-                            aria-label={`Include ${file.path} in commit`}
-                            checked={checked}
-                            onChange={(event) =>
-                              setSelectedPaths((current) =>
-                                event.target.checked
-                                  ? [...new Set([...current, file.path])]
-                                  : current.filter(
-                                      (item) => item !== file.path,
-                                    ),
-                              )
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="review-file-select"
-                            onClick={() => setSelectedFile(file.path)}
+                {visibleFiles.length === 0 ? (
+                  <p className="walkthrough-empty-filter">
+                    No changed files match current filters.
+                  </p>
+                ) : (
+                  groupedVisibleFiles.map((group) => (
+                    <div className="review-role-group" key={group.role}>
+                      {groupedVisibleFiles.length > 1 && (
+                        <span className="review-role-heading">
+                          {group.label} ({group.files.length})
+                        </span>
+                      )}
+                      {group.files.map((file) => {
+                        const checked = selectedPaths.includes(file.path);
+                        const active = selectedFile === file.path;
+                        const fileImpact = fileAnalysisByPath.get(file.path);
+                        const fileLens =
+                          allLensEntries[diffLensKey(project.id, file.path)]
+                            ?.result;
+                        const baseName =
+                          file.path.split("/").at(-1) ?? file.path;
+                        const dirName = file.path.includes("/")
+                          ? file.path.slice(0, file.path.lastIndexOf("/"))
+                          : "";
+                        return (
+                          <div
+                            key={file.path}
+                            className={`review-file-row${active ? " is-active" : ""}`}
+                            role="listitem"
+                            title={fileImpact?.summary ?? file.path}
                           >
-                            <span
-                              className={`review-file-badge is-${fileBadgeTone(file.indexStatus, file.worktreeStatus)}`}
+                            {!isArchiveMode && (
+                              <input
+                                type="checkbox"
+                                aria-label={`Include ${file.path} in commit`}
+                                checked={checked}
+                                onChange={(event) =>
+                                  setSelectedPaths((current) =>
+                                    event.target.checked
+                                      ? [...new Set([...current, file.path])]
+                                      : current.filter(
+                                          (item) => item !== file.path,
+                                        ),
+                                  )
+                                }
+                              />
+                            )}
+                            <button
+                              type="button"
+                              className="review-file-select"
+                              onClick={() => setSelectedFile(file.path)}
                             >
-                              {fileBadge(file.indexStatus, file.worktreeStatus)}
-                            </span>
-                            <span className="review-file-name">
-                              <strong>{baseName}</strong>
-                              {dirName && <small>{dirName}</small>}
-                            </span>
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
+                              <span
+                                className={`review-file-badge is-${reviewFileBadgeTone(file.indexStatus, file.worktreeStatus)}`}
+                              >
+                                {reviewFileBadge(
+                                  file.indexStatus,
+                                  file.worktreeStatus,
+                                )}
+                              </span>
+                              <span className="review-file-name">
+                                <strong>{baseName}</strong>
+                                {dirName && <small>{dirName}</small>}
+                              </span>
+                              {(file.addedLines !== undefined ||
+                                file.removedLines !== undefined) && (
+                                <span className="rev-file-delta">
+                                  +{file.addedLines ?? 0}/-
+                                  {file.removedLines ?? 0}
+                                </span>
+                              )}
+                              {fileLens && (
+                                <span
+                                  className={`rev-file-lens-dot is-${fileLens.overallRisk}`}
+                                  title={`Gen-Lens: ${fileLens.overallRisk} risk`}
+                                />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))
+                )}
               </div>
             )}
           </aside>
         )}
 
         <div className="review-center">
-          {snapshot && visibleFiles.length > 0 ? (
+          {rawVisibleFiles.length > 0 ? (
             <>
               <div className="review-files-bar">
                 <span className="review-active-file-path" title={selectedFile}>
@@ -1104,10 +1533,34 @@ export function WorkspaceReviewScreen({
                 <div className="review-diff-controls">
                   <button
                     type="button"
+                    className={`rev-toggle-pill${showBlame ? " is-active" : ""}`}
+                    title="Toggle GitLens inline blame annotations (b)"
+                    onClick={() => setShowBlame((v) => !v)}
+                  >
+                    Blame
+                  </button>
+                  <button
+                    type="button"
+                    className={`rev-toggle-pill${showLensMarkers ? " is-active" : ""}`}
+                    title="Toggle Gen-Lens gutter markers"
+                    onClick={() => setShowLensMarkers((v) => !v)}
+                  >
+                    Lens
+                  </button>
+                  <button
+                    type="button"
+                    className={`rev-toggle-pill${hideUnchanged ? " is-active" : ""}`}
+                    title="Collapse unchanged code regions"
+                    onClick={() => setHideUnchanged((v) => !v)}
+                  >
+                    Fold
+                  </button>
+                  <button
+                    type="button"
                     className="button button-quiet"
                     onClick={() => setSideBySide((value) => !value)}
                   >
-                    {sideBySide ? "Inline diff" : "Side-by-side"}
+                    {sideBySide ? "Inline" : "Split"}
                   </button>
                   {selectedFile && (
                     <>
@@ -1128,20 +1581,22 @@ export function WorkspaceReviewScreen({
                             void handleRevertFile(selectedFile, "checkpoint")
                           }
                         >
-                          Undo since checkpoint
+                          Undo cp
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        disabled={actionPending}
-                        title="Discard all uncommitted changes in this file"
-                        onClick={() =>
-                          void handleRevertFile(selectedFile, "head")
-                        }
-                      >
-                        Revert file
-                      </button>
+                      {!isArchiveMode && (
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          disabled={actionPending}
+                          title="Discard all uncommitted changes in this file"
+                          onClick={() =>
+                            void handleRevertFile(selectedFile, "head")
+                          }
+                        >
+                          Revert
+                        </button>
+                      )}
                     </>
                   )}
                   {inlineDirty && (
@@ -1156,6 +1611,29 @@ export function WorkspaceReviewScreen({
                   )}
                 </div>
               </div>
+
+              {showBlame && activeLineCommit && (
+                <div className="rev-blame-hud" role="status">
+                  <div className="rev-blame-hud-left">
+                    <code className="rev-sha-pill">
+                      {activeLineCommit.shortSha}
+                    </code>
+                    <span>
+                      {formatInlineBlameLabel(activeLineCommit)} (L{cursorLine})
+                    </span>
+                  </div>
+                  {!activeLineCommit.uncommitted && (
+                    <button
+                      type="button"
+                      className="rev-mini-btn"
+                      onClick={() => handleInspectBlameCommit(activeLineCommit)}
+                    >
+                      Inspect commit ↗
+                    </button>
+                  )}
+                </div>
+              )}
+
               {inWalkthroughMode && activeWalkthroughStep && walkthrough ? (
                 <div
                   className="walkthrough-banner"
@@ -1245,11 +1723,6 @@ export function WorkspaceReviewScreen({
                             type="button"
                             className="button button-quiet"
                             disabled={actionPending || inlineDirty}
-                            title={
-                              inlineDirty
-                                ? "Save or discard inline diff edits first"
-                                : "Revert only this hunk"
-                            }
                             onClick={() => void handleRevertHunk(activeHunk)}
                           >
                             Revert hunk
@@ -1257,7 +1730,7 @@ export function WorkspaceReviewScreen({
                           <button
                             type="button"
                             className="button button-quiet"
-                            onClick={() =>
+                            onClick={() => {
                               setCommentLine(
                                 String(
                                   Math.max(
@@ -1267,8 +1740,9 @@ export function WorkspaceReviewScreen({
                                       1,
                                   ),
                                 ),
-                              )
-                            }
+                              );
+                              setInspectorTab("notes");
+                            }}
                           >
                             Note line
                           </button>
@@ -1297,7 +1771,7 @@ export function WorkspaceReviewScreen({
                   >
                     <div className="review-hunk-meta">
                       <strong>
-                        Hunk {activeHunkIndex + 1} of {hunks.length}
+                        Hunk {activeHunkIndex + 1} / {hunks.length}
                       </strong>
                       <code>{activeHunk.header}</code>
                     </div>
@@ -1306,17 +1780,8 @@ export function WorkspaceReviewScreen({
                         type="button"
                         className="button button-quiet"
                         disabled={activeHunkIndex <= 0}
-                        title="Previous hunk"
-                        onClick={() => {
-                          const prev = Math.max(0, activeHunkIndex - 1);
-                          setActiveHunkIndex(prev);
-                          setRevealModifiedLine(
-                            Math.max(
-                              1,
-                              hunks[prev].newStart || hunks[prev].oldStart,
-                            ),
-                          );
-                        }}
+                        title="Previous hunk ([)"
+                        onClick={() => handleJumpHunk(-1)}
                       >
                         ↑ Prev
                       </button>
@@ -1324,40 +1789,25 @@ export function WorkspaceReviewScreen({
                         type="button"
                         className="button button-quiet"
                         disabled={activeHunkIndex >= hunks.length - 1}
-                        title="Next hunk"
-                        onClick={() => {
-                          const next = Math.min(
-                            hunks.length - 1,
-                            activeHunkIndex + 1,
-                          );
-                          setActiveHunkIndex(next);
-                          setRevealModifiedLine(
-                            Math.max(
-                              1,
-                              hunks[next].newStart || hunks[next].oldStart,
-                            ),
-                          );
-                        }}
+                        title="Next hunk (])"
+                        onClick={() => handleJumpHunk(1)}
                       >
                         ↓ Next
                       </button>
+                      {!isArchiveMode && (
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          disabled={actionPending || inlineDirty}
+                          onClick={() => void handleRevertHunk(activeHunk)}
+                        >
+                          Revert hunk
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="button button-quiet"
-                        disabled={actionPending || inlineDirty}
-                        title={
-                          inlineDirty
-                            ? "Save or discard inline diff edits first"
-                            : "Revert only this hunk"
-                        }
-                        onClick={() => void handleRevertHunk(activeHunk)}
-                      >
-                        Revert hunk
-                      </button>
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        onClick={() =>
+                        onClick={() => {
                           setCommentLine(
                             String(
                               Math.max(
@@ -1365,8 +1815,9 @@ export function WorkspaceReviewScreen({
                                 activeHunk.newStart || activeHunk.oldStart || 1,
                               ),
                             ),
-                          )
-                        }
+                          );
+                          setInspectorTab("notes");
+                        }}
                       >
                         Note line
                       </button>
@@ -1383,6 +1834,34 @@ export function WorkspaceReviewScreen({
                   </div>
                 )
               )}
+
+              {activeLensHunk && (
+                <div
+                  className="rev-lens-strip"
+                  role="region"
+                  aria-label="Gen-Lens hunk summary"
+                >
+                  <div className="rev-lens-strip-main">
+                    <span className="rev-kicker">GEN-LENS</span>
+                    <span className={`rev-risk-pill is-${activeLensHunk.risk}`}>
+                      {activeLensHunk.risk.toUpperCase()}
+                    </span>
+                    <span className="rev-lens-strip-text">
+                      {activeLensHunk.intent}
+                    </span>
+                  </div>
+                  {activeLensHunk.findings.length > 0 && (
+                    <button
+                      type="button"
+                      className="rev-mini-btn"
+                      onClick={() => setInspectorTab("lens")}
+                    >
+                      {activeLensHunk.findings.length} finding(s) →
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="review-diff-surface">
                 {diffPair?.kind === "text" ? (
                   <Suspense
@@ -1397,8 +1876,14 @@ export function WorkspaceReviewScreen({
                       theme={preferences.theme}
                       fontSize={preferences.editorFontSize}
                       sideBySide={sideBySide}
-                      readOnly={diffPair.status === "deleted"}
+                      readOnly={isArchiveMode || diffPair.status === "deleted"}
                       revealLine={revealModifiedLine}
+                      blame={blame}
+                      showBlame={showBlame}
+                      hideUnchanged={hideUnchanged}
+                      lensResult={activeLensEntry?.result}
+                      showLensMarkers={showLensMarkers}
+                      onCursorLineChange={setCursorLine}
                       onChange={setEditedContent}
                     />
                   </Suspense>
@@ -1415,392 +1900,115 @@ export function WorkspaceReviewScreen({
             </>
           ) : (
             !loading && (
-              <p className="review-empty-diff">
-                {diffBaseline === "last_review" &&
-                (snapshot?.changedFiles.length ?? 0) > 0
-                  ? "No edits since the last checkpoint. Switch to 'All uncommitted' to inspect earlier working-tree changes."
-                  : "Working tree is clean — no uncommitted changes to review."}
-              </p>
+              <div className="rev-standby-plate">
+                <div className="rev-standby-head">
+                  <span className="rev-reticle-badge" aria-hidden="true">
+                    ⌖
+                  </span>
+                  <div>
+                    <span className="rev-kicker">
+                      REV-01 //{" "}
+                      {scopeMode === "last_review"
+                        ? "CHECKPOINT CLEAN"
+                        : "WORKING TREE STANDBY"}
+                    </span>
+                    <h2>
+                      {scopeMode === "last_review" &&
+                      (snapshot?.changedFiles.length ?? 0) > 0
+                        ? "No edits since last checkpoint"
+                        : "Working tree is clean"}
+                    </h2>
+                  </div>
+                </div>
+                <p className="rev-muted-copy">
+                  {scopeMode === "last_review" &&
+                  (snapshot?.changedFiles.length ?? 0) > 0
+                    ? "Switch to 01 Working Tree to inspect earlier changes, or open a recent commit below via GitLens Archive Compare."
+                    : "No uncommitted working-tree edits detected. Inspect any recent commit below or return to the editor."}
+                </p>
+                {(commitsSnapshot?.commits.length ?? 0) > 0 && (
+                  <div className="rev-standby-commits">
+                    <span className="rev-kicker">
+                      RECENT COMMITS // ARCHIVE
+                    </span>
+                    {commitsSnapshot!.commits.slice(0, 5).map((commit) => (
+                      <div key={commit.sha} className="rev-standby-commit-row">
+                        <div className="rev-standby-commit-info">
+                          <code className="rev-commit-sha">
+                            {commit.shortSha}
+                          </code>
+                          <strong>{commit.subject}</strong>
+                          <span className="rev-commit-age">
+                            {formatRelativeAge(commit.committedAt)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="rev-mini-btn"
+                          onClick={() => handleInspectCommit(commit)}
+                        >
+                          Inspect ↗
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )
           )}
         </div>
 
-        {snapshot && (
-          <aside className="review-aside" aria-label="Verify and commit">
-            <section
-              className="review-aside-card review-comments"
-              aria-label="Review notes"
-            >
-              <div className="review-section-head">
-                <span className="eyebrow">
-                  Review notes ({fileComments.length})
-                </span>
-                {unresolvedCount > 0 && (
-                  <button
-                    type="button"
-                    className="button button-primary anime-cta-chamfer"
-                    disabled={actionPending}
-                    onClick={handleSendNotesToRook}
-                  >
-                    Send {unresolvedCount} to Rook ↗
-                  </button>
-                )}
-              </div>
-              {selectedFile && (
-                <form
-                  className="review-comment-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void handleAddComment();
-                  }}
-                >
-                  <input
-                    className="review-line-input"
-                    inputMode="numeric"
-                    placeholder="Ln"
-                    aria-label="Line number (optional)"
-                    value={commentLine}
-                    onChange={(event) => setCommentLine(event.target.value)}
-                  />
-                  <input
-                    className="review-body-input"
-                    placeholder={`Note for ${selectedFile.split("/").at(-1)}…`}
-                    aria-label="Review note"
-                    value={commentBody}
-                    onChange={(event) => setCommentBody(event.target.value)}
-                  />
-                  <button
-                    type="submit"
-                    className="button button-quiet"
-                    disabled={actionPending || !commentBody.trim()}
-                  >
-                    Add
-                  </button>
-                </form>
-              )}
-              {fileComments.length > 0 && (
-                <ul className="review-comment-list">
-                  {fileComments.map((comment) => (
-                    <li
-                      key={comment.id}
-                      className={comment.resolved ? "is-resolved" : ""}
-                    >
-                      <div>
-                        <strong>
-                          {comment.filePath.split("/").at(-1)}
-                          {comment.lineNumber ? `:${comment.lineNumber}` : ""}
-                        </strong>
-                        <p>{comment.body}</p>
-                      </div>
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        onClick={() =>
-                          void handleToggleComment(
-                            comment.id,
-                            !comment.resolved,
-                          )
-                        }
-                      >
-                        {comment.resolved ? "Reopen" : "Resolve"}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-            {impactReport && (
-              <section
-                className="review-aside-card review-impact-card"
-                aria-label="Blast radius"
-              >
-                <div className="review-section-head">
-                  <span className="eyebrow">Blast radius</span>
-                  {activeFileImpact && (
-                    <span className="status-pill">
-                      {impactRoleLabel(activeFileImpact.role)}
-                    </span>
-                  )}
-                </div>
-                {impactReport.warnings.length > 0 && (
-                  <ul className="review-warning-list">
-                    {impactReport.warnings.map((warning) => (
-                      <li
-                        key={warning.kind}
-                        className={`review-warning-item is-${warning.severity}`}
-                      >
-                        <p>{warning.message}</p>
-                        {warning.paths.length > 0 && (
-                          <div className="review-warning-paths">
-                            {warning.paths.slice(0, 4).map((p) => (
-                              <button
-                                key={p}
-                                type="button"
-                                className="review-inline-link"
-                                onClick={() => onOpenInEditor(p)}
-                              >
-                                {p}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {activeFileImpact ? (
-                  <div className="review-impact-details">
-                    {activeFileImpact.staleNote && (
-                      <div className="review-stale-note-box" role="status">
-                        <strong>Stale context note</strong>
-                        <p>{activeFileImpact.staleNote.summary}</p>
-                      </div>
-                    )}
-                    <div className="review-impact-group">
-                      <small>
-                        Direct callers ({activeFileImpact.directCallers.length})
-                      </small>
-                      {activeFileImpact.directCallers.length === 0 ? (
-                        <p className="review-aside-hint">
-                          No observed workspace importers.
-                        </p>
-                      ) : (
-                        <ul className="review-impact-links">
-                          {activeFileImpact.directCallers
-                            .slice(0, 5)
-                            .map((caller) => (
-                              <li key={caller.filePath}>
-                                <button
-                                  type="button"
-                                  className="review-inline-link"
-                                  onClick={() =>
-                                    onOpenInEditor(caller.filePath)
-                                  }
-                                >
-                                  {caller.filePath}
-                                  {caller.line ? `:${caller.line}` : ""}
-                                </button>
-                                <span className="status-pill">
-                                  {caller.alsoChanged ? "in diff" : "untouched"}
-                                </span>
-                              </li>
-                            ))}
-                        </ul>
-                      )}
-                    </div>
-                    <div className="review-impact-group">
-                      <small>
-                        Related tests ({activeFileImpact.relatedTests.length})
-                      </small>
-                      {activeFileImpact.relatedTests.length === 0 ? (
-                        <p className="review-aside-hint">
-                          No linked tests matched.
-                        </p>
-                      ) : (
-                        <ul className="review-impact-links">
-                          {activeFileImpact.relatedTests
-                            .slice(0, 5)
-                            .map((test) => (
-                              <li key={test.filePath}>
-                                <button
-                                  type="button"
-                                  className="review-inline-link"
-                                  onClick={() => onOpenInEditor(test.filePath)}
-                                >
-                                  {test.filePath}
-                                </button>
-                                <span className="status-pill">
-                                  {test.provenance}
-                                </span>
-                              </li>
-                            ))}
-                        </ul>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <p className="review-aside-hint">
-                    Select a changed file to inspect its callers and tests.
-                  </p>
-                )}
-                {impactReport.recommendedChecks.length > 0 && (
-                  <div className="review-impact-group">
-                    <small>Recommended checks</small>
-                    {impactReport.recommendedChecks.slice(0, 3).map((chk) => (
-                      <div className="review-check-row" key={chk.id}>
-                        <span title={chk.reason}>{chk.label}</span>
-                        {workspaceTrusted &&
-                          (onRunQuickRecipe || onRunQuickCheck) && (
-                            <button
-                              type="button"
-                              className="button button-quiet"
-                              disabled={actionPending}
-                              onClick={() => {
-                                setActionPending(true);
-                                const promise =
-                                  chk.recipeName && onRunQuickRecipe
-                                    ? onRunQuickRecipe(chk.recipeName)
-                                    : onRunQuickCheck?.(chk.program, chk.args);
-                                void promise
-                                  ?.then(() => loadReview())
-                                  .catch((failure) =>
-                                    setError(
-                                      errorText(
-                                        failure,
-                                        "Check failed to run.",
-                                      ),
-                                    ),
-                                  )
-                                  .finally(() => setActionPending(false));
-                              }}
-                            >
-                              {chk.isFresh ? "Re-run ✓" : "Run"}
-                            </button>
-                          )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            )}
-
-            <section className="review-aside-card">
-              <div className="review-section-head">
-                <span className="eyebrow">Verification</span>
-                <button
-                  type="button"
-                  className="workspace-tools-verify-link"
-                  onClick={onOpenVerify}
-                >
-                  Open Verify ↗
-                </button>
-              </div>
-              <button
-                type="button"
-                className="workspace-tools-verify-link"
-                onClick={onOpenQuality}
-              >
-                Open Code Quality ↗
-              </button>
-              <p>
-                {latestQualityRun
-                  ? `Advisory quality: ${latestQualityRun.findings.length} open${latestQualityRun.comparedTo ? ` (${latestQualityRun.introducedCount ?? 0} new)` : ""} · ${latestQualityStale ? "stale" : latestQualityRun.status}`
-                  : "Inspect local analyzer findings separately from build and test verification."}
-              </p>
-              {snapshot.hasFreshPassingCheck ? (
-                <p className="verify-status-pill verify-status-passed">
-                  Fresh pass · {snapshot.sourceDigest.slice(0, 8)}
-                </p>
-              ) : (
-                <p className="verify-status-pill verify-status-stale">
-                  No fresh pass for {snapshot.sourceDigest.slice(0, 8)}
-                </p>
-              )}
-              {recipes.length > 0 && workspaceTrusted && onRunQuickRecipe && (
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  disabled={actionPending}
-                  onClick={() => {
-                    setActionPending(true);
-                    void onRunQuickRecipe(recipes[0].name)
-                      .then(() => loadReview())
-                      .catch((failure) =>
-                        setError(errorText(failure, "Check failed to run.")),
-                      )
-                      .finally(() => setActionPending(false));
-                  }}
-                >
-                  Run {recipes[0].name}
-                </button>
-              )}
-              {projectChecks.slice(0, 4).map((check) => (
-                <div className="review-check-row" key={check.id}>
-                  <span>
-                    {check.program} {check.args.join(" ")}
-                  </span>
-                  <span
-                    className={`verify-status-pill verify-status-${check.status}`}
-                  >
-                    {check.status}
-                  </span>
-                </div>
-              ))}
-              {comparisons.length > 0 && (
-                <div className="review-comparison-strip">
-                  <span className="eyebrow">Behavior comparisons</span>
-                  {comparisons.slice(0, 3).map((cmp) => (
-                    <div className="review-check-row" key={cmp.id}>
-                      <span title={cmp.observedScope}>{cmp.label}</span>
-                      <span
-                        className={`verify-status-pill verify-status-${comparisonOutcomeTone(cmp.outcome)}`}
-                      >
-                        {comparisonOutcomeLabel(cmp.outcome)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="review-aside-card">
-              <span className="eyebrow">Commit selected files</span>
-              {snapshot.gitOperationInProgress && (
-                <p className="inline-error" role="alert">
-                  Git merge or rebase is in progress. Resolve it before
-                  committing.
-                </p>
-              )}
-              {snapshot.lastCommitSha && (
-                <p className="review-aside-hint">
-                  Last commit:{" "}
-                  <code>{snapshot.lastCommitSha.slice(0, 10)}</code>
-                </p>
-              )}
-              <label className="review-field">
-                <span>Commit message</span>
-                <textarea
-                  rows={3}
-                  value={commitMessage}
-                  onChange={(event) => setCommitMessage(event.target.value)}
-                  placeholder="Describe what you're committing…"
-                />
-              </label>
-              <p className="review-aside-hint">
-                {selectedPaths.length} of {snapshot.changedFiles.length} file(s)
-                selected. Unchecked files remain untouched.
-              </p>
-              {!snapshot.hasFreshPassingCheck && (
-                <label className="review-unverified-toggle">
-                  <input
-                    type="checkbox"
-                    checked={allowUnverified}
-                    onChange={(event) =>
-                      setAllowUnverified(event.target.checked)
-                    }
-                  />
-                  <span>Commit without fresh passing check</span>
-                </label>
-              )}
-              <button
-                type="button"
-                className="button button-primary anime-cta-chamfer"
-                disabled={
-                  actionPending ||
-                  snapshot.gitOperationInProgress ||
-                  selectedPaths.length === 0 ||
-                  !commitMessage.trim() ||
-                  (!snapshot.hasFreshPassingCheck && !allowUnverified)
-                }
-                onClick={() => void handleCommit()}
-              >
-                {actionPending
-                  ? "Committing…"
-                  : `Commit ${selectedPaths.length} file(s)`}
-              </button>
-            </section>
-          </aside>
-        )}
+        <ReviewInspectorDock
+          tab={inspectorTab}
+          onTabChange={setInspectorTab}
+          snapshot={snapshot}
+          selectedFile={selectedFile}
+          cursorLine={cursorLine}
+          blame={blame}
+          activeHunk={activeHunk}
+          lensEntry={activeLensEntry}
+          lensStale={activeLensStale}
+          impactReport={impactReport}
+          activeFileImpact={activeFileImpact}
+          isArchiveMode={isArchiveMode}
+          selectedPaths={selectedPaths}
+          fileComments={fileComments}
+          unresolvedCount={unresolvedCount}
+          commentBody={commentBody}
+          commentLine={commentLine}
+          commentInputRef={commentInputRef}
+          onCommentBodyChange={setCommentBody}
+          onCommentLineChange={setCommentLine}
+          onAddComment={handleAddComment}
+          onToggleComment={handleToggleComment}
+          onSendNotesToRook={handleSendNotesToRook}
+          onRunDiffLens={handleRunDiffLens}
+          onCancelDiffLens={handleCancelDiffLens}
+          onLensFindingToNote={handleLensFindingToNote}
+          onLensFindingAskRook={handleLensFindingAskRook}
+          onLensFindingFixRook={handleLensFindingFixRook}
+          onInspectBlameCommit={handleInspectBlameCommit}
+          onOpenInEditor={onOpenInEditor}
+          onOpenVerify={onOpenVerify}
+          onOpenQuality={onOpenQuality}
+          latestQualityRun={latestQualityRun}
+          latestQualityStale={latestQualityStale}
+          executions={executions}
+          recipes={recipes}
+          workspaceTrusted={workspaceTrusted}
+          actionPending={actionPending}
+          commitMessage={commitMessage}
+          allowUnverified={allowUnverified}
+          onCommitMessageChange={setCommitMessage}
+          onAllowUnverifiedChange={setAllowUnverified}
+          onCommit={handleCommit}
+          onRunQuickRecipe={onRunQuickRecipe}
+          onRunQuickCheck={onRunQuickCheck}
+          comparisons={comparisons}
+          projectId={project.id}
+          onReloadReview={() => loadReview()}
+          onError={setError}
+        />
       </div>
 
       <dialog
@@ -1858,7 +2066,7 @@ export function WorkspaceReviewScreen({
             </h1>
             <p id="review-revert-desc" className="close-window-desc">
               {pendingRevert?.kind === "hunk"
-                ? `Restore hunk ${pendingRevert.hunk.header} in "${pendingRevert.path}" back to ${diffBaseline === "last_review" ? "the last checkpoint" : "HEAD"}.`
+                ? `Restore hunk ${pendingRevert.hunk.header} in "${pendingRevert.path}" back to ${workingBaseline === "last_review" ? "the last checkpoint" : "HEAD"}.`
                 : pendingRevert?.target === "checkpoint"
                   ? `Revert "${pendingRevert.path}" back to the last checkpoint.`
                   : pendingRevert

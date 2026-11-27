@@ -44,7 +44,10 @@ import {
   type WorkspaceWalkthrough,
   type RevertTarget,
   type GitDiffPair,
+  type GitFileBlame,
+  type GitRefDiffFile,
   type ReviewComment,
+  type ReviewCommitsSnapshot,
   type ReviewDiffBaseline,
   type IntegrationAttempt,
   type RunConfigsResponse,
@@ -330,8 +333,27 @@ export interface AppService {
   readGitFileDiffPair(
     projectId: string,
     relativePath: string,
-    options?: { changeId?: string; baseline?: ReviewDiffBaseline },
+    options?: {
+      changeId?: string;
+      baseline?: ReviewDiffBaseline;
+      baseRef?: string;
+      headRef?: string;
+    },
   ): Promise<GitDiffPair>;
+  getGitFileBlame?(
+    projectId: string,
+    relativePath: string,
+    revision?: string,
+  ): Promise<GitFileBlame>;
+  listReviewCommits?(
+    projectId: string,
+    options?: { relativePath?: string; limit?: number },
+  ): Promise<ReviewCommitsSnapshot>;
+  listGitRefDiffFiles?(
+    projectId: string,
+    baseRef: string,
+    headRef: string,
+  ): Promise<GitRefDiffFile[]>;
   saveReviewCheckpoint(
     projectId: string,
     changeId: string,
@@ -1100,16 +1122,77 @@ export class TauriAppService implements AppService {
   async readGitFileDiffPair(
     projectId: string,
     relativePath: string,
-    options?: { changeId?: string; baseline?: ReviewDiffBaseline },
+    options?: {
+      changeId?: string;
+      baseline?: ReviewDiffBaseline;
+      baseRef?: string;
+      headRef?: string;
+    },
   ): Promise<GitDiffPair> {
     const request = {
       ...this.workspaceRequest(projectId),
       relativePath,
       changeId: options?.changeId ?? null,
       baseline: options?.baseline ?? null,
+      baseRef: options?.baseRef ?? null,
+      headRef: options?.headRef ?? null,
     };
     try {
       return await invoke<GitDiffPair>("read_git_file_diff_pair", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async getGitFileBlame(
+    projectId: string,
+    relativePath: string,
+    revision?: string,
+  ): Promise<GitFileBlame> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      relativePath,
+      revision: revision ?? null,
+    };
+    try {
+      return await invoke<GitFileBlame>("get_git_file_blame", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async listReviewCommits(
+    projectId: string,
+    options?: { relativePath?: string; limit?: number },
+  ): Promise<ReviewCommitsSnapshot> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      relativePath: options?.relativePath ?? null,
+      limit: options?.limit ?? null,
+    };
+    try {
+      return await invoke<ReviewCommitsSnapshot>("list_review_commits", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async listGitRefDiffFiles(
+    projectId: string,
+    baseRef: string,
+    headRef: string,
+  ): Promise<GitRefDiffFile[]> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      baseRef,
+      headRef,
+    };
+    try {
+      return await invoke<GitRefDiffFile[]>("list_git_ref_diff_files", {
+        request,
+      });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }
