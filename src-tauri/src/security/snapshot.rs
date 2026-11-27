@@ -21,10 +21,26 @@ pub(crate) struct SnapshotSummary {
     pub(crate) skipped_oversized_files: usize,
 }
 
+struct IgnoredEntries {
+    files: std::collections::HashSet<PathBuf>,
+    dirs: std::collections::HashSet<PathBuf>,
+}
+
+impl IgnoredEntries {
+    fn contains(&self, relative: &Path) -> bool {
+        if self.files.contains(relative) {
+            return true;
+        }
+        relative
+            .ancestors()
+            .any(|ancestor| !ancestor.as_os_str().is_empty() && self.dirs.contains(ancestor))
+    }
+}
+
 struct SnapshotBuilder {
     source_root: PathBuf,
     destination_root: PathBuf,
-    ignored_paths: std::collections::HashSet<PathBuf>,
+    ignored: IgnoredEntries,
     manifest: Sha256,
     file_count: usize,
     total_bytes: u64,
@@ -348,7 +364,7 @@ impl SnapshotBuilder {
             self.skipped_policy_files += 1;
             return Ok(());
         }
-        if self.ignored_paths.contains(relative) {
+        if self.ignored.contains(relative) {
             self.skipped_ignored_files += 1;
             return Ok(());
         }
@@ -481,14 +497,23 @@ impl SnapshotBuilder {
                 continue;
             };
             let relative = relative_dir.join(name_str);
-            let metadata = fs::symlink_metadata(entry.path())
-                .map_err(|_| "a workspace file changed during snapshot creation".to_owned())?;
+            let metadata = match fs::symlink_metadata(entry.path()) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    return Err("a workspace file changed during snapshot creation".to_owned())
+                }
+            };
             if metadata.file_type().is_symlink() {
                 self.skipped_symlinks += 1;
                 continue;
             }
             if metadata.is_dir() {
                 if excluded_directory(name_str) {
+                    continue;
+                }
+                if self.ignored.dirs.contains(&relative) {
+                    self.skipped_ignored_files += 1;
                     continue;
                 }
                 if entry.path().join(".git").exists() {
@@ -531,8 +556,8 @@ pub(crate) fn create_full_snapshot(
         return Err("security analysis requires a project folder".to_owned());
     }
     let destination_root = prepare_snapshot_dir(snapshots_root, operation_id)?;
-    let ignored_paths = match ignored_paths(&source_root) {
-        Ok(paths) => paths,
+    let ignored = match ignored_entries(&source_root) {
+        Ok(entries) => entries,
         Err(error) => {
             let _ = fs::remove_dir_all(&destination_root);
             return Err(error);
@@ -542,7 +567,7 @@ pub(crate) fn create_full_snapshot(
     let mut builder = SnapshotBuilder {
         source_root,
         destination_root: destination_root.clone(),
-        ignored_paths,
+        ignored,
         manifest: Sha256::new(),
         file_count: 0,
         total_bytes: 0,
@@ -572,8 +597,8 @@ pub(crate) fn create_working_tree_subset_snapshot(
         return Err("security analysis requires a project folder".to_owned());
     }
     let destination_root = prepare_snapshot_dir(snapshots_root, operation_id)?;
-    let ignored_paths = match ignored_paths(&source_root) {
-        Ok(paths) => paths,
+    let ignored = match ignored_entries(&source_root) {
+        Ok(entries) => entries,
         Err(error) => {
             let _ = fs::remove_dir_all(&destination_root);
             return Err(error);
@@ -583,7 +608,7 @@ pub(crate) fn create_working_tree_subset_snapshot(
     let mut builder = SnapshotBuilder {
         source_root: source_root.clone(),
         destination_root: destination_root.clone(),
-        ignored_paths,
+        ignored,
         manifest: Sha256::new(),
         file_count: 0,
         total_bytes: 0,
@@ -667,7 +692,10 @@ pub(crate) fn create_git_tree_snapshot(
         let mut builder = SnapshotBuilder {
             source_root: source_root.clone(),
             destination_root: destination_root.clone(),
-            ignored_paths: std::collections::HashSet::new(),
+            ignored: IgnoredEntries {
+                files: std::collections::HashSet::new(),
+                dirs: std::collections::HashSet::new(),
+            },
             manifest: Sha256::new(),
             file_count: 0,
             total_bytes: 0,
@@ -797,132 +825,80 @@ pub(crate) fn create_git_tree_snapshot(
     result
 }
 
-fn ignored_paths(root: &Path) -> Result<std::collections::HashSet<PathBuf>, String> {
-    if !root.join(".git").exists() {
-        return Ok(std::collections::HashSet::new());
-    }
-    let mut candidates = Vec::new();
-    let mut manifest_bytes = 0;
-    collect_paths(root, Path::new(""), 0, &mut candidates, &mut manifest_bytes)?;
-    if candidates.is_empty() {
-        return Ok(std::collections::HashSet::new());
-    }
-    if candidates.iter().any(|path| {
-        path.to_string_lossy()
-            .chars()
-            .any(|character| matches!(character, '*' | '?' | '[' | ']'))
-            || path.to_string_lossy().starts_with(":(")
-    }) {
-        return Err(
-            "a project filename cannot be checked against Git ignore rules safely".to_owned(),
-        );
-    }
-    let mut child = Command::new("/usr/bin/git")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.untrackedCache=false",
-            "check-ignore",
-            "-z",
-            "--stdin",
-        ])
-        .current_dir(root)
-        .env_clear()
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .envs(
-            std::env::var_os("HOME")
-                .map(|home| [("HOME", home)])
-                .into_iter()
-                .flatten(),
-        )
-        .stdin(Stdio::piped())
+fn collect_ignored_ls_files(
+    root: &Path,
+    args: &[&str],
+    ignored: &mut IgnoredEntries,
+) -> Result<(), String> {
+    let output = git_command(root)
+        .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .output()
         .map_err(|_| "Git ignore rules could not be checked safely".to_owned())?;
-    {
-        let stdin = child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| "Git ignore input was unavailable".to_owned())?;
-        for path in &candidates {
-            stdin
-                .write_all(path.to_string_lossy().as_bytes())
-                .and_then(|_| stdin.write_all(&[0]))
-                .map_err(|_| "Git ignore rules could not be checked safely".to_owned())?;
-        }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|_| "Git ignore rules could not be checked safely".to_owned())?;
-    if !output.status.success() && output.status.code() != Some(1) {
+    if !output.status.success() {
         return Err("Git ignore rules could not be checked safely".to_owned());
     }
-    let mut ignored = std::collections::HashSet::new();
+    if output.stdout.len() > MAX_PATH_MANIFEST_BYTES {
+        return Err("workspace ignore manifest exceeded the snapshot limit".to_owned());
+    }
     for bytes in output
         .stdout
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
     {
-        let path = std::str::from_utf8(bytes)
+        let raw = std::str::from_utf8(bytes)
             .map_err(|_| "an ignored file path was invalid".to_owned())?;
-        let relative = PathBuf::from(path);
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|component| !matches!(component, std::path::Component::Normal(_)))
-        {
-            return Err("Git returned an unsafe ignored path".to_owned());
-        }
-        ignored.insert(relative);
-    }
-    Ok(ignored)
-}
-
-fn collect_paths(
-    root: &Path,
-    relative_dir: &Path,
-    depth: usize,
-    paths: &mut Vec<PathBuf>,
-    manifest_bytes: &mut usize,
-) -> Result<(), String> {
-    if depth > MAX_DEPTH {
-        return Err("workspace directory nesting exceeded the snapshot limit".to_owned());
-    }
-    let mut entries = fs::read_dir(root.join(relative_dir))
-        .map_err(|_| "workspace ignore inputs could not be read".to_owned())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "workspace ignore inputs could not be read".to_owned())?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let relative = relative_dir.join(&name);
-        let metadata = fs::symlink_metadata(entry.path())
-            .map_err(|_| "workspace ignore inputs changed during inspection".to_owned())?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        if metadata.is_dir() {
-            if !excluded_directory(&name) {
-                collect_paths(root, &relative, depth + 1, paths, manifest_bytes)?;
-            }
-        } else if metadata.is_file() && !excluded_file(&name) {
-            *manifest_bytes =
-                (*manifest_bytes).saturating_add(relative.to_string_lossy().len() + 1);
-            if *manifest_bytes > MAX_PATH_MANIFEST_BYTES {
-                return Err("workspace path manifest exceeded its snapshot limit".to_owned());
-            }
-            paths.push(relative);
-            if paths.len() > MAX_FILES {
-                return Err("workspace file count exceeded the snapshot limit".to_owned());
-            }
+        if let Some(dir_raw) = raw.strip_suffix('/') {
+            let Some(relative) = safe_relative_path(dir_raw) else {
+                return Err("Git returned an unsafe ignored directory path".to_owned());
+            };
+            ignored.dirs.insert(relative);
+        } else {
+            let Some(relative) = safe_relative_path(raw) else {
+                return Err("Git returned an unsafe ignored path".to_owned());
+            };
+            ignored.files.insert(relative);
         }
     }
     Ok(())
+}
+
+fn ignored_entries(root: &Path) -> Result<IgnoredEntries, String> {
+    let mut ignored = IgnoredEntries {
+        files: std::collections::HashSet::new(),
+        dirs: std::collections::HashSet::new(),
+    };
+    if !root.join(".git").exists() {
+        return Ok(ignored);
+    }
+    // Use git ls-files directly so glob characters in filenames (e.g. `[id].tsx`), submodules,
+    // and large ignored directories do not abort or pipe-deadlock git check-ignore.
+    collect_ignored_ls_files(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+        &mut ignored,
+    )?;
+    collect_ignored_ls_files(
+        root,
+        &[
+            "ls-files",
+            "--cached",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ],
+        &mut ignored,
+    )?;
+    Ok(ignored)
 }
 
 fn excluded_directory(name: &str) -> bool {
@@ -1084,6 +1060,45 @@ mod tests {
             fs::read_to_string(base_snap.path.join("src/index.ts")).unwrap(),
             "export const a = 1;\n"
         );
+
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(output);
+    }
+
+    #[test]
+    fn handles_glob_filenames_ignored_dirs_and_nested_submodules() {
+        let root = temp_path("special-names");
+        let output = temp_path("special-names-output");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&output);
+        fs::create_dir_all(root.join("app/[id]")).unwrap();
+        fs::create_dir_all(root.join("ignored_venv/lib")).unwrap();
+        fs::create_dir_all(root.join("submod")).unwrap();
+        fs::write(root.join("app/[id]/page.tsx"), "export const ok = true;\n").unwrap();
+        fs::write(root.join(".gitignore"), "ignored_venv/\n").unwrap();
+        fs::write(root.join("ignored_venv/lib/pkg.py"), "ignored").unwrap();
+        fs::write(root.join("submod/inner.rs"), "fn inner() {}\n").unwrap();
+
+        let run_git = |dir: &Path, args: &[&str]| {
+            let status = Command::new("/usr/bin/git")
+                .args(args)
+                .current_dir(dir)
+                .env_clear()
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        run_git(&root, &["init", "--quiet", "--template="]);
+        run_git(&root.join("submod"), &["init", "--quiet", "--template="]);
+
+        let snapshot = create_full_snapshot(&root, &output, "test-run-special").unwrap();
+
+        assert!(snapshot.path.join("app/[id]/page.tsx").exists());
+        assert!(!snapshot.path.join("ignored_venv").exists());
+        assert!(!snapshot.path.join("submod").exists());
+        assert_eq!(snapshot.skipped_ignored_files, 1);
+        assert_eq!(snapshot.skipped_submodules, 1);
 
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(output);

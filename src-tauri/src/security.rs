@@ -452,6 +452,14 @@ fn count_original_rules(rules_path: &Path) -> usize {
         .count()
 }
 
+fn snapshot_terminal_error(context: &str, reason: &str, operation_id: &str) -> IpcError {
+    terminal_error(
+        "security_snapshot_failed",
+        &format!("{context} ({reason}). No scan was run."),
+        operation_id,
+    )
+}
+
 fn empty_opengrep_report() -> serde_json::Value {
     serde_json::json!({ "results": [] })
 }
@@ -603,12 +611,12 @@ fn execute_scan(
             target_ref = Some("WORKING_TREE".to_owned());
             let snapshot =
                 snapshot::create_full_snapshot(&project_root, &snapshots_root, &operation_id)
-                    .map_err(|_| {
-                        terminal_error(
-                    "security_snapshot_failed",
-                    "A stable, bounded project snapshot could not be prepared. No scan was run.",
-                    &operation_id,
-                )
+                    .map_err(|reason| {
+                        snapshot_terminal_error(
+                            "A stable, bounded project snapshot could not be prepared",
+                            &reason,
+                            &operation_id,
+                        )
                     })?;
             let _cleanup = SnapshotCleanup(snapshot.path.clone());
             append_snapshot_warnings(&mut warnings, &snapshot, "");
@@ -671,10 +679,10 @@ fn execute_scan(
                     &format!("{operation_id}-target"),
                     &changed,
                 )
-                .map_err(|_| {
-                    terminal_error(
-                        "security_snapshot_failed",
-                        "A bounded working-tree comparison snapshot could not be prepared.",
+                .map_err(|reason| {
+                    snapshot_terminal_error(
+                        "A bounded working-tree comparison snapshot could not be prepared",
+                        &reason,
                         &operation_id,
                     )
                 })?;
@@ -699,10 +707,10 @@ fn execute_scan(
                         oid,
                         Some(&changed),
                     )
-                    .map_err(|_| {
-                        terminal_error(
-                            "security_snapshot_failed",
-                            "A bounded baseline snapshot from HEAD could not be prepared.",
+                    .map_err(|reason| {
+                        snapshot_terminal_error(
+                            "A bounded baseline snapshot from HEAD could not be prepared",
+                            &reason,
                             &operation_id,
                         )
                     })?;
@@ -800,10 +808,10 @@ fn execute_scan(
                     &head_oid,
                     Some(&changed),
                 )
-                .map_err(|_| {
-                    terminal_error(
-                        "security_snapshot_failed",
-                        "A bounded snapshot of HEAD could not be prepared.",
+                .map_err(|reason| {
+                    snapshot_terminal_error(
+                        "A bounded snapshot of HEAD could not be prepared",
+                        &reason,
                         &operation_id,
                     )
                 })?;
@@ -828,10 +836,10 @@ fn execute_scan(
                         parent,
                         Some(&changed),
                     )
-                    .map_err(|_| {
-                        terminal_error(
-                            "security_snapshot_failed",
-                            "A bounded snapshot of HEAD's parent commit could not be prepared.",
+                    .map_err(|reason| {
+                        snapshot_terminal_error(
+                            "A bounded snapshot of HEAD's parent commit could not be prepared",
+                            &reason,
                             &operation_id,
                         )
                     })?;
@@ -990,10 +998,10 @@ fn execute_scan(
                         &head_oid,
                         Some(&changed),
                     )
-                    .map_err(|_| {
-                        terminal_error(
-                            "security_snapshot_failed",
-                            "A bounded snapshot of the PR head could not be prepared.",
+                    .map_err(|reason| {
+                        snapshot_terminal_error(
+                            "A bounded snapshot of the PR head could not be prepared",
+                            &reason,
                             &operation_id,
                         )
                     })?;
@@ -1017,10 +1025,10 @@ fn execute_scan(
                         &merge_base,
                         Some(&changed),
                     )
-                    .map_err(|_| {
-                        terminal_error(
-                            "security_snapshot_failed",
-                            "A bounded snapshot of the PR merge-base could not be prepared.",
+                    .map_err(|reason| {
+                        snapshot_terminal_error(
+                            "A bounded snapshot of the PR merge-base could not be prepared",
+                            &reason,
                             &operation_id,
                         )
                     })?;

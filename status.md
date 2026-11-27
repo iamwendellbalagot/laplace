@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Fixed Security snapshot creation failures (`src-tauri/src/security/snapshot.rs`, `src-tauri/src/security.rs`): replaced `collect_paths` + stdin `git check-ignore` with `git ls-files --others/--cached --ignored --exclude-standard --directory -z` so filenames containing `[ ] * ?` (e.g. dynamic route segments), large ignored directories, and nested `.git` submodules do not abort snapshots or exceed path/pipe limits; skipped transient `NotFound` entries during walk; added `handles_glob_filenames_ignored_dirs_and_nested_submodules` unit test; and surfaced sanitized snapshot failure reasons via `snapshot_terminal_error` instead of hiding them. Verified: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked security` (11 passed), and `git diff --check`.
+
 - Completed: Switched the entire **Security** tab (`src/styles.css`) to `var(--mono)` (`JetBrains Mono`, matching the Rook dock console) across all typography, buttons, tabs, inputs, banners, findings, and empty states. Verified: Prettier, `vite build`, and `git diff --check`.
 
 - Completed: Aligned the **Security** tab typography (`src/styles.css`) to Laplace's primary app font (`var(--sans)`, IBM Plex Sans) across buttons, tabs, inputs, selects, filters, gate headings, and inspector controls, keeping `var(--mono)` only for code paths, digests, rule IDs, and HUD micro-tags. Verified: Prettier, `vite build`, and `git diff --check`.
