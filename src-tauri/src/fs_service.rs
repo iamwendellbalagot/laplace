@@ -1100,6 +1100,9 @@ pub(crate) async fn save_project_file(
         ));
     }
     ensure_no_active_build(&processes, &request.project_id, &request.operation_id)?;
+    let _hmr_guard = fs::canonicalize(&request.project_id)
+        .ok()
+        .map(|root| rook_service::DevHmrGuard::acquire(&root));
     save_project_file_contents(
         &request.project_id,
         &request.relative_path,
@@ -1129,6 +1132,9 @@ pub(crate) async fn create_project_entry(
         ));
     }
     ensure_no_active_build(&processes, &request.project_id, &request.operation_id)?;
+    let _hmr_guard = fs::canonicalize(&request.project_id)
+        .ok()
+        .map(|root| rook_service::DevHmrGuard::acquire(&root));
     let entry = create_project_entry_at(
         &request.project_id,
         &request.relative_path,
@@ -1157,6 +1163,9 @@ pub(crate) async fn rename_project_entry(
         ));
     }
     ensure_no_active_build(&processes, &request.project_id, &request.operation_id)?;
+    let _hmr_guard = fs::canonicalize(&request.project_id)
+        .ok()
+        .map(|root| rook_service::DevHmrGuard::acquire(&root));
     let entry = rename_project_entry_at(
         &request.project_id,
         &request.from_relative_path,
@@ -1185,6 +1194,9 @@ pub(crate) async fn delete_project_entry(
         ));
     }
     ensure_no_active_build(&processes, &request.project_id, &request.operation_id)?;
+    let _hmr_guard = fs::canonicalize(&request.project_id)
+        .ok()
+        .map(|root| rook_service::DevHmrGuard::acquire(&root));
     delete_project_entry_at(
         &request.project_id,
         &request.relative_path,
