@@ -83,6 +83,8 @@ struct Provider {
     available: bool,
     description: String,
     #[serde(default)]
+    role: String,
+    #[serde(default)]
     requires_build: bool,
     #[serde(default)]
     install_hint: String,
@@ -174,6 +176,12 @@ pub(crate) struct QualityRun {
     changed_files: Vec<String>,
     #[serde(default)]
     duration_ms: u64,
+    #[serde(default)]
+    completed_providers: Vec<String>,
+    #[serde(default)]
+    failed_providers: Vec<String>,
+    #[serde(default)]
+    baseline_eligible: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -510,6 +518,15 @@ fn git_changed_files(root: &Path) -> (bool, Vec<String>) {
     (true, files)
 }
 
+fn provider_role(id: &str) -> &'static str {
+    match id {
+        "tsc" => "type",
+        "ruff" | "eslint" | "biome" | "rubocop" | "swiftlint" => "lint",
+        "jscpd" => "duplication",
+        _ => "static",
+    }
+}
+
 fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bool, &'static str)] {
     &[
         (
@@ -702,6 +719,7 @@ fn capabilities_with_managed(root: &Path, managed_bin: Option<&Path>) -> Quality
                 id: (*id).to_owned(),
                 language: (*lang).to_owned(),
                 description: (*description).to_owned(),
+                role: provider_role(id).to_owned(),
                 available,
                 requires_build: *requires_build,
                 install_hint: (*install_hint).to_owned(),
@@ -997,26 +1015,44 @@ fn issue_key(finding: &Finding) -> String {
     )
 }
 
+fn is_comparable_baseline(run: &QualityRun) -> bool {
+    if run.status == "completed" {
+        return true;
+    }
+    run.baseline_eligible && !run.completed_providers.is_empty() && run.failed_providers.is_empty()
+}
+
+fn comparable_provider_ids(run: &QualityRun) -> Vec<String> {
+    if !run.completed_providers.is_empty() {
+        return run.completed_providers.clone();
+    }
+    run.providers
+        .iter()
+        .filter(|provider| provider.available)
+        .map(|provider| provider.id.clone())
+        .collect()
+}
+
 fn compare_runs(current: &mut QualityRun, previous: &QualityRun) {
-    if current.status != "completed"
-        || previous.status != "completed"
-        || current.environment_digest.is_none()
+    if current.environment_digest.is_none()
         || current.environment_digest != previous.environment_digest
-        || current
-            .providers
-            .iter()
-            .map(|provider| &provider.id)
-            .collect::<Vec<_>>()
-            != previous
-                .providers
-                .iter()
-                .map(|provider| &provider.id)
-                .collect::<Vec<_>>()
+        || !is_comparable_baseline(previous)
+        || !current.failed_providers.is_empty()
     {
         return;
     }
+    let current_ids = comparable_provider_ids(current);
+    let previous_ids = comparable_provider_ids(previous);
+    if current_ids.is_empty() || current_ids != previous_ids {
+        return;
+    }
+    let changed_set: HashSet<&str> = current.changed_files.iter().map(String::as_str).collect();
+    let changes_only = current.scope == "changes";
     let mut remaining = std::collections::HashMap::new();
     for finding in &previous.findings {
+        if changes_only && !changed_set.contains(finding.path.as_str()) {
+            continue;
+        }
         *remaining.entry(issue_key(finding)).or_insert(0usize) += 1;
     }
     for finding in &mut current.findings {
@@ -1089,6 +1125,7 @@ fn parse_sarif(root: &Path, output: &[u8]) -> Result<(Vec<Finding>, Vec<Provider
             language: "Imported report".to_owned(),
             available: false,
             description: "Imported SARIF; coverage unknown".to_owned(),
+            role: "static".to_owned(),
             requires_build: false,
             install_hint: String::new(),
             installable: false,
@@ -1951,6 +1988,21 @@ fn tsconfig_targets(root: &Path) -> Vec<Option<String>> {
     vec![None]
 }
 
+fn concise_stderr_hint(stderr_bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr_bytes);
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let clean: String = line
+        .chars()
+        .filter(|ch| !ch.is_control() || *ch == ' ')
+        .take(200)
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
 fn spawn_and_parse(
     root: &Path,
     path_env: &std::ffi::OsStr,
@@ -1960,6 +2012,7 @@ fn spawn_and_parse(
     temp_report_path: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
+    const MAX_STDERR: u64 = 64 * 1024;
     let mut command = Command::new(program);
     command
         .args(owned_args)
@@ -1967,7 +2020,7 @@ fn spawn_and_parse(
         .env("PATH", path_env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     if provider_id == "staticcheck" {
         command
             .env("GOPROXY", "off")
@@ -1980,10 +2033,21 @@ fn spawn_and_parse(
         .spawn()
         .map_err(|_| "Analyzer could not start".to_owned())?;
     let stdout = child.stdout.take().ok_or("Analyzer output unavailable")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Analyzer error output unavailable")?;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
         stdout
             .take((MAX_REPORT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr
+            .take(MAX_STDERR)
             .read_to_end(&mut bytes)
             .map(|_| bytes)
     });
@@ -1999,6 +2063,7 @@ fn spawn_and_parse(
             let _ = child.kill();
             let _ = child.wait();
             let _ = reader.join();
+            let _ = stderr_reader.join();
             return Err(if cancel.load(Ordering::Relaxed) {
                 "Analysis cancelled"
             } else {
@@ -2013,6 +2078,7 @@ fn spawn_and_parse(
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = reader.join();
+                let _ = stderr_reader.join();
                 return Err("Analyzer process failed".to_owned());
             }
         }
@@ -2021,6 +2087,11 @@ fn spawn_and_parse(
         .join()
         .map_err(|_| "Analyzer output failed")?
         .map_err(|_| "Analyzer output could not be read")?;
+    let stderr_bytes = stderr_reader
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
     if stdout_bytes.len() > MAX_REPORT {
         return Err("Analyzer report exceeded 8 MiB".to_owned());
     }
@@ -2043,37 +2114,188 @@ fn spawn_and_parse(
                 | ("cargo", Some(101))
         )
     {
-        return Err(format!(
-            "Analyzer exited with status {}",
-            status.code().unwrap_or(-1)
-        ));
+        let code = status.code().unwrap_or(-1);
+        return Err(match concise_stderr_hint(&stderr_bytes) {
+            Some(hint) => format!("Analyzer exited with status {code}: {hint}"),
+            None => format!("Analyzer exited with status {code}"),
+        });
     }
     let output = match temp_report_path {
         Some(path) => read_bounded_file(path)?,
         None => {
             if !status.success() && stdout_bytes.is_empty() {
-                return Err("Analyzer failed without a structured report".to_owned());
+                return Err(match concise_stderr_hint(&stderr_bytes) {
+                    Some(hint) => format!("Analyzer failed without a report: {hint}"),
+                    None => "Analyzer failed without a structured report".to_owned(),
+                });
             }
             stdout_bytes
         }
     };
-    parse_report(root, provider_id, &output)
+    parse_report(root, provider_id, &output).map_err(|error| {
+        match concise_stderr_hint(&stderr_bytes) {
+            Some(hint) if status.code().is_some_and(|c| c != 0) => format!("{error} ({hint})"),
+            _ => error,
+        }
+    })
 }
 
-fn run_provider(
-    root: &Path,
-    roots: &[String],
-    managed_bin: Option<&Path>,
+fn provider_matches_dir(dir: &Path, provider_id: &str) -> bool {
+    let any = |names: &[&str]| names.iter().any(|name| dir.join(name).is_file());
+    match provider_id {
+        "tsc" => any(&["tsconfig.json"]),
+        "eslint" => any(&[
+            "package.json",
+            "eslint.config.js",
+            "eslint.config.mjs",
+            "eslint.config.cjs",
+            "eslint.config.ts",
+            ".eslintrc",
+            ".eslintrc.js",
+            ".eslintrc.cjs",
+            ".eslintrc.json",
+        ]),
+        "biome" => any(&["package.json", "biome.json", "biome.jsonc"]),
+        "ruff" => any(&["pyproject.toml", "ruff.toml", ".ruff.toml"]),
+        "phpstan" => any(&[
+            "composer.json",
+            "phpstan.neon",
+            "phpstan.neon.dist",
+            "phpstan.dist.neon",
+        ]),
+        "rubocop" => any(&["Gemfile", ".rubocop.yml"]),
+        "pmd" => any(&["pom.xml", "build.gradle", "build.gradle.kts"]),
+        "detekt" => any(&["build.gradle", "build.gradle.kts", "detekt.yml"]),
+        "swiftlint" => any(&["Package.swift", ".swiftlint.yml"]),
+        "staticcheck" => any(&["go.mod"]),
+        "dart" => any(&["pubspec.yaml", "analysis_options.yaml"]),
+        "cargo" => any(&["Cargo.toml"]),
+        "dotnet" => fs::read_dir(dir).ok().is_some_and(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.ends_with(".csproj") || name.ends_with(".sln")
+            })
+        }),
+        _ => false,
+    }
+}
+
+fn provider_target_roots(root: &Path, roots: &[String], provider_id: &str) -> Vec<PathBuf> {
+    if provider_matches_dir(root, provider_id) {
+        let mut matched: Vec<PathBuf> = roots
+            .iter()
+            .filter(|rel| rel.as_str() != ".")
+            .map(|rel| root.join(rel))
+            .filter(|dir| dir.is_dir() && provider_matches_dir(dir, provider_id))
+            .collect();
+        // If root itself is the manifest host (e.g. Cargo workspace or root tsconfig), run at root plus independent subprojects unless root handles them cleanly.
+        if matched.is_empty()
+            || matches!(provider_id, "tsc" | "eslint" | "biome" | "cargo" | "ruff")
+        {
+            return vec![root.to_path_buf()];
+        }
+        matched.insert(0, root.to_path_buf());
+        return matched;
+    }
+    let matched: Vec<PathBuf> = roots
+        .iter()
+        .filter(|rel| rel.as_str() != ".")
+        .map(|rel| root.join(rel))
+        .filter(|dir| dir.is_dir() && provider_matches_dir(dir, provider_id))
+        .collect();
+    if matched.is_empty() {
+        vec![root.to_path_buf()]
+    } else {
+        matched
+    }
+}
+
+fn rebase_path(repo_root: &Path, scan_root: &Path, rel: &str) -> Option<String> {
+    if repo_root == scan_root {
+        return Some(rel.to_owned());
+    }
+    let full = fs::canonicalize(scan_root.join(rel)).ok()?;
+    let from_repo = full.strip_prefix(repo_root).ok()?;
+    Some(from_repo.to_string_lossy().replace('\\', "/"))
+}
+
+fn changed_targets_for_provider(
+    repo_root: &Path,
+    scan_root: &Path,
     provider: &Provider,
-    cancel: &AtomicBool,
+    changed_files: &[String],
+) -> Vec<String> {
+    if !matches!(
+        provider.id.as_str(),
+        "ruff" | "eslint" | "biome" | "rubocop" | "swiftlint"
+    ) || changed_files.is_empty()
+    {
+        return Vec::new();
+    }
+    let mut targets = Vec::new();
+    for rel in changed_files {
+        let Some(clean_repo_rel) = safe_path(repo_root, rel) else {
+            continue;
+        };
+        let abs = repo_root.join(&clean_repo_rel);
+        if language(&abs) != Some(provider.language.as_str()) {
+            continue;
+        }
+        if let Ok(in_scan) = abs.strip_prefix(scan_root) {
+            let formatted = in_scan.to_string_lossy().replace('\\', "/");
+            if !formatted.is_empty() {
+                targets.push(formatted);
+            }
+        }
+        if targets.len() >= 150 {
+            return Vec::new();
+        }
+    }
+    targets
+}
+
+fn rebase_finding(repo_root: &Path, scan_root: &Path, mut finding: Finding) -> Option<Finding> {
+    if repo_root == scan_root {
+        return Some(finding);
+    }
+    let path = rebase_path(repo_root, scan_root, &finding.path)?;
+    finding.path = path;
+    for rel in &mut finding.related_locations {
+        if let Some(rebased) = rebase_path(repo_root, scan_root, &rel.path) {
+            rel.path = rebased;
+        }
+    }
+    finding.fingerprint = finding_fingerprint(
+        &finding.provider,
+        &finding.path,
+        &finding.rule,
+        &finding.message,
+    );
+    Some(finding)
+}
+
+struct ProviderExecContext<'a> {
+    repo_root: &'a Path,
+    roots: &'a [String],
+    managed_bin: Option<&'a Path>,
+    scope: &'a str,
+    changed_files: &'a [String],
+    cancel: &'a AtomicBool,
+}
+
+fn run_provider_in_dir(
+    ctx: &ProviderExecContext<'_>,
+    scan_root: &Path,
+    program: &Path,
+    path_env: &std::ffi::OsStr,
+    provider: &Provider,
 ) -> Result<Vec<Finding>, String> {
-    let program = executable_with_roots(root, roots, managed_bin, &provider.id)
-        .ok_or("Analyzer is no longer installed")?;
-    let path_env = augmented_path_env(root, roots, managed_bin);
+    let repo_root = ctx.repo_root;
+    let cancel = ctx.cancel;
     if provider.id == "tsc" {
         let mut all = Vec::new();
         let mut seen = HashSet::new();
-        for target in tsconfig_targets(root) {
+        for target in tsconfig_targets(scan_root) {
             let mut args = Vec::new();
             if let Some(cfg) = target {
                 args.push("-p".to_owned());
@@ -2082,10 +2304,13 @@ fn run_provider(
             args.push("--noEmit".to_owned());
             args.push("--pretty".to_owned());
             args.push("false".to_owned());
-            for item in spawn_and_parse(root, &path_env, "tsc", &program, &args, None, cancel)? {
-                let key = (item.fingerprint.clone(), item.line);
+            for item in spawn_and_parse(scan_root, path_env, "tsc", program, &args, None, cancel)? {
+                let Some(rebased) = rebase_finding(repo_root, scan_root, item) else {
+                    continue;
+                };
+                let key = (rebased.fingerprint.clone(), rebased.line);
                 if seen.insert(key) {
-                    all.push(item);
+                    all.push(rebased);
                 }
             }
         }
@@ -2106,30 +2331,67 @@ fn run_provider(
         None
     };
 
-    let owned_args: Vec<String>;
+    let changed_targets = if ctx.scope == "changes"
+        && matches!(
+            provider.id.as_str(),
+            "ruff" | "eslint" | "biome" | "rubocop"
+        ) {
+        changed_targets_for_provider(repo_root, scan_root, provider, ctx.changed_files)
+    } else {
+        Vec::new()
+    };
+
+    let mut owned_args: Vec<String>;
     let mut temp_report_path: Option<PathBuf> = None;
     match provider.id.as_str() {
         "ruff" => {
-            owned_args = ["check", "--output-format", "json", "."]
-                .map(str::to_owned)
-                .to_vec()
+            owned_args = vec![
+                "check".to_owned(),
+                "--output-format".to_owned(),
+                "json".to_owned(),
+            ];
+            if changed_targets.is_empty() {
+                owned_args.push(".".to_owned());
+            } else {
+                owned_args.extend(changed_targets);
+            }
         }
-        "eslint" => owned_args = ["--format", "json", "."].map(str::to_owned).to_vec(),
+        "eslint" => {
+            owned_args = vec!["--format".to_owned(), "json".to_owned()];
+            if changed_targets.is_empty() {
+                owned_args.push(".".to_owned());
+            } else {
+                owned_args.extend(changed_targets);
+            }
+        }
         "biome" => {
-            let subcmd = if root.join("biome.json").is_file() || root.join("biome.jsonc").is_file()
+            let subcmd = if scan_root.join("biome.json").is_file()
+                || scan_root.join("biome.jsonc").is_file()
             {
                 "check"
             } else {
                 "lint"
             };
-            owned_args = [subcmd, "--reporter=json", "."].map(str::to_owned).to_vec()
+            owned_args = vec![subcmd.to_owned(), "--reporter=json".to_owned()];
+            if changed_targets.is_empty() {
+                owned_args.push(".".to_owned());
+            } else {
+                owned_args.extend(changed_targets);
+            }
         }
         "phpstan" => {
             owned_args = ["analyse", ".", "--error-format=json", "--no-progress"]
                 .map(str::to_owned)
                 .to_vec()
         }
-        "rubocop" => owned_args = ["--format", "json", "."].map(str::to_owned).to_vec(),
+        "rubocop" => {
+            owned_args = vec!["--format".to_owned(), "json".to_owned()];
+            if changed_targets.is_empty() {
+                owned_args.push(".".to_owned());
+            } else {
+                owned_args.extend(changed_targets);
+            }
+        }
         "pmd" => {
             owned_args = [
                 "check",
@@ -2214,15 +2476,40 @@ fn run_provider(
         _ => return Err("Unknown analyzer".to_owned()),
     }
 
-    spawn_and_parse(
-        root,
-        &path_env,
+    let items = spawn_and_parse(
+        scan_root,
+        path_env,
         &provider.id,
-        &program,
+        program,
         &owned_args,
         temp_report_path.as_deref(),
         cancel,
-    )
+    )?;
+    Ok(items
+        .into_iter()
+        .filter_map(|item| rebase_finding(repo_root, scan_root, item))
+        .collect())
+}
+
+fn run_provider(
+    ctx: &ProviderExecContext<'_>,
+    provider: &Provider,
+) -> Result<Vec<Finding>, String> {
+    let program = executable_with_roots(ctx.repo_root, ctx.roots, ctx.managed_bin, &provider.id)
+        .ok_or("Analyzer is no longer installed")?;
+    let path_env = augmented_path_env(ctx.repo_root, ctx.roots, ctx.managed_bin);
+    let targets = provider_target_roots(ctx.repo_root, ctx.roots, &provider.id);
+    let mut combined = Vec::new();
+    let mut seen = HashSet::new();
+    for scan_root in targets {
+        for item in run_provider_in_dir(ctx, &scan_root, &program, &path_env, provider)? {
+            let key = (item.fingerprint.clone(), item.line);
+            if seen.insert(key) {
+                combined.push(item);
+            }
+        }
+    }
+    Ok(combined)
 }
 
 #[tauri::command]
@@ -2268,7 +2555,7 @@ async fn load_latest_completed_baseline(
     Ok(rows
         .into_iter()
         .filter_map(|report| serde_json::from_str::<QualityRun>(&report).ok())
-        .find(|run| run.status == "completed"))
+        .find(|run| run.scope != "changes" && is_comparable_baseline(run)))
 }
 
 #[tauri::command]
@@ -2349,80 +2636,126 @@ pub(crate) async fn start_quality_scan(
             .iter()
             .filter(|provider| provider.available)
             .collect();
-        let total_providers = runnable.len();
-        let mut findings = Vec::new();
-        for (idx, provider) in runnable.into_iter().enumerate() {
-            if provider.requires_build && !allow_build_checks {
-                warnings.push(format!(
-                    "{}: Build-backed check was not approved for this run.",
-                    provider.id
-                ));
-                continue;
-            }
-            if cancel.load(Ordering::Relaxed) {
-                warnings.push("Analysis cancelled; results are incomplete.".to_owned());
-                break;
-            }
-            emit_progress(
-                &app_for_events,
-                QualityProgressEvent {
-                    operation_id: operation_id.clone(),
-                    project_id: project_id_for_events.clone(),
-                    stage: "analyzing".to_owned(),
-                    provider_id: Some(provider.id.clone()),
-                    completed_providers: idx,
-                    total_providers,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                },
+        let mut completed_providers = Vec::new();
+        let mut failed_providers = Vec::new();
+        let mut cancelled = false;
+        let mut finding_limit_hit = false;
+        let skip_for_empty_git_changes =
+            scope == "changes" && caps.is_git_repo && caps.changed_files.is_empty();
+        if skip_for_empty_git_changes {
+            warnings.push("No uncommitted Git changes found to analyze.".to_owned());
+        } else if scope == "changes" && !caps.is_git_repo {
+            warnings.push(
+                "Changes scope requires a Git repository; analyzed saved project files.".to_owned(),
             );
-            match run_provider(
-                &root_for_scan,
-                &caps.roots,
-                managed_bin.as_deref(),
-                provider,
-                &cancel,
-            ) {
-                Ok(items) => findings.extend(items),
-                Err(error) => warnings.push(format!("{}: {error}", provider.id)),
-            }
-            if findings.len() > MAX_FINDINGS {
-                findings.truncate(MAX_FINDINGS);
-                warnings.push("Finding limit reached; results are incomplete.".to_owned());
-                break;
+        }
+        let total_providers = if skip_for_empty_git_changes {
+            0
+        } else {
+            runnable.len()
+        };
+        let mut findings = Vec::new();
+        if !skip_for_empty_git_changes {
+            for (idx, provider) in runnable.into_iter().enumerate() {
+                if provider.requires_build && !allow_build_checks {
+                    warnings.push(format!(
+                        "{}: Build-backed check was not approved for this run.",
+                        provider.id
+                    ));
+                    failed_providers.push(provider.id.clone());
+                    continue;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    warnings.push("Analysis cancelled; results are incomplete.".to_owned());
+                    cancelled = true;
+                    break;
+                }
+                emit_progress(
+                    &app_for_events,
+                    QualityProgressEvent {
+                        operation_id: operation_id.clone(),
+                        project_id: project_id_for_events.clone(),
+                        stage: "analyzing".to_owned(),
+                        provider_id: Some(provider.id.clone()),
+                        completed_providers: idx,
+                        total_providers,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                );
+                let exec_ctx = ProviderExecContext {
+                    repo_root: &root_for_scan,
+                    roots: &caps.roots,
+                    managed_bin: managed_bin.as_deref(),
+                    scope: &scope,
+                    changed_files: &caps.changed_files,
+                    cancel: &cancel,
+                };
+                match run_provider(&exec_ctx, provider) {
+                    Ok(items) => {
+                        completed_providers.push(provider.id.clone());
+                        findings.extend(items);
+                    }
+                    Err(error) => {
+                        failed_providers.push(provider.id.clone());
+                        warnings.push(format!("{}: {error}", provider.id));
+                    }
+                }
+                if findings.len() > MAX_FINDINGS {
+                    findings.truncate(MAX_FINDINGS);
+                    warnings.push("Finding limit reached; results are incomplete.".to_owned());
+                    finding_limit_hit = true;
+                    break;
+                }
             }
         }
         let (after, after_truncated) = source_digest(&root_for_scan);
-        if before != after || after_truncated {
+        let stale_during_scan = before != after || after_truncated;
+        if stale_during_scan {
             warnings.push("Saved source changed during analysis; results may be stale.".to_owned());
         }
-        if environment_before.is_none()
-            || environment_before
-                != environment_digest(
+        let env_pinned = environment_before.is_some()
+            && environment_before
+                == environment_digest(
                     &root_for_scan,
                     &caps.roots,
                     managed_bin.as_deref(),
                     &caps.providers,
                     allow_build_checks,
-                )
-        {
+                );
+        if !env_pinned {
             warnings.push(
                 "Analyzer or project configuration could not be pinned; results cannot verify fixes."
                     .to_owned(),
             );
         }
-        if caps.providers.is_empty()
-            || caps.providers.iter().any(|provider| !provider.available)
-            || caps.languages.iter().any(|lang| {
-                !caps
-                    .providers
-                    .iter()
-                    .any(|provider| &provider.language == lang)
-            })
-        {
-            warnings.push(
-                "Some detected languages have no available analyzer; coverage is partial."
-                    .to_owned(),
-            );
+        let completed_langs: HashSet<&str> = caps
+            .providers
+            .iter()
+            .filter(|provider| completed_providers.contains(&provider.id))
+            .map(|provider| provider.language.as_str())
+            .collect();
+        let uncovered_langs: Vec<String> = caps
+            .languages
+            .iter()
+            .filter(|lang| !completed_langs.contains(lang.as_str()))
+            .cloned()
+            .collect();
+        let missing_secondary: Vec<String> = caps
+            .providers
+            .iter()
+            .filter(|provider| !provider.available && completed_langs.contains(provider.language.as_str()))
+            .map(|provider| format!("{} ({})", provider.id, provider.role))
+            .collect();
+        if !caps.languages.is_empty() && !uncovered_langs.is_empty() {
+            warnings.push(format!(
+                "No analyzer ran for: {}. Uncovered languages are not treated as clean.",
+                uncovered_langs.join(", ")
+            ));
+        } else if !missing_secondary.is_empty() {
+            warnings.push(format!(
+                "Partial coverage: completed checks ran, missing optional checks: {}.",
+                missing_secondary.join(", ")
+            ));
         }
         let duration_ms = started.elapsed().as_millis() as u64;
         emit_progress(
@@ -2437,6 +2770,13 @@ pub(crate) async fn start_quality_scan(
                 elapsed_ms: duration_ms,
             },
         );
+        let baseline_eligible = !completed_providers.is_empty()
+            && failed_providers.is_empty()
+            && !caps.truncated
+            && !cancelled
+            && !finding_limit_hit
+            && !stale_during_scan
+            && env_pinned;
         let mut run = QualityRun {
             id: operation_id,
             completed_at: now_ms(),
@@ -2454,12 +2794,26 @@ pub(crate) async fn start_quality_scan(
             compared_to: None,
             resolved_count: 0,
             introduced_count: 0,
-            scope,
-            changed_files: caps.changed_files,
+            scope: scope.clone(),
+            changed_files: caps.changed_files.clone(),
             duration_ms,
+            completed_providers,
+            failed_providers,
+            baseline_eligible,
         };
         if let Some(previous) = previous.as_ref() {
             compare_runs(&mut run, previous);
+        }
+        if scope == "changes" && caps.is_git_repo {
+            let changed_set: HashSet<&str> = run.changed_files.iter().map(String::as_str).collect();
+            run.findings.retain(|finding| {
+                changed_set.contains(finding.path.as_str())
+                    || finding.change.as_deref() == Some("introduced")
+                    || finding
+                        .related_locations
+                        .iter()
+                        .any(|rel| changed_set.contains(rel.path.as_str()))
+            });
         }
         run
     })
@@ -2561,6 +2915,9 @@ pub(crate) async fn import_quality_sarif(
             scope: "project".to_owned(),
             changed_files: Vec::new(),
             duration_ms: 0,
+            completed_providers: Vec::new(),
+            failed_providers: Vec::new(),
+            baseline_eligible: false,
         })
     }).await.map_err(|_| terminal_error("quality_import_failed", "SARIF import was interrupted.", &request.operation_id))?
         .map_err(|error| terminal_error("quality_import_invalid", &error, &request.operation_id))?;
@@ -2967,6 +3324,47 @@ pub(crate) async fn install_quality_tools(
     .map_err(|message| terminal_error("quality_install_failed", &message, &op))
 }
 
+#[tauri::command]
+pub(crate) async fn remove_quality_tools(
+    app: tauri::AppHandle,
+    request: QualityInstallRequest,
+) -> Result<(), IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION
+        || !validate_operation_id(&request.operation_id)
+        || request.providers.is_empty()
+        || request.providers.len() > 4
+    {
+        return Err(terminal_error(
+            "invalid_quality_remove",
+            "Invalid quality tool cleanup request.",
+            &request.operation_id,
+        ));
+    }
+    let Some(bin_dir) = managed_bin_dir(&app) else {
+        return Ok(());
+    };
+    for id in request.providers {
+        if managed_metadata(&id).is_none() {
+            return Err(terminal_error(
+                "invalid_quality_remove",
+                "Unsupported managed quality tool.",
+                &request.operation_id,
+            ));
+        }
+        let dest = bin_dir.join(&id);
+        if dest.is_file() {
+            fs::remove_file(&dest).map_err(|_| {
+                terminal_error(
+                    "quality_remove_failed",
+                    "Could not remove managed quality binary.",
+                    &request.operation_id,
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3082,6 +3480,7 @@ mod tests {
             language: "Python".to_owned(),
             available: true,
             description: String::new(),
+            role: "lint".to_owned(),
             requires_build: false,
             install_hint: String::new(),
             installable: false,
@@ -3104,6 +3503,9 @@ mod tests {
             scope: "project".to_owned(),
             changed_files: Vec::new(),
             duration_ms: 10,
+            completed_providers: vec!["ruff".to_owned()],
+            failed_providers: Vec::new(),
+            baseline_eligible: true,
         };
         let mut next = QualityRun {
             id: "candidate".to_owned(),
@@ -3120,6 +3522,9 @@ mod tests {
             scope: "project".to_owned(),
             changed_files: Vec::new(),
             duration_ms: 10,
+            completed_providers: vec!["ruff".to_owned()],
+            failed_providers: Vec::new(),
+            baseline_eligible: true,
         };
         compare_runs(&mut next, &previous);
         assert_eq!(next.resolved_count, 0);
@@ -3129,6 +3534,8 @@ mod tests {
         assert_eq!(next.resolved_count, 1);
         assert_eq!(next.compared_to.as_deref(), Some("baseline"));
         next.status = "partial".to_owned();
+        next.baseline_eligible = false;
+        next.failed_providers = vec!["ruff".to_owned()];
         next.compared_to = None;
         next.resolved_count = 0;
         compare_runs(&mut next, &previous);
@@ -3150,6 +3557,7 @@ mod tests {
             language: "Python".to_owned(),
             available: true,
             description: String::new(),
+            role: "lint".to_owned(),
             requires_build: false,
             install_hint: String::new(),
             installable: false,
@@ -3178,6 +3586,9 @@ mod tests {
             scope: "project".to_owned(),
             changed_files: Vec::new(),
             duration_ms: 10,
+            completed_providers: vec!["ruff".to_owned()],
+            failed_providers: Vec::new(),
+            baseline_eligible: true,
         };
         let mut candidate = QualityRun {
             id: "b".to_owned(),
@@ -3194,6 +3605,9 @@ mod tests {
             scope: "project".to_owned(),
             changed_files: Vec::new(),
             duration_ms: 10,
+            completed_providers: vec!["ruff".to_owned()],
+            failed_providers: Vec::new(),
+            baseline_eligible: true,
         };
         compare_runs(&mut candidate, &previous);
         assert_eq!(candidate.resolved_count, 1);
@@ -3342,6 +3756,9 @@ mod tests {
             scope: "project".to_owned(),
             changed_files: Vec::new(),
             duration_ms: 1,
+            completed_providers: Vec::new(),
+            failed_providers: Vec::new(),
+            baseline_eligible: false,
         };
 
         persist_run(&pool, &dir, &make_run("r-old", "completed", 10), "op1")
@@ -3350,14 +3767,122 @@ mod tests {
         persist_run(&pool, &dir, &make_run("r-partial", "partial", 20), "op2")
             .await
             .unwrap();
+        let mut role_partial = make_run("r-tsc", "partial", 30);
+        role_partial.completed_providers = vec!["tsc".to_owned()];
+        role_partial.baseline_eligible = true;
+        persist_run(&pool, &dir, &role_partial, "op3")
+            .await
+            .unwrap();
+        let mut changes_run = make_run("r-chg", "completed", 40);
+        changes_run.scope = "changes".to_owned();
+        changes_run.completed_providers = vec!["tsc".to_owned()];
+        changes_run.baseline_eligible = true;
+        persist_run(&pool, &dir, &changes_run, "op4").await.unwrap();
 
-        let baseline = load_latest_completed_baseline(&pool, &dir, "op3")
+        let baseline = load_latest_completed_baseline(&pool, &dir, "op5")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(baseline.id, "r-old");
+        assert_eq!(baseline.id, "r-tsc");
 
         pool.close().await;
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn changes_comparison_does_not_mark_untouched_files_resolved() {
+        let provider = Provider {
+            id: "tsc".to_owned(),
+            language: "JavaScript / TypeScript".to_owned(),
+            available: true,
+            description: String::new(),
+            role: "type".to_owned(),
+            requires_build: false,
+            install_hint: String::new(),
+            installable: false,
+            managed_version: None,
+            download_bytes: None,
+            managed_installed: false,
+        };
+        let untouched = make_finding(
+            "tsc",
+            "TS2322".to_owned(),
+            "old bug".to_owned(),
+            "untouched.ts".to_owned(),
+            4,
+            "error",
+        );
+        let touched = make_finding(
+            "tsc",
+            "TS2322".to_owned(),
+            "fixed bug".to_owned(),
+            "edited.ts".to_owned(),
+            9,
+            "error",
+        );
+        let previous = QualityRun {
+            id: "base".to_owned(),
+            completed_at: 1,
+            status: "partial".to_owned(),
+            findings: vec![untouched, touched],
+            providers: vec![provider.clone()],
+            warnings: vec!["Partial coverage".to_owned()],
+            source_digest: "a".to_owned(),
+            environment_digest: Some("env".to_owned()),
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+            scope: "project".to_owned(),
+            changed_files: Vec::new(),
+            duration_ms: 10,
+            completed_providers: vec!["tsc".to_owned()],
+            failed_providers: Vec::new(),
+            baseline_eligible: true,
+        };
+        let new_issue = make_finding(
+            "tsc",
+            "TS2345".to_owned(),
+            "new arg err".to_owned(),
+            "edited.ts".to_owned(),
+            12,
+            "error",
+        );
+        let mut candidate = QualityRun {
+            id: "cand".to_owned(),
+            completed_at: 2,
+            status: "partial".to_owned(),
+            findings: vec![new_issue],
+            providers: vec![provider],
+            warnings: vec!["Partial coverage".to_owned()],
+            source_digest: "b".to_owned(),
+            environment_digest: Some("env".to_owned()),
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+            scope: "changes".to_owned(),
+            changed_files: vec!["edited.ts".to_owned()],
+            duration_ms: 10,
+            completed_providers: vec!["tsc".to_owned()],
+            failed_providers: Vec::new(),
+            baseline_eligible: true,
+        };
+        compare_runs(&mut candidate, &previous);
+        assert_eq!(candidate.resolved_count, 1);
+        assert_eq!(candidate.introduced_count, 1);
+        assert_eq!(candidate.findings[0].change.as_deref(), Some("introduced"));
+    }
+
+    #[test]
+    fn provider_targets_subproject_roots_and_extracts_stderr_hint() {
+        let root = test_dir("subroots");
+        fs::create_dir_all(root.join("apps/web")).unwrap();
+        fs::write(root.join("apps/web/tsconfig.json"), "{}").unwrap();
+        let targets = provider_target_roots(&root, &["apps/web".to_owned()], "tsc");
+        assert_eq!(targets, vec![root.join("apps/web")]);
+        assert_eq!(
+            concise_stderr_hint(b"\n   error: invalid biome.json line 2\nmore details"),
+            Some("error: invalid biome.json line 2".to_owned())
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

@@ -8,12 +8,14 @@ import type {
 import {
   buildDecisionMap,
   computeQualityGate,
+  computeQualityKpis,
   DEFAULT_QUALITY_FILTERS,
   extractBoundedExcerpt,
   filterQualityFindings,
   findingId,
   mapEditorDiagnosticsToQualityFindings,
   providerLanguageLookup,
+  summarizeCoverageState,
 } from "./quality-domain";
 
 const sampleFindings: QualityFinding[] = [
@@ -171,5 +173,63 @@ describe("quality-domain", () => {
       [2, true],
       [3, false],
     ]);
+  });
+
+  it("distinguishes partial lint role coverage from uncovered languages and computes KPIs", () => {
+    const partialCaps: QualityCapabilities = {
+      languages: ["JavaScript / TypeScript"],
+      providers: [
+        {
+          id: "biome",
+          language: "JavaScript / TypeScript",
+          available: false,
+          role: "lint",
+          description: "Biome lint",
+        },
+        {
+          id: "tsc",
+          language: "JavaScript / TypeScript",
+          available: true,
+          role: "type",
+          description: "TS compiler",
+        },
+      ],
+      truncated: false,
+      sourceDigest: "d",
+    };
+    const summary = summarizeCoverageState(partialCaps);
+    expect(summary.tier).toBe("partial_role");
+    expect(summary.readyCount).toBe(1);
+    expect(summary.uncoveredLanguages).toEqual([]);
+
+    const decisions = buildDecisionMap([
+      {
+        fingerprint: "fp-1",
+        status: "ignored",
+        reason: "intentional",
+        updatedAt: 5,
+      },
+    ]);
+    const kpis = computeQualityKpis(
+      {
+        id: "r",
+        completedAt: 10,
+        status: "partial",
+        findings: sampleFindings,
+        providers: partialCaps.providers,
+        warnings: [],
+        sourceDigest: "d",
+        resolvedCount: 3,
+      },
+      decisions,
+    );
+    expect(kpis).toEqual({
+      openTotal: 1,
+      introducedCount: 1,
+      errorCount: 1,
+      warningCount: 0,
+      ignoredCount: 1,
+      resolvedCount: 3,
+    });
   });
 });

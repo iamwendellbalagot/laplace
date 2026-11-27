@@ -283,6 +283,189 @@ export function mapEditorDiagnosticsToQualityFindings(
   }));
 }
 
+export function inferProviderRole(
+  provider: Pick<QualityProvider, "id" | "role">,
+): "lint" | "type" | "static" | "duplication" {
+  if (
+    provider.role === "lint" ||
+    provider.role === "type" ||
+    provider.role === "static" ||
+    provider.role === "duplication"
+  ) {
+    return provider.role;
+  }
+  if (provider.id === "tsc") return "type";
+  if (provider.id === "jscpd") return "duplication";
+  if (
+    provider.id === "ruff" ||
+    provider.id === "eslint" ||
+    provider.id === "biome" ||
+    provider.id === "rubocop" ||
+    provider.id === "swiftlint"
+  ) {
+    return "lint";
+  }
+  return "static";
+}
+
+export interface CoverageStateSummary {
+  tier: "loading" | "none" | "uncovered" | "partial_role" | "ready";
+  readyCount: number;
+  totalCount: number;
+  uncoveredLanguages: string[];
+  missingProviders: QualityProvider[];
+  readyProviders: QualityProvider[];
+  headline: string;
+  detail: string;
+}
+
+export function summarizeCoverageState(
+  capabilities: QualityCapabilities | null,
+  run?: QualityRun | null,
+): CoverageStateSummary {
+  if (!capabilities) {
+    return {
+      tier: "loading",
+      readyCount: 0,
+      totalCount: 0,
+      uncoveredLanguages: [],
+      missingProviders: [],
+      readyProviders: [],
+      headline: "Discovering workspace checks",
+      detail: "Scanning project manifests and local analyzer binaries.",
+    };
+  }
+  const providers = capabilities.providers;
+  const readyProviders = providers.filter((p) => p.available);
+  const missingProviders = providers.filter((p) => !p.available);
+  const coveredLanguages = new Set(readyProviders.map((p) => p.language));
+  const uncoveredLanguages = capabilities.languages.filter(
+    (lang) => !coveredLanguages.has(lang),
+  );
+
+  if (capabilities.languages.length === 0 && readyProviders.length === 0) {
+    return {
+      tier: "none",
+      readyCount: 0,
+      totalCount: providers.length,
+      uncoveredLanguages: [],
+      missingProviders,
+      readyProviders,
+      headline: "No supported language sources detected",
+      detail:
+        "Add source files or import a local SARIF 2.1.0 report to inspect issues.",
+    };
+  }
+
+  if (readyProviders.length === 0 || uncoveredLanguages.length > 0) {
+    const names = uncoveredLanguages.length
+      ? uncoveredLanguages.join(", ")
+      : capabilities.languages.join(", ");
+    return {
+      tier: "uncovered",
+      readyCount: readyProviders.length,
+      totalCount: providers.length,
+      uncoveredLanguages,
+      missingProviders,
+      readyProviders,
+      headline:
+        readyProviders.length === 0
+          ? `No available analyzer for ${names}`
+          : `Uncovered language(s): ${names}`,
+      detail:
+        readyProviders.length === 0
+          ? "Set up a managed analyzer, install a project tool, or import SARIF 2.1.0."
+          : `${readyProviders.map((p) => p.id).join(", ")} ready; ${names} will remain unchecked.`,
+    };
+  }
+
+  if (
+    missingProviders.length > 0 ||
+    capabilities.truncated ||
+    (run?.failedProviders?.length ?? 0) > 0
+  ) {
+    const readyList = readyProviders
+      .map((p) => `${p.id} (${inferProviderRole(p)})`)
+      .join(", ");
+    const gapList = missingProviders
+      .map((p) => `${p.id} (${inferProviderRole(p)})`)
+      .join(", ");
+    return {
+      tier: "partial_role",
+      readyCount: readyProviders.length,
+      totalCount: providers.length,
+      uncoveredLanguages: [],
+      missingProviders,
+      readyProviders,
+      headline: `Partial coverage · ${readyProviders.map((p) => p.id).join(", ")} ready`,
+      detail: missingProviders.length
+        ? `${readyList} active. Missing optional check(s): ${gapList}.`
+        : "Coverage truncated or an analyzer failed during the last run.",
+    };
+  }
+
+  return {
+    tier: "ready",
+    readyCount: readyProviders.length,
+    totalCount: providers.length,
+    uncoveredLanguages: [],
+    missingProviders: [],
+    readyProviders,
+    headline: `All ${readyProviders.length} detected checks ready`,
+    detail: readyProviders
+      .map((p) => `${p.id} (${inferProviderRole(p)})`)
+      .join(" · "),
+  };
+}
+
+export interface QualityKpiSummary {
+  openTotal: number;
+  introducedCount: number;
+  errorCount: number;
+  warningCount: number;
+  ignoredCount: number;
+  resolvedCount: number;
+}
+
+export function computeQualityKpis(
+  run: QualityRun | null | undefined,
+  decisions: Map<string, QualityDecision>,
+): QualityKpiSummary {
+  if (!run) {
+    return {
+      openTotal: 0,
+      introducedCount: 0,
+      errorCount: 0,
+      warningCount: 0,
+      ignoredCount: 0,
+      resolvedCount: 0,
+    };
+  }
+  let openTotal = 0;
+  let introducedCount = 0;
+  let errorCount = 0;
+  let warningCount = 0;
+  let ignoredCount = 0;
+  for (const finding of run.findings) {
+    if (decisions.get(findingId(finding))?.status === "ignored") {
+      ignoredCount += 1;
+      continue;
+    }
+    openTotal += 1;
+    if (finding.change === "introduced") introducedCount += 1;
+    if (finding.priority === "error") errorCount += 1;
+    else warningCount += 1;
+  }
+  return {
+    openTotal,
+    introducedCount,
+    errorCount,
+    warningCount,
+    ignoredCount,
+    resolvedCount: run.resolvedCount ?? 0,
+  };
+}
+
 export function extractBoundedExcerpt(
   content: string,
   targetLine: number,

@@ -149,114 +149,151 @@ export function QualityRemediationModal({
           <path d="M2 382V398H18" />
           <path d="M582 398H598V382" />
         </svg>
-        <p className="quality-kicker">ROOK // BOUNDED FIX PREFLIGHT</p>
-        <h2 id={titleId}>
-          {preset === "single"
-            ? "Fix one quality issue"
-            : `Fix ${plan.findings.length} selected issue(s)`}
-        </h2>
-        <p className="quality-modal-copy">
-          Targeted scope: {plan.findings.length} issue(s) across{" "}
-          {plan.groups.length} file(s). Model:{" "}
-          <strong>{rookModelName ?? "Not configured"}</strong>. Selected finding
-          metadata will be sent to your configured Rook model provider.
-        </p>
-
-        {!rookModelConfigured && (
-          <div className="quality-notice">
-            Configure a Rook model before sending remediation work.{" "}
+        <header className="anime-modal-head">
+          <div className="anime-modal-head-left">
+            <span className="anime-modal-beacon" aria-hidden="true" />
+            <span className="anime-modal-code">
+              ROOK // QUALITY REMEDIATION
+            </span>
+            <h2 id={titleId} className="anime-modal-title">
+              {preset === "single"
+                ? "Fix one quality issue"
+                : `Fix ${plan.findings.length} selected issue(s)`}
+            </h2>
+          </div>
+          <div className="anime-modal-head-right">
+            <span className="anime-modal-count">
+              {plan.findings.length} ISSUE
+              {plan.findings.length === 1 ? "" : "S"} · {plan.groups.length}{" "}
+              FILE{plan.groups.length === 1 ? "" : "S"}
+            </span>
             <button
               type="button"
-              onClick={() => {
-                onClose();
-                onOpenRookModelPicker();
-              }}
+              className="anime-modal-close"
+              aria-label="Close"
+              disabled={launching}
+              onClick={onClose}
             >
-              Configure model in Rook ↗
+              ×
             </button>
           </div>
-        )}
+        </header>
 
-        {plan.truncatedCount > 0 && (
-          <p className="quality-notice">
-            Batch capped at {plan.findings.length} prioritized issues;{" "}
-            {plan.truncatedCount} lower-priority selection(s) omitted.
+        <div className="security-remediate-body">
+          <p className="quality-modal-copy">
+            Model: <strong>{rookModelName ?? "Not configured"}</strong>.
+            Selected finding metadata will be sent to your configured Rook model
+            provider.
           </p>
-        )}
 
-        <div className="quality-modal-section">
-          <p className="quality-kicker">EXECUTION TARGET</p>
-          <div className="quality-actions">
-            {canUseWorktree && (
+          {!rookModelConfigured && (
+            <div className="security-remediate-notice is-warn">
+              Configure a Rook model before sending remediation work.{" "}
               <button
                 type="button"
-                className={effectiveTarget === "worktree" ? "is-active" : ""}
-                onClick={() => setTarget("worktree")}
+                className="qs-text-action"
+                onClick={() => {
+                  onClose();
+                  onOpenRookModelPicker();
+                }}
               >
-                Isolated worktree (recommended)
+                Configure model in Rook ↗
               </button>
-            )}
-            <button
-              type="button"
-              className={effectiveTarget === "direct" ? "is-active" : ""}
-              onClick={() => setTarget("direct")}
-            >
-              Direct workspace
-            </button>
-          </div>
-          {dirtyWorktreeWarning && (
-            <p className="quality-notice">
-              This workspace has uncommitted or unsaved edits, while a fresh Git
-              worktree starts from HEAD. Use Direct workspace to edit those
-              changes in place, or commit/save first.
+            </div>
+          )}
+
+          {plan.truncatedCount > 0 && (
+            <p className="security-remediate-notice is-warn">
+              Batch capped at {plan.findings.length} prioritized issues;{" "}
+              {plan.truncatedCount} lower-priority selection(s) omitted.
             </p>
           )}
-          <p className="quality-modal-copy">
-            Verification plan: Rook edits do not certify resolution. Re-analyze
-            saved project files after applying changes.
-          </p>
-        </div>
 
-        <div className="quality-modal-section">
-          <p className="quality-kicker">AFFECTED FILES</p>
-          <ul className="quality-modal-files">
-            {plan.groups.slice(0, 8).map((group) => (
-              <li key={group.path}>
-                <code>{group.path}</code> ({group.findings.length})
-              </li>
-            ))}
-            {plan.groups.length > 8 && (
-              <li>+ {plan.groups.length - 8} more file(s)</li>
+          <div className="security-remediate-row">
+            <span className="security-field-label">EXECUTION TARGET</span>
+            <div className="security-remediate-target-group">
+              {canUseWorktree && (
+                <button
+                  type="button"
+                  className={`security-remediate-target-btn ${effectiveTarget === "worktree" ? "is-active" : ""}`}
+                  onClick={() => setTarget("worktree")}
+                >
+                  Isolated worktree (recommended)
+                </button>
+              )}
+              <button
+                type="button"
+                className={`security-remediate-target-btn ${effectiveTarget === "direct" ? "is-active" : ""}`}
+                onClick={() => setTarget("direct")}
+              >
+                Direct workspace
+              </button>
+            </div>
+            {dirtyWorktreeWarning && (
+              <p className="security-remediate-notice is-warn">
+                This workspace has uncommitted or unsaved edits, while a fresh
+                Git worktree starts from HEAD. Use Direct workspace to edit
+                those changes in place, or commit/save first.
+              </p>
             )}
-          </ul>
-        </div>
+            <p className="security-remediate-notice">
+              Verification plan: Rook edits do not certify resolution.
+              Re-analyze saved project files after applying changes.
+            </p>
+          </div>
 
-        <div>
-          <button
-            type="button"
-            onClick={() => setShowPrompt((prev) => !prev)}
-            aria-expanded={showPrompt}
-          >
-            {showPrompt ? "Hide prompt preview" : "Preview prompt"}
-          </button>
-          {showPrompt && (
-            <pre className="quality-prompt-preview">{promptPreview}</pre>
+          <div className="security-remediate-row">
+            <span className="security-field-label">AFFECTED FILES</span>
+            <div className="security-remediate-manifest">
+              {plan.groups.slice(0, 8).map((group) => (
+                <div key={group.path} className="security-remediate-group">
+                  <div className="security-remediate-group-head">
+                    <strong>{group.path}</strong>
+                    <span>{group.findings.length}</span>
+                  </div>
+                </div>
+              ))}
+              {plan.groups.length > 8 && (
+                <p className="quality-modal-copy">
+                  + {plan.groups.length - 8} more file(s)
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="security-remediate-prompt-wrap">
+            <button
+              type="button"
+              className="button button-quiet qs-compact-btn"
+              onClick={() => setShowPrompt((prev) => !prev)}
+              aria-expanded={showPrompt}
+            >
+              {showPrompt ? "Hide prompt preview" : "Preview prompt"}
+            </button>
+            {showPrompt && (
+              <pre className="quality-prompt-preview">{promptPreview}</pre>
+            )}
+          </div>
+
+          {launchError && (
+            <p className="security-remediate-notice is-warn" role="alert">
+              {launchError}
+            </p>
           )}
         </div>
 
-        {launchError && (
-          <p className="quality-notice" role="alert">
-            {launchError}
-          </p>
-        )}
-
-        <div className="quality-actions">
-          <button type="button" disabled={launching} onClick={onClose}>
+        <footer className="security-remediate-foot">
+          <button
+            type="button"
+            className="button button-quiet"
+            disabled={launching}
+            onClick={onClose}
+          >
             Cancel
           </button>
           <button
             type="button"
-            className="quality-primary"
+            className="button button-primary anime-cta-chamfer"
             disabled={
               launching ||
               rookBusy ||
@@ -267,7 +304,7 @@ export function QualityRemediationModal({
           >
             {launching ? "Starting Rook…" : "Start Rook Fix ↗"}
           </button>
-        </div>
+        </footer>
       </div>
     </dialog>
   );

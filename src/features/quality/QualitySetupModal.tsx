@@ -93,59 +93,90 @@ export function QualitySetupModal({
           <path d="M2 382V398H18" />
           <path d="M582 398H598V382" />
         </svg>
-        <p className="quality-kicker">SETUP // MANAGED QUALITY ANALYZERS</p>
-        <h2 id={titleId}>Set up quality checks</h2>
-        <p className="quality-modal-copy">
-          Downloads pinned, SHA-256 verified standalone binaries over HTTPS from
-          official GitHub releases into Laplace’s private app data folder
-          (outside your project repository).
-        </p>
-
-        {installable.length === 0 ? (
-          <p className="quality-notice">
-            All managed analyzers for detected languages are already available.
-          </p>
-        ) : (
-          <div className="quality-modal-section">
-            {installable.map((provider) => (
-              <label key={provider.id} className="quality-setup-row">
-                <input
-                  type="checkbox"
-                  checked={selectedIds.includes(provider.id)}
-                  disabled={installing}
-                  onChange={() => toggle(provider.id)}
-                />
-                <span>
-                  <strong>
-                    {provider.id} {provider.managedVersion ?? ""}
-                  </strong>{" "}
-                  · {provider.language} · {formatSize(provider.downloadBytes)}
-                  <br />
-                  <small>{provider.description}</small>
-                </span>
-              </label>
-            ))}
+        <header className="anime-modal-head">
+          <div className="anime-modal-head-left">
+            <span className="anime-modal-beacon" aria-hidden="true" />
+            <span className="anime-modal-code">SYS-QL // MANAGED SETUP</span>
+            <h2 id={titleId} className="anime-modal-title">
+              Set up quality checks
+            </h2>
           </div>
-        )}
+          <div className="anime-modal-head-right">
+            <span className="anime-modal-count">
+              {selectedIds.length}/{installable.length} SELECTED
+            </span>
+            <button
+              type="button"
+              className="anime-modal-close"
+              aria-label="Close"
+              disabled={installing}
+              onClick={onClose}
+            >
+              ×
+            </button>
+          </div>
+        </header>
 
-        <p className="quality-modal-copy">
-          {trusted
-            ? "Project is trusted. Install & analyze will run checks on saved files after setup."
-            : "Project trust is not granted automatically; review and approve project trust separately before analyzing."}
-        </p>
-
-        {installError && (
-          <p className="quality-notice" role="alert">
-            {installError}
+        <div className="security-remediate-body">
+          <p className="quality-modal-copy">
+            Downloads pinned, SHA-256 verified standalone binaries over HTTPS
+            from official GitHub releases into Laplace’s private app data folder
+            (outside your project repository).
           </p>
-        )}
 
-        <div className="quality-actions">
-          <button type="button" disabled={installing} onClick={onClose}>
+          {installable.length === 0 ? (
+            <p className="security-remediate-notice">
+              All managed analyzers for detected languages are already
+              available.
+            </p>
+          ) : (
+            <div className="quality-modal-section">
+              {installable.map((provider) => (
+                <label key={provider.id} className="quality-setup-row">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.includes(provider.id)}
+                    disabled={installing}
+                    onChange={() => toggle(provider.id)}
+                  />
+                  <span>
+                    <strong>
+                      {provider.id} {provider.managedVersion ?? ""}
+                    </strong>{" "}
+                    · {provider.language} · {formatSize(provider.downloadBytes)}
+                    <br />
+                    <small>{provider.description}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+
+          <p className="quality-modal-copy">
+            {trusted
+              ? "Project is trusted. Install & analyze will run checks on saved files after setup."
+              : "Project trust is not granted automatically; review and approve project trust separately before analyzing."}
+          </p>
+
+          {installError && (
+            <p className="security-remediate-notice is-warn" role="alert">
+              {installError}
+            </p>
+          )}
+        </div>
+
+        <footer className="security-remediate-foot">
+          <button
+            type="button"
+            className="button button-quiet"
+            disabled={installing}
+            onClick={onClose}
+          >
             Cancel
           </button>
           <button
             type="button"
+            className="button button-quiet"
             disabled={installing || selectedIds.length === 0}
             onClick={() => void runInstall(false)}
           >
@@ -154,14 +185,14 @@ export function QualitySetupModal({
           {trusted && (
             <button
               type="button"
-              className="quality-primary"
+              className="button button-primary anime-cta-chamfer"
               disabled={installing || selectedIds.length === 0}
               onClick={() => void runInstall(true)}
             >
               {installing ? "Installing…" : "Install & analyze ↗"}
             </button>
           )}
-        </div>
+        </footer>
       </div>
     </dialog>
   );

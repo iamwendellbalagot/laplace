@@ -5,6 +5,7 @@ export interface QualityProvider {
   language: string;
   available: boolean;
   description: string;
+  role?: "lint" | "type" | "static" | "duplication" | string;
   requiresBuild?: boolean;
   installHint?: string;
   installable?: boolean;
@@ -73,6 +74,9 @@ export interface QualityRun {
   scope?: "project" | "changes" | string;
   changedFiles?: string[];
   durationMs?: number;
+  completedProviders?: string[];
+  failedProviders?: string[];
+  baselineEligible?: boolean;
 }
 
 export interface QualityDecision {

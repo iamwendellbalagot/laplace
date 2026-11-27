@@ -1704,6 +1704,7 @@ pub fn run() {
             quality::save_quality_decision,
             quality::prune_quality_history,
             quality::install_quality_tools,
+            quality::remove_quality_tools,
             security::start_security_scan,
             security::list_security_scans,
             security::save_security_review_state,
