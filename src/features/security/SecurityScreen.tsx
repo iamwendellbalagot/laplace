@@ -5,7 +5,15 @@ import type {
   SecurityCapabilities,
   SecurityScanRecord,
   SecurityScanScope,
+  WorktreeRecord,
 } from "../../services/contracts";
+import type { SecurityRemediationBatch } from "../../state/rook-store";
+import { SecurityRemediationModal } from "./SecurityRemediationModal";
+import {
+  countRemediationPresetMatches,
+  type SecurityRemediationLaunchRequest,
+  type SecurityRemediationPreset,
+} from "./security-remediation";
 import {
   applySecurityReviewState,
   classifySecurityComparison,
@@ -153,12 +161,32 @@ interface SecurityScreenProps {
   service: AppService;
   project: ProjectSummary | null;
   browserPreview: boolean;
+  workspaceTrusted?: boolean;
+  rookBusy?: boolean;
+  activeWorktree?: WorktreeRecord | null;
+  securityBatch?: SecurityRemediationBatch | null;
+  onLaunchRemediation?: (
+    request: SecurityRemediationLaunchRequest,
+  ) => Promise<void>;
+  onFocusRook?: () => void;
+  onApplyRookWorktree?: () => Promise<void>;
+  onMarkRemediationReScanned?: (scanId: string) => void;
+  onDismissRemediationBanner?: () => void;
 }
 
 export function SecurityScreen({
   service,
   project,
   browserPreview,
+  workspaceTrusted = false,
+  rookBusy = false,
+  activeWorktree = null,
+  securityBatch = null,
+  onLaunchRemediation,
+  onFocusRook,
+  onApplyRookWorktree,
+  onMarkRemediationReScanned,
+  onDismissRemediationBanner,
 }: SecurityScreenProps) {
   const baseId = useId();
   const initialCaps = browserPreview
@@ -242,6 +270,11 @@ export function SecurityScreen({
   const [reviewAssessments, setReviewAssessments] = useState<
     Record<string, DeepReviewAssessment>
   >({});
+  const [remediationModal, setRemediationModal] = useState<{
+    preset: SecurityRemediationPreset;
+    singleFindingId: string | null;
+  } | null>(null);
+  const [applyingWorktree, setApplyingWorktree] = useState(false);
 
   useEffect(() => {
     if (lastProjectIdRef.current === project?.id) return;
@@ -267,6 +300,8 @@ export function SecurityScreen({
     setSeverityFilter("all");
     setCategoryFilter("all");
     setInspectorTab("detail");
+    setRemediationModal(null);
+    setApplyingWorktree(false);
     setScans(nextScans);
     setActiveScanId(
       browserPreview ? null : getCachedActiveScanId(service, project?.id),
@@ -577,17 +612,22 @@ export function SecurityScreen({
       categoryFilter !== "all",
   );
 
-  const visibleScannerIds = useMemo(
+  const visibleActionableIds = useMemo(
     () =>
       filteredFindings
-        .filter((item) => item.origin === "scanner")
+        .filter((item) => item.classification !== "resolved")
         .map((item) => item.id),
     [filteredFindings],
   );
 
   const allVisibleSelected =
-    visibleScannerIds.length > 0 &&
-    visibleScannerIds.every((id) => selectedForReview.includes(id));
+    visibleActionableIds.length > 0 &&
+    visibleActionableIds.every((id) => selectedForReview.includes(id));
+
+  const remediationCounts = useMemo(
+    () => countRemediationPresetMatches(findings, selectedForReview),
+    [findings, selectedForReview],
+  );
 
   const allWarnings = useMemo(() => {
     if (!activeScan) return [];
@@ -615,8 +655,23 @@ export function SecurityScreen({
     }
   }
 
-  async function handleRunScan() {
-    if (!project || !canRunScan) return;
+  async function handleRunScan(overrideScope?: SecurityScanScope) {
+    const targetScope = overrideScope ?? scope;
+    const blockedForOverride =
+      !capabilities ||
+      loading ||
+      scanning ||
+      setupAction !== null ||
+      browserPreview ||
+      !project ||
+      !capabilities.platformSupported ||
+      readyCheckCount !== 4 ||
+      (targetScope !== "full" && !gitAvailable) ||
+      (targetScope === "pull_request" && !prTargetRef.trim());
+    if (!project || blockedForOverride) return;
+    if (overrideScope && overrideScope !== scope) {
+      setScope(overrideScope);
+    }
     const targetProjectId = project.id;
     setScanning(true);
     setScanError(null);
@@ -624,8 +679,8 @@ export function SecurityScreen({
     try {
       const created = await service.startSecurityScan(
         targetProjectId,
-        scope,
-        scope === "pull_request"
+        targetScope,
+        targetScope === "pull_request"
           ? {
               prHeadRef: prHeadRef.trim() || "HEAD",
               prTargetRef: prTargetRef.trim(),
@@ -659,6 +714,60 @@ export function SecurityScreen({
     } finally {
       setScanning(false);
     }
+  }
+
+  const activeProjectBatch =
+    project &&
+    securityBatch &&
+    securityBatch.projectId === project.id &&
+    securityBatch.status !== "re_scanned"
+      ? securityBatch
+      : null;
+
+  const batchNeedsWorktreeApply = Boolean(
+    activeProjectBatch &&
+      activeProjectBatch.status === "settled" &&
+      activeProjectBatch.target === "worktree" &&
+      activeWorktree &&
+      activeWorktree.path === activeProjectBatch.worktreePath,
+  );
+
+  function openRemediationModal(
+    preset: SecurityRemediationPreset,
+    singleFindingId: string | null = null,
+  ) {
+    if (
+      !onLaunchRemediation ||
+      !activeScan ||
+      activeScan.lifecycle !== "completed"
+    ) {
+      return;
+    }
+    setRemediationModal({ preset, singleFindingId });
+  }
+
+  async function handleVerifyAfterRemediation() {
+    if (!activeProjectBatch || applyingWorktree || scanning) return;
+    setScanError(null);
+    if (batchNeedsWorktreeApply && onApplyRookWorktree) {
+      setApplyingWorktree(true);
+      try {
+        await onApplyRookWorktree();
+      } catch (error) {
+        setScanError(
+          error instanceof Error
+            ? error.message
+            : "Could not apply Rook worktree before re-scanning.",
+        );
+        setApplyingWorktree(false);
+        return;
+      } finally {
+        setApplyingWorktree(false);
+      }
+    }
+    const targetScope: SecurityScanScope = gitAvailable ? "changes" : "full";
+    onMarkRemediationReScanned?.(activeProjectBatch.scanId);
+    await handleRunScan(targetScope);
   }
 
   async function handleVerificationChange(
@@ -1100,6 +1209,73 @@ export function SecurityScreen({
         </div>
       ) : (
         <>
+          {activeProjectBatch ? (
+            <div
+              className={`security-batch-banner is-${activeProjectBatch.status}`}
+              role="status"
+            >
+              <div className="security-batch-banner-copy">
+                <span className="security-batch-banner-code">
+                  {activeProjectBatch.status === "running"
+                    ? "ROOK FIXING"
+                    : batchNeedsWorktreeApply
+                      ? "FIX BATCH READY IN WORKTREE"
+                      : "ROOK FIX BATCH FINISHED"}
+                </span>
+                <p>
+                  {activeProjectBatch.status === "running"
+                    ? `Editing ${activeProjectBatch.findingIds.length} finding${activeProjectBatch.findingIds.length === 1 ? "" : "s"} in ${activeProjectBatch.target} Build mode.`
+                    : batchNeedsWorktreeApply
+                      ? `Apply candidate worktree edits for ${activeProjectBatch.findingIds.length} finding${activeProjectBatch.findingIds.length === 1 ? "" : "s"} before re-scanning.`
+                      : `Completed remediation batch for ${activeProjectBatch.findingIds.length} finding${activeProjectBatch.findingIds.length === 1 ? "" : "s"}. Re-scan to verify fixes.`}
+                </p>
+              </div>
+              <div className="security-batch-banner-actions">
+                {onFocusRook ? (
+                  <button
+                    type="button"
+                    className="button button-quiet security-compact-btn"
+                    onClick={onFocusRook}
+                  >
+                    {activeProjectBatch.status === "running"
+                      ? "View live in Rook →"
+                      : "Open Rook →"}
+                  </button>
+                ) : null}
+                {activeProjectBatch.status === "settled" ? (
+                  <button
+                    type="button"
+                    className="button button-primary anime-cta-chamfer security-compact-btn"
+                    disabled={
+                      applyingWorktree ||
+                      scanning ||
+                      !capabilities?.platformSupported ||
+                      readyCheckCount !== 4
+                    }
+                    onClick={() => void handleVerifyAfterRemediation()}
+                  >
+                    {applyingWorktree
+                      ? "Applying worktree…"
+                      : batchNeedsWorktreeApply
+                        ? "Apply Worktree & Re-scan ↗"
+                        : "Verify with Re-scan ↗"}
+                  </button>
+                ) : null}
+                {activeProjectBatch.status === "settled" &&
+                onDismissRemediationBanner ? (
+                  <button
+                    type="button"
+                    className="security-batch-dismiss"
+                    aria-label="Dismiss remediation banner"
+                    onClick={onDismissRemediationBanner}
+                  >
+                    ×
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           {renderActionGate({
             setupError,
             capabilityError,
@@ -1505,32 +1681,89 @@ export function SecurityScreen({
                   <div className="security-split-workbench">
                     <div className="security-queue-pane">
                       <div className="security-queue-head">
-                        <span>
-                          {filteredFindings.length} of {findings.length} finding
-                          {findings.length === 1 ? "" : "s"}
-                        </span>
-                        {visibleScannerIds.length > 0 ? (
-                          <button
-                            type="button"
-                            className="security-text-action"
-                            onClick={() => {
-                              if (allVisibleSelected) {
-                                setSelectedForReview((prev) =>
-                                  prev.filter(
-                                    (id) => !visibleScannerIds.includes(id),
-                                  ),
-                                );
-                              } else {
-                                setSelectedForReview((prev) => [
-                                  ...new Set([...prev, ...visibleScannerIds]),
-                                ]);
-                              }
-                            }}
+                        <div className="security-queue-head-top">
+                          <span>
+                            {filteredFindings.length} of {findings.length}{" "}
+                            finding
+                            {findings.length === 1 ? "" : "s"}
+                          </span>
+                          {visibleActionableIds.length > 0 ? (
+                            <button
+                              type="button"
+                              className="security-text-action"
+                              onClick={() => {
+                                if (allVisibleSelected) {
+                                  setSelectedForReview((prev) =>
+                                    prev.filter(
+                                      (id) =>
+                                        !visibleActionableIds.includes(id),
+                                    ),
+                                  );
+                                } else {
+                                  setSelectedForReview((prev) => [
+                                    ...new Set([
+                                      ...prev,
+                                      ...visibleActionableIds,
+                                    ]),
+                                  ]);
+                                }
+                              }}
+                            >
+                              {allVisibleSelected
+                                ? "Clear visible"
+                                : "Select visible"}
+                            </button>
+                          ) : null}
+                        </div>
+
+                        {activeScan.lifecycle === "completed" &&
+                        findings.length > 0 ? (
+                          <div
+                            className="security-fix-bar"
+                            role="group"
+                            aria-label="Fix findings with Rook"
                           >
-                            {allVisibleSelected
-                              ? "Clear visible for Rook"
-                              : "Select visible for Rook"}
-                          </button>
+                            <span className="security-fix-bar-label">
+                              FIX WITH ROOK
+                            </span>
+                            <div className="security-fix-bar-actions">
+                              <button
+                                type="button"
+                                className="security-fix-btn"
+                                disabled={
+                                  !onLaunchRemediation ||
+                                  remediationCounts.selectedCount === 0
+                                }
+                                onClick={() => openRemediationModal("selected")}
+                              >
+                                Selected ({remediationCounts.selectedCount})
+                              </button>
+                              <button
+                                type="button"
+                                className="security-fix-btn"
+                                disabled={
+                                  !onLaunchRemediation ||
+                                  remediationCounts.confirmedCount === 0
+                                }
+                                onClick={() =>
+                                  openRemediationModal("confirmed")
+                                }
+                              >
+                                Confirmed ({remediationCounts.confirmedCount})
+                              </button>
+                              <button
+                                type="button"
+                                className="security-fix-btn is-primary"
+                                disabled={
+                                  !onLaunchRemediation ||
+                                  remediationCounts.allCount === 0
+                                }
+                                onClick={() => openRemediationModal("all")}
+                              >
+                                Fix All ({remediationCounts.allCount})
+                              </button>
+                            </div>
+                          </div>
                         ) : null}
                       </div>
 
@@ -1624,14 +1857,14 @@ export function SecurityScreen({
                                     </span>
                                   </button>
 
-                                  {finding.origin === "scanner" ? (
+                                  {finding.classification !== "resolved" ? (
                                     <label
                                       className="security-queue-check"
-                                      title="Include in Rook Deep Review"
+                                      title="Select for Deep Review or Rook Fix"
                                     >
                                       <input
                                         type="checkbox"
-                                        aria-label={`Include ${finding.title} in Deep Review`}
+                                        aria-label={`Select ${finding.title}`}
                                         checked={isChecked}
                                         onChange={(event) =>
                                           toggleFindingSelection(
@@ -1867,6 +2100,21 @@ export function SecurityScreen({
                                     Reset
                                   </button>
                                 </div>
+                                {selectedFinding.classification !==
+                                  "resolved" && onLaunchRemediation ? (
+                                  <button
+                                    type="button"
+                                    className="button button-quiet security-compact-btn security-detail-fix-cta"
+                                    onClick={() =>
+                                      openRemediationModal(
+                                        "single",
+                                        selectedFinding.id,
+                                      )
+                                    }
+                                  >
+                                    Fix this finding with Rook ↗
+                                  </button>
+                                ) : null}
                               </div>
 
                               {selectedFinding.origin === "scanner" ? (
@@ -2056,15 +2304,33 @@ export function SecurityScreen({
                                 {summary.rook.unverifiedCount +
                                   summary.rook.confirmedCount >
                                 0 ? (
-                                  <button
-                                    type="button"
-                                    className="security-text-action"
-                                    onClick={() =>
-                                      setOriginFilter("rook_review")
-                                    }
-                                  >
-                                    Filter Rook concerns →
-                                  </button>
+                                  <div className="security-review-summary-actions">
+                                    <button
+                                      type="button"
+                                      className="security-text-action"
+                                      onClick={() =>
+                                        setOriginFilter("rook_review")
+                                      }
+                                    >
+                                      Filter Rook concerns →
+                                    </button>
+                                    {onLaunchRemediation &&
+                                    remediationCounts.allCount > 0 ? (
+                                      <button
+                                        type="button"
+                                        className="security-text-action"
+                                        onClick={() =>
+                                          openRemediationModal(
+                                            remediationCounts.confirmedCount > 0
+                                              ? "confirmed"
+                                              : "all",
+                                          )
+                                        }
+                                      >
+                                        Fix confirmed & Rook concerns ↗
+                                      </button>
+                                    ) : null}
+                                  </div>
                                 ) : null}
                               </div>
                             ) : null}
@@ -2077,7 +2343,8 @@ export function SecurityScreen({
                               !rookReady ||
                               activeScan.lifecycle !== "completed" ||
                               reviewRunning ||
-                              (selectedForReview.length === 0 &&
+                              ((approvedContext?.includedFindings.length ??
+                                0) === 0 &&
                                 approvedSnippets.length === 0)
                             }
                             onClick={() => void handleRunDeepReview()}
@@ -2096,6 +2363,23 @@ export function SecurityScreen({
           )}
         </>
       )}
+
+      {remediationModal && activeScan && onLaunchRemediation ? (
+        <SecurityRemediationModal
+          open
+          initialPreset={remediationModal.preset}
+          singleFindingId={remediationModal.singleFindingId}
+          scan={activeScan}
+          findings={findings}
+          selectedIds={selectedForReview}
+          assessments={reviewAssessments}
+          canUseWorktree={gitAvailable}
+          workspaceTrusted={workspaceTrusted}
+          rookBusy={rookBusy}
+          onClose={() => setRemediationModal(null)}
+          onLaunch={onLaunchRemediation}
+        />
+      ) : null}
 
       <footer className="security-disclaimer">
         <span>DETECTION IS NOT CERTIFICATION</span>

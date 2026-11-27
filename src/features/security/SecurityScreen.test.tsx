@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { AppService } from "../../services/app-service";
 import type {
@@ -396,5 +402,139 @@ describe("SecurityScreen", () => {
     await waitFor(() =>
       expect(screen.getByLabelText(/Target branch/i)).toHaveValue("master"),
     );
+  });
+
+  it("supports Selected, Confirmed, Fix All presets, dependency toggle, and Rook Build launch", async () => {
+    const launchRemediation = vi.fn(async () => undefined);
+    const service = makeService({
+      listSecurityScans: vi.fn(async () => [makeCompletedScan()]),
+    });
+
+    render(
+      <SecurityScreen
+        service={service}
+        project={sampleProject}
+        browserPreview={false}
+        workspaceTrusted
+        onLaunchRemediation={launchRemediation}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Open latest report/i }),
+    );
+    await screen.findByRole("button", { name: /Fix All \(2\)/i });
+
+    expect(
+      screen.getByRole("button", { name: /Selected \(2\)/i }),
+    ).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /Clear visible/i }));
+    expect(
+      screen.getByRole("button", { name: /Selected \(0\)/i }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Confirmed \(0\)/i }),
+    ).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Confirmed \(1\)/i }),
+      ).toBeEnabled(),
+    );
+
+    const checkboxes = screen.getAllByRole("checkbox");
+    fireEvent.click(checkboxes[0]);
+    expect(
+      screen.getByRole("button", { name: /Selected \(1\)/i }),
+    ).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Selected \(1\)/i }));
+    const dialog = await screen.findByRole("dialog", {
+      name: /Fix security findings with Rook/i,
+    });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("1 targeted");
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /Fix All \(2\)/i }),
+    );
+    expect(dialog).toHaveTextContent("2 targeted");
+
+    const depCheckbox = within(dialog).getByRole("checkbox", {
+      name: /Include 1 dependency upgrade/i,
+    });
+    fireEvent.click(depCheckbox);
+    expect(dialog).toHaveTextContent("1 targeted");
+    fireEvent.click(depCheckbox);
+    expect(dialog).toHaveTextContent("2 targeted");
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /Launch Rook Build/i }),
+    );
+    await waitFor(() => expect(launchRemediation).toHaveBeenCalledTimes(1));
+    expect(launchRemediation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scanId: "scan-12345678",
+        preset: "all",
+        target: "worktree",
+        findingIds: expect.arrayContaining([
+          expect.stringContaining("opengrep|"),
+          expect.stringContaining("trivy|"),
+        ]),
+      }),
+    );
+  });
+
+  it("applies candidate worktree and re-scans changes from the settled remediation banner", async () => {
+    const startSecurityScan = vi.fn(async () => makeCompletedScan());
+    const applyWorktree = vi.fn(async () => undefined);
+    const markReScanned = vi.fn();
+    const service = makeService({
+      listSecurityScans: vi.fn(async () => [makeCompletedScan()]),
+      startSecurityScan,
+    });
+
+    render(
+      <SecurityScreen
+        service={service}
+        project={sampleProject}
+        browserPreview={false}
+        workspaceTrusted
+        activeWorktree={{
+          changeId: "sec-1234",
+          branch: "laplace/sec-1234",
+          path: "/tmp/wt-sec-1234",
+          baseRevision: "abcdef1234567890",
+        }}
+        securityBatch={{
+          projectId: sampleProject.id,
+          scanId: "scan-1",
+          preset: "confirmed",
+          findingIds: ["opengrep:src/eval.ts:12"],
+          target: "worktree",
+          worktreePath: "/tmp/wt-sec-1234",
+          startedAt: "2026-11-27T06:00:00Z",
+          status: "settled",
+        }}
+        onApplyRookWorktree={applyWorktree}
+        onMarkRemediationReScanned={markReScanned}
+      />,
+    );
+
+    const verifyButton = await screen.findByRole("button", {
+      name: /Apply Worktree & Re-scan/i,
+    });
+    fireEvent.click(verifyButton);
+
+    await waitFor(() => expect(applyWorktree).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(startSecurityScan).toHaveBeenCalledWith(
+        sampleProject.id,
+        "changes",
+        undefined,
+      ),
+    );
+    expect(markReScanned).toHaveBeenCalledWith("scan-1");
   });
 });

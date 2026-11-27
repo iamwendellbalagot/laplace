@@ -47,6 +47,24 @@ export type QueuedSteering = {
   context: string;
 };
 
+export type SecurityRemediationPreset =
+  | "selected"
+  | "confirmed"
+  | "all"
+  | "single";
+
+export interface SecurityRemediationBatch {
+  projectId: string;
+  scanId: string;
+  preset: SecurityRemediationPreset;
+  findingIds: string[];
+  target: "direct" | "worktree";
+  worktreePath?: string;
+  startedAt: string;
+  status: "running" | "settled" | "re_scanned";
+  runId?: string;
+}
+
 interface RookStoreState {
   session?: string;
   mode: RookMode;
@@ -58,6 +76,7 @@ interface RookStoreState {
   buildTarget: "direct" | "worktree";
   activeWorktree: WorktreeRecord | null;
   worktreeSnapshot: WorktreeExperimentSnapshot | null;
+  securityBatch: SecurityRemediationBatch | null;
   providers: RookProvider[];
   providerControlsAvailable: boolean;
   models: RookModel[];
@@ -87,6 +106,14 @@ interface RookStoreState {
   setBuildTarget: (target: "direct" | "worktree") => void;
   setActiveWorktree: (worktree: WorktreeRecord | null) => void;
   setWorktreeSnapshot: (snapshot: WorktreeExperimentSnapshot | null) => void;
+  setSecurityBatch: (
+    update:
+      | SecurityRemediationBatch
+      | null
+      | ((
+          prev: SecurityRemediationBatch | null,
+        ) => SecurityRemediationBatch | null),
+  ) => void;
   setProviders: (
     update: RookProvider[] | ((prev: RookProvider[]) => RookProvider[]),
   ) => void;
@@ -130,6 +157,7 @@ export const useRookStore = create<RookStoreState>((set) => ({
   buildTarget: "direct",
   activeWorktree: null,
   worktreeSnapshot: null,
+  securityBatch: null,
   providers: [],
   providerControlsAvailable: false,
   models: [],
@@ -156,6 +184,11 @@ export const useRookStore = create<RookStoreState>((set) => ({
   setBuildTarget: (buildTarget) => set({ buildTarget }),
   setActiveWorktree: (activeWorktree) => set({ activeWorktree }),
   setWorktreeSnapshot: (worktreeSnapshot) => set({ worktreeSnapshot }),
+  setSecurityBatch: (update) =>
+    set((state) => ({
+      securityBatch:
+        typeof update === "function" ? update(state.securityBatch) : update,
+    })),
   setProviders: (update) =>
     set((state) => ({
       providers:
@@ -232,5 +265,6 @@ export const useRookStore = create<RookStoreState>((set) => ({
       buildTarget: "direct",
       activeWorktree: null,
       worktreeSnapshot: null,
+      securityBatch: null,
     }),
 }));

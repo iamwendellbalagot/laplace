@@ -85,6 +85,7 @@ import {
 } from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { SecurityScreen } from "./features/security/SecurityScreen";
+import type { SecurityRemediationLaunchRequest } from "./features/security/security-remediation";
 import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
 import {
   CommandPalette,
@@ -370,6 +371,8 @@ export function App({ service, browserPreview = false }: AppProps) {
   const rookSessions = useRookStore((s) => s.sessions);
   const rookSessionStorage = useRookStore((s) => s.sessionStorage);
   const rookPermissionPending = useRookStore((s) => s.permissionPending);
+  const rookActiveWorktree = useRookStore((s) => s.activeWorktree);
+  const securityBatch = useRookStore((s) => s.securityBatch);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [windowSwitcherOpen, setWindowSwitcherOpen] = useState(false);
@@ -1354,6 +1357,123 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
   }
 
+  async function launchSecurityRemediation(
+    request: SecurityRemediationLaunchRequest,
+  ) {
+    if (!activeProject || browserPreview) return;
+    if (rookStarting.current || Boolean(useRookStore.getState().runId)) {
+      throw new Error("Wait for the active Rook turn to finish first.");
+    }
+    const targetProject = activeProject;
+    const effectiveTarget: "direct" | "worktree" =
+      request.target === "worktree" && targetProject.isGitRepository
+        ? "worktree"
+        : "direct";
+    const store = useRookStore.getState();
+    store.setError(undefined);
+
+    if (!workspaceTrusted) {
+      await service.trustWorkspace(targetProject.id);
+      setWorkspaceTrusted(true);
+      store.setTrustPromptPending(false);
+    }
+
+    let wt = store.activeWorktree;
+    if (effectiveTarget === "worktree" && !wt) {
+      const changeId = `sec-${crypto.randomUUID().slice(0, 8)}`;
+      wt = await service.createCandidateWorktree(targetProject.id, changeId);
+      useRookStore.getState().setActiveWorktree(wt);
+      useRookStore.getState().setWorktreeSnapshot(null);
+    }
+
+    const latestStore = useRookStore.getState();
+    const needsRestart =
+      !latestStore.session ||
+      latestStore.mode !== "build" ||
+      latestStore.buildTarget !== effectiveTarget;
+
+    if (needsRestart) {
+      const previousSession = latestStore.session;
+      latestStore.setBuildTarget(effectiveTarget);
+      latestStore.setMode("build");
+      latestStore.setSession(undefined);
+      latestStore.setSandbox(null);
+      if (previousSession) {
+        await service.stopRookAsk(previousSession).catch(() => undefined);
+      }
+      await ensureRookSession(
+        targetProject,
+        "build",
+        true,
+        effectiveTarget === "worktree" ? wt?.path : null,
+      );
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+
+    const sessionId = useRookStore.getState().session;
+    if (!sessionId) {
+      throw new Error(
+        useRookStore.getState().startupError ??
+          "Rook Build session could not be started.",
+      );
+    }
+
+    if (
+      useRookStore.getState().messages.length > 0 &&
+      useRookStore.getState().sessionStorage
+    ) {
+      try {
+        const nextThreadId = await service.newRookSession(sessionId, "build");
+        const nextStore = useRookStore.getState();
+        nextStore.setActiveSessionId(nextThreadId);
+        nextStore.setMessages([]);
+        nextStore.setRunId(undefined);
+        nextStore.setSessions(await service.listRookSessions(sessionId));
+      } catch {
+        // Keep current Build session if provider does not support session/new.
+      }
+    }
+
+    if (targetProject.isGitRepository) {
+      await service
+        .saveWorkspaceCheckpoint(
+          targetProject.id,
+          "Before Security Remediation",
+        )
+        .catch(() => undefined);
+    }
+
+    const batchRecord = {
+      projectId: targetProject.id,
+      scanId: request.scanId,
+      preset: request.preset,
+      findingIds: request.findingIds,
+      target: effectiveTarget,
+      worktreePath: effectiveTarget === "worktree" ? wt?.path : undefined,
+      startedAt: new Date().toISOString(),
+      status: "running" as const,
+    };
+    const appStore = useRookStore.getState();
+    appStore.setSecurityBatch(batchRecord);
+    appStore.setPendingPlanTurn(null);
+    appStore.setMessages((items) => [
+      ...items,
+      { role: "user", text: request.summaryText },
+    ]);
+
+    try {
+      await service.promptRookAsk(sessionId, request.promptText, undefined);
+      focusDockedRook();
+    } catch (failure) {
+      const rollback = useRookStore.getState();
+      rollback.setSecurityBatch(null);
+      rollback.setMessages((items) =>
+        items.at(-1)?.role === "user" ? items.slice(0, -1) : items,
+      );
+      throw failure;
+    }
+  }
+
   async function startNewRookChat() {
     const store = useRookStore.getState();
     if (!store.session) return;
@@ -1710,6 +1830,18 @@ export function App({ service, browserPreview = false }: AppProps) {
           store.setRunId(undefined);
           if (rookModeRef.current === "build" && rookProjectId.current) {
             const projectId = rookProjectId.current;
+            const currentBatch = useRookStore.getState().securityBatch;
+            if (
+              currentBatch &&
+              currentBatch.status === "running" &&
+              currentBatch.projectId === projectId
+            ) {
+              useRookStore.getState().setSecurityBatch({
+                ...currentBatch,
+                status: "settled",
+                runId: runId ?? currentBatch.runId,
+              });
+            }
             const activeWt =
               store.buildTarget === "worktree" ? store.activeWorktree : null;
             const settledMessage = useRookStore
@@ -3408,6 +3540,25 @@ export function App({ service, browserPreview = false }: AppProps) {
         service={service}
         project={activeProject ?? null}
         browserPreview={browserPreview}
+        workspaceTrusted={workspaceTrusted}
+        rookBusy={Boolean(rookRunId)}
+        activeWorktree={rookActiveWorktree}
+        securityBatch={securityBatch}
+        onLaunchRemediation={launchSecurityRemediation}
+        onFocusRook={focusDockedRook}
+        onApplyRookWorktree={applyActiveWorktree}
+        onMarkRemediationReScanned={(scanId) => {
+          const current = useRookStore.getState().securityBatch;
+          if (current && current.scanId === scanId) {
+            useRookStore.getState().setSecurityBatch({
+              ...current,
+              status: "re_scanned",
+            });
+          }
+        }}
+        onDismissRemediationBanner={() =>
+          useRookStore.getState().setSecurityBatch(null)
+        }
       />
     );
   } else if (page === "context") {
