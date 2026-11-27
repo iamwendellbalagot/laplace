@@ -302,7 +302,12 @@ function headerNavIcon(id: PageId, fallbackSymbol: string) {
 function renderAnimeEmptyEmblem() {
   return (
     <div className="editor-empty-emblem" aria-hidden="true">
-      <svg className="editor-empty-reticles" viewBox="0 0 64 64" fill="none">
+      <svg
+        className="editor-empty-reticles"
+        viewBox="0 0 64 64"
+        fill="none"
+        aria-hidden="true"
+      >
         <path d="M2 12V2H12" />
         <path d="M52 2H62V12" />
         <path d="M2 52V62H12" />
