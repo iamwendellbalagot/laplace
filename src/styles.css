@@ -13087,6 +13087,16 @@ dialog.anime-modal::backdrop {
 .quality-path {
   color: var(--cyan) !important;
 }
+.quality-trust-modal {
+  max-width: min(480px, 90vw);
+  background: var(--surface-raised);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 24px;
+}
+.quality-trust-modal::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
 @media (max-width: 820px) {
   .quality-workbench {
     display: flex;

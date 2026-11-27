@@ -37,7 +37,7 @@ pub(crate) struct QualityCapabilities {
     truncated: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Finding {
     provider: String,
@@ -46,6 +46,8 @@ struct Finding {
     path: String,
     line: u64,
     priority: String,
+    #[serde(default)]
+    change: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -58,6 +60,14 @@ pub(crate) struct QualityRun {
     providers: Vec<Provider>,
     warnings: Vec<String>,
     source_digest: String,
+    #[serde(default)]
+    environment_digest: Option<String>,
+    #[serde(default)]
+    compared_to: Option<String>,
+    #[serde(default)]
+    resolved_count: usize,
+    #[serde(default)]
+    introduced_count: usize,
 }
 
 fn validate(request: &QualityRequest) -> Result<PathBuf, IpcError> {
@@ -166,9 +176,14 @@ fn source_inventory(root: &Path) -> (Vec<PathBuf>, bool) {
 }
 
 fn executable(root: &Path, name: &str) -> Option<PathBuf> {
-    let local = root.join("node_modules").join(".bin").join(name);
-    if local.is_file() {
-        return Some(local);
+    for local in [
+        root.join("node_modules").join(".bin").join(name),
+        root.join("vendor").join("bin").join(name),
+        root.join("bin").join(name),
+    ] {
+        if local.is_file() {
+            return Some(local);
+        }
     }
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))
@@ -191,6 +206,11 @@ fn capabilities(root: &Path) -> QualityCapabilities {
             "JavaScript / TypeScript",
             "JavaScript and TypeScript project rules",
         ),
+        ("phpstan", "PHP", "PHP static analysis"),
+        ("rubocop", "Ruby", "Ruby correctness and style"),
+        ("pmd", "Java", "Java defect and maintainability rules"),
+        ("swiftlint", "Swift", "Swift quality rules"),
+        ("staticcheck", "Go", "Go static analysis"),
     ]
     .into_iter()
     .filter(|(_, language, _)| languages.iter().any(|value| value == language))
@@ -243,6 +263,152 @@ fn source_digest(root: &Path) -> (String, bool) {
     (format!("{:x}", digest.finalize()), truncated)
 }
 
+fn configuration_file(name: &str) -> bool {
+    matches!(
+        name,
+        "package.json"
+            | "package-lock.json"
+            | "pnpm-lock.yaml"
+            | "yarn.lock"
+            | ".gitignore"
+            | ".eslintignore"
+            | ".prettierignore"
+            | "pyproject.toml"
+            | "ruff.toml"
+            | ".ruff.toml"
+            | "composer.json"
+            | "composer.lock"
+            | "phpstan.neon"
+            | "phpstan.neon.dist"
+            | "phpstan.dist.neon"
+            | "Gemfile"
+            | "Gemfile.lock"
+            | ".rubocop.yml"
+            | ".rubocop_todo.yml"
+            | "pom.xml"
+            | "build.gradle"
+            | "build.gradle.kts"
+            | "settings.gradle"
+            | "settings.gradle.kts"
+            | "go.mod"
+            | "go.sum"
+            | "Cargo.toml"
+            | "Cargo.lock"
+            | ".swiftlint.yml"
+            | "analysis_options.yaml"
+    ) || name.starts_with("eslint.config.")
+        || name.starts_with(".eslintrc")
+}
+
+fn hash_input(path: &Path, digest: &mut Sha256) -> Option<()> {
+    let mut file = fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    if size > 128 * 1024 * 1024 {
+        return None;
+    }
+    digest.update(size.to_le_bytes());
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut chunk).ok()?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&chunk[..read]);
+    }
+    Some(())
+}
+
+fn environment_digest(root: &Path, providers: &[Provider]) -> Option<String> {
+    let mut digest = Sha256::new();
+    let mut pending = vec![(root.to_path_buf(), 0usize)];
+    let mut configs = Vec::new();
+    let mut entries_seen = 0usize;
+    while let Some((dir, depth)) = pending.pop() {
+        if depth > 24 {
+            return None;
+        }
+        for entry in fs::read_dir(dir).ok()? {
+            entries_seen += 1;
+            if entries_seen > 50_000 {
+                return None;
+            }
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if kind.is_dir() && !excluded(&name) {
+                pending.push((entry.path(), depth + 1));
+            }
+            if configuration_file(&name) {
+                if !kind.is_file() || kind.is_symlink() {
+                    return None;
+                }
+                configs.push(entry.path());
+                if configs.len() > 512 {
+                    return None;
+                }
+            }
+        }
+    }
+    configs.sort();
+    for path in configs {
+        digest.update(path.strip_prefix(root).ok()?.to_string_lossy().as_bytes());
+        hash_input(&path, &mut digest)?;
+    }
+    for provider in providers.iter().filter(|provider| provider.available) {
+        let path = fs::canonicalize(executable(root, &provider.id)?).ok()?;
+        digest.update(provider.id.as_bytes());
+        digest.update(path.to_string_lossy().as_bytes());
+        hash_input(&path, &mut digest)?;
+    }
+    Some(format!("{:x}", digest.finalize()))
+}
+
+fn issue_key(finding: &Finding) -> (String, String, String, String) {
+    (
+        finding.provider.clone(),
+        finding.path.clone(),
+        finding.rule.clone(),
+        finding.message.clone(),
+    )
+}
+
+fn compare_runs(current: &mut QualityRun, previous: &QualityRun) {
+    if current.status != "completed"
+        || previous.status != "completed"
+        || current.environment_digest.is_none()
+        || current.environment_digest != previous.environment_digest
+        || current
+            .providers
+            .iter()
+            .map(|provider| &provider.id)
+            .collect::<Vec<_>>()
+            != previous
+                .providers
+                .iter()
+                .map(|provider| &provider.id)
+                .collect::<Vec<_>>()
+    {
+        return;
+    }
+    let mut remaining = std::collections::HashMap::new();
+    for finding in &previous.findings {
+        *remaining.entry(issue_key(finding)).or_insert(0usize) += 1;
+    }
+    for finding in &mut current.findings {
+        let count = remaining.entry(issue_key(finding)).or_insert(0);
+        if *count > 0 {
+            *count -= 1;
+            finding.change = Some("existing".to_owned());
+        } else {
+            current.introduced_count += 1;
+            finding.change = Some("introduced".to_owned());
+        }
+    }
+    current.resolved_count = remaining.values().sum();
+    current.compared_to = Some(previous.id.clone());
+}
+
 fn safe_path(root: &Path, reported: &str) -> Option<String> {
     let path = Path::new(reported);
     let relative = if path.is_absolute() {
@@ -264,8 +430,257 @@ fn safe_path(root: &Path, reported: &str) -> Option<String> {
 }
 
 fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Finding>, String> {
+    if provider == "staticcheck" {
+        let mut findings = Vec::new();
+        for line in output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let item: serde_json::Value =
+                serde_json::from_slice(line).map_err(|_| "Staticcheck returned invalid JSON")?;
+            let path = safe_path(
+                root,
+                item["location"]["file"]
+                    .as_str()
+                    .ok_or("Staticcheck report omitted a file")?,
+            )
+            .ok_or("Analyzer reported an inaccessible file")?;
+            findings.push(Finding {
+                provider: provider.to_owned(),
+                rule: item["code"]
+                    .as_str()
+                    .ok_or("Staticcheck report omitted a rule")?
+                    .chars()
+                    .take(128)
+                    .collect(),
+                message: item["message"]
+                    .as_str()
+                    .ok_or("Staticcheck report omitted a message")?
+                    .chars()
+                    .take(1000)
+                    .collect(),
+                path,
+                line: item["location"]["line"]
+                    .as_u64()
+                    .ok_or("Staticcheck report omitted a line")?,
+                priority: if item["severity"].as_str() == Some("error") {
+                    "error"
+                } else {
+                    "warning"
+                }
+                .to_owned(),
+                change: None,
+            });
+            if findings.len() > MAX_FINDINGS {
+                return Err("Analyzer exceeded the finding limit".to_owned());
+            }
+        }
+        return Ok(findings);
+    }
     let data: serde_json::Value =
         serde_json::from_slice(output).map_err(|_| "Analyzer returned invalid JSON".to_owned())?;
+    if provider == "phpstan" {
+        let files = data["files"]
+            .as_object()
+            .ok_or("PHPStan returned an invalid report")?;
+        let mut findings = Vec::new();
+        for (file, result) in files {
+            let path = safe_path(root, file).ok_or("Analyzer reported an inaccessible file")?;
+            for entry in result["messages"]
+                .as_array()
+                .ok_or("PHPStan returned invalid messages")?
+            {
+                findings.push(Finding {
+                    provider: provider.to_owned(),
+                    rule: entry["identifier"]
+                        .as_str()
+                        .unwrap_or("phpstan")
+                        .chars()
+                        .take(128)
+                        .collect(),
+                    message: entry["message"]
+                        .as_str()
+                        .ok_or("PHPStan report omitted a message")?
+                        .chars()
+                        .take(1000)
+                        .collect(),
+                    path: path.clone(),
+                    line: entry["line"]
+                        .as_u64()
+                        .ok_or("PHPStan report omitted a line")?,
+                    priority: "error".to_owned(),
+                    change: None,
+                });
+                if findings.len() > MAX_FINDINGS {
+                    return Err("Analyzer exceeded the finding limit".to_owned());
+                }
+            }
+        }
+        // PHPStan's general errors have no file/line. Do not claim complete coverage.
+        if data["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            return Err("PHPStan reported project errors without source locations".to_owned());
+        }
+        return Ok(findings);
+    }
+    if provider == "rubocop" {
+        let files = data["files"]
+            .as_array()
+            .ok_or("RuboCop returned an invalid report")?;
+        let mut findings = Vec::new();
+        for file in files {
+            let path = safe_path(
+                root,
+                file["path"]
+                    .as_str()
+                    .ok_or("RuboCop report omitted a path")?,
+            )
+            .ok_or("Analyzer reported an inaccessible file")?;
+            for entry in file["offenses"]
+                .as_array()
+                .ok_or("RuboCop returned invalid offenses")?
+            {
+                findings.push(Finding {
+                    provider: provider.to_owned(),
+                    rule: entry["cop_name"]
+                        .as_str()
+                        .unwrap_or("rubocop")
+                        .chars()
+                        .take(128)
+                        .collect(),
+                    message: entry["message"]
+                        .as_str()
+                        .ok_or("RuboCop report omitted a message")?
+                        .chars()
+                        .take(1000)
+                        .collect(),
+                    path: path.clone(),
+                    line: entry["location"]["start_line"]
+                        .as_u64()
+                        .ok_or("RuboCop report omitted a line")?,
+                    priority: if entry["severity"].as_str() == Some("error")
+                        || entry["severity"].as_str() == Some("fatal")
+                    {
+                        "error"
+                    } else {
+                        "warning"
+                    }
+                    .to_owned(),
+                    change: None,
+                });
+                if findings.len() > MAX_FINDINGS {
+                    return Err("Analyzer exceeded the finding limit".to_owned());
+                }
+            }
+        }
+        return Ok(findings);
+    }
+    if provider == "pmd" {
+        if data["processingErrors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+            || data["configurationErrors"]
+                .as_array()
+                .is_some_and(|errors| !errors.is_empty())
+        {
+            return Err("PMD reported processing or rule configuration errors".to_owned());
+        }
+        let files = data["files"]
+            .as_array()
+            .ok_or("PMD returned an invalid report")?;
+        let mut findings = Vec::new();
+        for file in files {
+            let path = safe_path(
+                root,
+                file["filename"]
+                    .as_str()
+                    .ok_or("PMD report omitted a file path")?,
+            )
+            .ok_or("Analyzer reported an inaccessible file")?;
+            for entry in file["violations"]
+                .as_array()
+                .ok_or("PMD returned invalid violations")?
+            {
+                findings.push(Finding {
+                    provider: provider.to_owned(),
+                    rule: entry["rule"]
+                        .as_str()
+                        .ok_or("PMD report omitted a rule")?
+                        .chars()
+                        .take(128)
+                        .collect(),
+                    message: entry["description"]
+                        .as_str()
+                        .ok_or("PMD report omitted a description")?
+                        .chars()
+                        .take(1000)
+                        .collect(),
+                    path: path.clone(),
+                    line: entry["beginline"]
+                        .as_u64()
+                        .ok_or("PMD report omitted a line")?,
+                    priority: if entry["priority"].as_u64().unwrap_or(5) <= 2 {
+                        "error"
+                    } else {
+                        "warning"
+                    }
+                    .to_owned(),
+                    change: None,
+                });
+                if findings.len() > MAX_FINDINGS {
+                    return Err("Analyzer exceeded the finding limit".to_owned());
+                }
+            }
+        }
+        return Ok(findings);
+    }
+    if provider == "swiftlint" {
+        let entries = data
+            .as_array()
+            .ok_or("SwiftLint returned an invalid report")?;
+        if entries.len() > MAX_FINDINGS {
+            return Err("Analyzer exceeded the finding limit".to_owned());
+        }
+        return entries
+            .iter()
+            .map(|entry| {
+                Ok(Finding {
+                    provider: provider.to_owned(),
+                    rule: entry["rule_id"]
+                        .as_str()
+                        .ok_or("SwiftLint report omitted a rule")?
+                        .chars()
+                        .take(128)
+                        .collect(),
+                    message: entry["reason"]
+                        .as_str()
+                        .ok_or("SwiftLint report omitted a reason")?
+                        .chars()
+                        .take(1000)
+                        .collect(),
+                    path: safe_path(
+                        root,
+                        entry["file"]
+                            .as_str()
+                            .ok_or("SwiftLint report omitted a file")?,
+                    )
+                    .ok_or("Analyzer reported an inaccessible file")?,
+                    line: entry["line"]
+                        .as_u64()
+                        .ok_or("SwiftLint report omitted a line")?,
+                    priority: if entry["severity"].as_str() == Some("Error") {
+                        "error"
+                    } else {
+                        "warning"
+                    }
+                    .to_owned(),
+                    change: None,
+                })
+            })
+            .collect();
+    }
     let items = data
         .as_array()
         .ok_or("Analyzer returned an invalid report")?;
@@ -314,6 +729,7 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
                         "warning"
                     }
                     .to_owned(),
+                    change: None,
                 });
                 if findings.len() > MAX_FINDINGS {
                     return Err("Analyzer exceeded the finding limit".to_owned());
@@ -338,6 +754,7 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
             path,
             line: line.ok_or("Analyzer report omitted a line")?,
             priority: priority.to_owned(),
+            change: None,
         });
     }
     Ok(findings)
@@ -349,10 +766,27 @@ fn run_provider(
     cancel: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
     let program = executable(root, &provider.id).ok_or("Analyzer is no longer installed")?;
-    let args: &[&str] = if provider.id == "ruff" {
-        &["check", "--output-format", "json", "."]
-    } else {
-        &["--format", "json", "."]
+    let args: &[&str] = match provider.id.as_str() {
+        "ruff" => &["check", "--output-format", "json", "."],
+        "eslint" => &["--format", "json", "."],
+        "phpstan" => &["analyse", ".", "--error-format=json", "--no-progress"],
+        "rubocop" => &["--format", "json", "."],
+        "pmd" => &[
+            "check",
+            "-d",
+            ".",
+            "-R",
+            "rulesets/java/quickstart.xml",
+            "-f",
+            "json",
+            "--no-progress",
+            "--threads",
+            "0",
+            "--no-fail-on-violation",
+        ],
+        "swiftlint" => &["lint", "--reporter", "json", "--quiet"],
+        "staticcheck" => &["-f", "json", "./..."],
+        _ => return Err("Unknown analyzer".to_owned()),
     };
     let mut command = Command::new(program);
     command
@@ -361,6 +795,12 @@ fn run_provider(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if provider.id == "staticcheck" {
+        command
+            .env("GOPROXY", "off")
+            .env("GOTOOLCHAIN", "local")
+            .env("GOSUMDB", "off");
+    }
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command
@@ -411,11 +851,22 @@ fn run_provider(
     if output.len() > MAX_REPORT {
         return Err("Analyzer report exceeded 8 MiB".to_owned());
     }
-    if !status.success() && status.code() != Some(1) {
+    if !status.success()
+        && !matches!(
+            (provider.id.as_str(), status.code()),
+            (
+                "ruff" | "eslint" | "phpstan" | "rubocop" | "swiftlint" | "staticcheck",
+                Some(1)
+            )
+        )
+    {
         return Err(format!(
             "Analyzer exited with status {}",
             status.code().unwrap_or(-1)
         ));
+    }
+    if !status.success() && output.is_empty() {
+        return Err("Analyzer failed without a structured report".to_owned());
     }
     parse_report(root, &provider.id, &output)
 }
@@ -452,6 +903,11 @@ pub(crate) async fn start_quality_scan(
             &request.operation_id,
         ));
     }
+    let pool = open_domain_database(&app, &database).await?;
+    let prior: Option<String> = sqlx::query_scalar("SELECT report_json FROM quality_runs WHERE project_id = ? ORDER BY completed_at DESC LIMIT 1")
+        .bind(root.to_string_lossy().as_ref()).fetch_optional(&pool).await
+        .map_err(|_| terminal_error("quality_history_failed", "The quality baseline could not be read.", &request.operation_id))?;
+    let previous: Option<QualityRun> = prior.and_then(|report| serde_json::from_str(&report).ok());
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut active = jobs.0.lock().map_err(|_| {
@@ -475,6 +931,7 @@ pub(crate) async fn start_quality_scan(
     let scan = tokio::task::spawn_blocking(move || {
         let caps = capabilities(&root_for_scan);
         let (before, before_truncated) = source_digest(&root_for_scan);
+        let environment_before = environment_digest(&root_for_scan, &caps.providers);
         let mut warnings = Vec::new();
         if caps.truncated || before_truncated {
             warnings.push("Source discovery reached a limit; coverage is incomplete.".to_owned());
@@ -499,6 +956,9 @@ pub(crate) async fn start_quality_scan(
         if before != after || after_truncated {
             warnings.push("Saved source changed during analysis; results may be stale.".to_owned());
         }
+        if environment_before.is_none() || environment_before != environment_digest(&root_for_scan, &caps.providers) {
+            warnings.push("Analyzer or project configuration could not be pinned; results cannot verify fixes.".to_owned());
+        }
         if caps.providers.is_empty()
             || caps.providers.iter().any(|provider| !provider.available)
             || caps.languages.iter().any(|language| {
@@ -513,7 +973,7 @@ pub(crate) async fn start_quality_scan(
                     .to_owned(),
             );
         }
-        QualityRun {
+        let mut run = QualityRun {
             id: operation_id,
             completed_at: now_ms(),
             status: if warnings.is_empty() {
@@ -526,7 +986,13 @@ pub(crate) async fn start_quality_scan(
             providers: caps.providers,
             warnings,
             source_digest: before,
-        }
+            environment_digest: environment_before,
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+        };
+        if let Some(previous) = previous.as_ref() { compare_runs(&mut run, previous); }
+        run
     })
     .await;
     if let Ok(mut active) = jobs.0.lock() {
@@ -539,7 +1005,6 @@ pub(crate) async fn start_quality_scan(
             &request.operation_id,
         )
     })?;
-    let pool = open_domain_database(&app, &database).await?;
     let json = serde_json::to_string(&run).map_err(|_| {
         terminal_error(
             "quality_store_failed",
@@ -652,5 +1117,179 @@ mod tests {
         assert!(parse_report(&root, "ruff", escaped).is_err());
         fs::remove_file(root.join("sample.py")).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn php_and_ruby_reports_preserve_findings_without_source_text() {
+        let directory =
+            std::env::temp_dir().join(format!("laplace-quality-adapters-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let root = fs::canonicalize(directory).unwrap();
+        fs::write(root.join("a.php"), "<?php\n").unwrap();
+        fs::write(root.join("b.rb"), "x = 1\n").unwrap();
+        let php = br#"{"files":{"a.php":{"messages":[{"message":"Type mismatch","line":1,"identifier":"type.error"}]}},"errors":[]}"#;
+        let ruby = br#"{"files":[{"path":"b.rb","offenses":[{"message":"Unexpected assignment","cop_name":"Lint/Syntax","severity":"error","location":{"start_line":1}}]}]}"#;
+        let php_findings = parse_report(&root, "phpstan", php).unwrap();
+        assert_eq!(php_findings.len(), 1);
+        assert_eq!(php_findings[0].rule, "type.error");
+        let ruby_findings = parse_report(&root, "rubocop", ruby).unwrap();
+        assert_eq!(ruby_findings.len(), 1);
+        assert_eq!(ruby_findings[0].priority, "error");
+        fs::remove_file(root.join("a.php")).unwrap();
+        fs::remove_file(root.join("b.rb")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn pmd_and_swiftlint_reports_reject_processing_errors_and_unsafe_paths() {
+        let directory =
+            std::env::temp_dir().join(format!("laplace-quality-pmd-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let root = fs::canonicalize(directory).unwrap();
+        fs::write(root.join("Example.java"), "class Example {}\n").unwrap();
+        fs::write(root.join("Example.swift"), "let x = 0\n").unwrap();
+        let pmd = br#"{"files":[{"filename":"Example.java","violations":[{"rule":"RuleOne","description":"Review this expression","beginline":1,"priority":2}]}],"processingErrors":[],"configurationErrors":[]}"#;
+        assert_eq!(
+            parse_report(&root, "pmd", pmd).unwrap()[0].priority,
+            "error"
+        );
+        let failed = br#"{"files":[],"processingErrors":[{"filename":"Example.java"}]}"#;
+        assert!(parse_report(&root, "pmd", failed).is_err());
+        let swift = br#"[{"rule_id":"force_cast","reason":"Avoid forced casts","file":"Example.swift","line":1,"severity":"Warning"}]"#;
+        assert_eq!(
+            parse_report(&root, "swiftlint", swift).unwrap()[0].path,
+            "Example.swift"
+        );
+        let unsafe_swift =
+            br#"[{"rule_id":"force_cast","reason":"Oops","file":"../private.swift","line":1}]"#;
+        assert!(parse_report(&root, "swiftlint", unsafe_swift).is_err());
+        fs::remove_file(root.join("Example.java")).unwrap();
+        fs::remove_file(root.join("Example.swift")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn staticcheck_accepts_newline_delimited_findings() {
+        let directory =
+            std::env::temp_dir().join(format!("laplace-quality-go-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let root = fs::canonicalize(directory).unwrap();
+        fs::write(root.join("main.go"), "package main\n").unwrap();
+        let report = b"{\"code\":\"SA4006\",\"severity\":\"error\",\"location\":{\"file\":\"main.go\",\"line\":1},\"message\":\"Unused value\"}\n";
+        let findings = parse_report(&root, "staticcheck", report).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, "SA4006");
+        fs::remove_file(root.join("main.go")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn comparison_requires_complete_matching_configuration() {
+        let original = Finding {
+            provider: "ruff".to_owned(),
+            rule: "F401".to_owned(),
+            message: "unused import".to_owned(),
+            path: "a.py".to_owned(),
+            line: 1,
+            priority: "warning".to_owned(),
+            change: None,
+        };
+        let previous = QualityRun {
+            id: "baseline".to_owned(),
+            completed_at: 1,
+            status: "completed".to_owned(),
+            findings: vec![original],
+            providers: vec![Provider {
+                id: "ruff".to_owned(),
+                language: "Python".to_owned(),
+                available: true,
+                description: String::new(),
+            }],
+            warnings: Vec::new(),
+            source_digest: "old".to_owned(),
+            environment_digest: Some("rules-a".to_owned()),
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+        };
+        let mut next = QualityRun {
+            id: "candidate".to_owned(),
+            completed_at: 2,
+            status: "completed".to_owned(),
+            findings: Vec::new(),
+            providers: previous.providers.clone(),
+            warnings: Vec::new(),
+            source_digest: "new".to_owned(),
+            environment_digest: Some("rules-b".to_owned()),
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+        };
+        compare_runs(&mut next, &previous);
+        assert_eq!(next.resolved_count, 0);
+        assert!(next.compared_to.is_none());
+        next.environment_digest = previous.environment_digest.clone();
+        compare_runs(&mut next, &previous);
+        assert_eq!(next.resolved_count, 1);
+        assert_eq!(next.compared_to.as_deref(), Some("baseline"));
+        next.status = "partial".to_owned();
+        next.compared_to = None;
+        next.resolved_count = 0;
+        compare_runs(&mut next, &previous);
+        assert_eq!(next.resolved_count, 0);
+    }
+
+    #[test]
+    fn comparison_matches_shifted_lines_without_double_counting() {
+        let finding = Finding {
+            provider: "ruff".to_owned(),
+            rule: "F401".to_owned(),
+            message: "unused import".to_owned(),
+            path: "a.py".to_owned(),
+            line: 1,
+            priority: "warning".to_owned(),
+            change: None,
+        };
+        let previous = QualityRun {
+            id: "a".to_owned(),
+            completed_at: 1,
+            status: "completed".to_owned(),
+            findings: vec![
+                Finding {
+                    line: 2,
+                    ..finding.clone()
+                },
+                finding.clone(),
+            ],
+            providers: vec![Provider {
+                id: "ruff".to_owned(),
+                language: "Python".to_owned(),
+                available: true,
+                description: String::new(),
+            }],
+            warnings: Vec::new(),
+            source_digest: "old".to_owned(),
+            environment_digest: Some("same".to_owned()),
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+        };
+        let mut candidate = QualityRun {
+            id: "b".to_owned(),
+            completed_at: 2,
+            status: "completed".to_owned(),
+            findings: vec![Finding { line: 5, ..finding }],
+            providers: previous.providers.clone(),
+            warnings: Vec::new(),
+            source_digest: "new".to_owned(),
+            environment_digest: Some("same".to_owned()),
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+        };
+        compare_runs(&mut candidate, &previous);
+        assert_eq!(candidate.resolved_count, 1);
+        assert_eq!(candidate.introduced_count, 0);
+        assert_eq!(candidate.findings[0].change.as_deref(), Some("existing"));
     }
 }

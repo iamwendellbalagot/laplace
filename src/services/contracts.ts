@@ -20,6 +20,7 @@ export interface QualityFinding {
   path: string;
   line: number;
   priority: string;
+  change?: "existing" | "introduced" | null;
 }
 
 export interface QualityRun {
@@ -30,6 +31,10 @@ export interface QualityRun {
   providers: QualityProvider[];
   warnings: string[];
   sourceDigest: string;
+  environmentDigest?: string | null;
+  comparedTo?: string | null;
+  resolvedCount?: number;
+  introducedCount?: number;
 }
 
 export interface PingRequest {

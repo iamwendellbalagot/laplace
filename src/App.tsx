@@ -3562,6 +3562,13 @@ export function App({ service, browserPreview = false }: AppProps) {
         project={activeProject ?? null}
         browserPreview={browserPreview}
         trusted={workspaceTrusted}
+        rookWorktreeActive={Boolean(rookActiveWorktree)}
+        rookBusy={Boolean(rookRunId)}
+        onTrust={async () => {
+          if (!activeProject) return;
+          await service.trustWorkspace(activeProject.id);
+          setWorkspaceTrusted(true);
+        }}
         onOpenFile={(path, line) => void openProjectFile(path, { line })}
         onAskRook={(prompt) => {
           useRookStore.getState().setDraft(prompt);
@@ -3569,6 +3576,13 @@ export function App({ service, browserPreview = false }: AppProps) {
             rookDraftByProject.current[activeProject.id] = prompt;
           focusDockedRook();
           if (rookMode !== "ask") void switchRookMode("ask");
+        }}
+        onFixWithRook={(prompt) => {
+          useRookStore.getState().setDraft(prompt);
+          if (activeProject)
+            rookDraftByProject.current[activeProject.id] = prompt;
+          focusDockedRook();
+          if (rookMode !== "build") void switchRookMode("build");
         }}
       />
     );
