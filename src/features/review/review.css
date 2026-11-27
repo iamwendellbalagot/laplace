@@ -76,6 +76,7 @@
 }
 
 .rev-command-bar::before,
+.review-files-sidebar::before,
 .rev-dock::before,
 .rev-standby-plate::before,
 .review-diff-surface::before {
@@ -91,6 +92,7 @@
 }
 
 .rev-command-bar::after,
+.review-files-sidebar::after,
 .rev-dock::after,
 .rev-standby-plate::after,
 .review-diff-surface::after {
@@ -423,6 +425,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  height: 100%;
   overflow: hidden;
 }
 
@@ -781,8 +784,10 @@
   display: flex;
   min-width: 0;
   min-height: 0;
+  height: 100%;
   flex-direction: column;
   gap: 7px;
+  overflow: hidden;
 }
 
 .review-files-bar {
@@ -991,11 +996,17 @@
 .rev-standby-plate {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-width: 680px;
-  margin: 24px auto;
-  padding: 20px 22px;
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 24px 28px;
   background: var(--surface);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  gap: 16px;
 }
 
 .rev-standby-head {
@@ -1013,9 +1024,10 @@
 .rev-standby-commits {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
+  gap: 8px;
+  padding-top: 12px;
   border-top: 1px dashed var(--border-soft);
+  min-height: 0;
 }
 
 .rev-standby-commit-row {
@@ -1023,7 +1035,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 8px;
+  padding: 8px 10px;
   border: 1px solid var(--border-soft);
   border-radius: 2px;
   background: var(--canvas);
@@ -1035,6 +1047,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 0%;
 }
 
 .rev-standby-commit-info strong {
@@ -1042,6 +1055,22 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.review-sidebar-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px 12px;
+  color: var(--muted);
+  font: 11px/1.4 var(--mono);
+}
+
+.review-sidebar-empty-state p {
+  margin: 0;
 }
 
 .review-binary-note,

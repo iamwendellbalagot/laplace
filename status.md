@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Fixed Review tab standby plate overlap and pane height inconsistency (`src/features/review/review.css`, `src/features/review/WorkspaceReviewScreen.tsx`):
+  - Made `.rev-standby-plate` stretch to 100% height (`flex: 1 1 0%`, `margin: 0`, `overflow-y: auto`, `scrollbar-gutter: stable`, `box-sizing: border-box`, `gap: 16px`) and pinned `.review-center` to `height: 100%; overflow: hidden`, preventing the clean working-tree plate from floating with arbitrary margins or overflowing sibling and bottom containers.
+  - Kept `.review-files-sidebar` persistently visible in the 3-column mecha grid with dedicated empty-state feedback (`.review-sidebar-empty-state` with 1-click git log browse) and matched full 100% height across Left Navigator, Center Standby, and Right Telemetry Dock panes.
+  - Added corner crop-mark reticles (`::before`, `::after`) to `.review-files-sidebar` to harmonize all three console panes and styled commit rows with flex truncation.
+  - Verified with `npx prettier --check`, `npx tsc --noEmit`, `npx vitest run src/features/review` (4 files, 12 passed), `npx vite build`, and `git diff --check`.
+
 - Completed: Fixed untracked directory collapse causing Review and Pulse count/listing mismatch (`src-tauri/src/review.rs`, `src-tauri/src/git_service.rs`, `src-tauri/src/pulse.rs`, `src/features/review/walkthrough-helpers.ts`, `src/features/review/WalkthroughSidebar.tsx`, `src/features/review/WorkspaceReviewScreen.tsx`, `.gitignore`):
   - Passed `--untracked-files=all` to `git status --porcelain=v1 -z --branch` across `review.rs`, `git_service.rs`, and `pulse.rs`, filtered any trailing-slash directory entries in `parse_git_status` / `inspect_git_pulse`, returned non-text cleanly for directory paths in `read_git_file_diff_pair_at`, normalized trailing slashes in frontend display titles, and ignored `experiments/**/gen/` in `.gitignore` so `experiments/01-feasibility/desktop-probe/src-tauri/gen/` build artifacts are no longer flagged as uncommitted changes.
   - Verified with `cargo fmt`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked review` (11 passed), `npx prettier --check`, `npx tsc --noEmit`, `npx vitest run src/features/review` (4 files, 12 passed), `npx vite build`, and `git diff --check`.

@@ -1223,10 +1223,7 @@ export function WorkspaceReviewScreen({
     return result.hunks.find((h) => h.hunkIndex === activeHunk.index);
   }, [activeHunk, activeLensEntry?.result]);
 
-  const showSidebar =
-    viewMode === "commits" ||
-    rawVisibleFiles.length > 0 ||
-    (commitsSnapshot?.commits.length ?? 0) > 0;
+  const showSidebar = true;
 
   return (
     <section
@@ -1435,9 +1432,26 @@ export function WorkspaceReviewScreen({
                 aria-label="Changed files list"
               >
                 {visibleFiles.length === 0 ? (
-                  <p className="walkthrough-empty-filter">
-                    No changed files match current filters.
-                  </p>
+                  rawVisibleFiles.length === 0 ? (
+                    <div className="review-sidebar-empty-state">
+                      <p>
+                        {scopeMode === "last_review"
+                          ? "No edits since checkpoint."
+                          : "Working tree is clean."}
+                      </p>
+                      <button
+                        type="button"
+                        className="rev-mini-btn"
+                        onClick={() => setViewMode("commits")}
+                      >
+                        Browse git log →
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="walkthrough-empty-filter">
+                      No changed files match current filters.
+                    </p>
+                  )
                 ) : (
                   groupedVisibleFiles.map((group) => (
                     <div className="review-role-group" key={group.role}>
@@ -1900,62 +1914,77 @@ export function WorkspaceReviewScreen({
               </div>
             </>
           ) : (
-            !loading && (
-              <div className="rev-standby-plate">
+            <div className="rev-standby-plate">
+              {loading ? (
                 <div className="rev-standby-head">
                   <span className="rev-reticle-badge" aria-hidden="true">
                     ⌖
                   </span>
                   <div>
-                    <span className="rev-kicker">
-                      REV-01 //{" "}
-                      {scopeMode === "last_review"
-                        ? "CHECKPOINT CLEAN"
-                        : "WORKING TREE STANDBY"}
-                    </span>
-                    <h2>
-                      {scopeMode === "last_review" &&
-                      (snapshot?.changedFiles.length ?? 0) > 0
-                        ? "No edits since last checkpoint"
-                        : "Working tree is clean"}
-                    </h2>
+                    <span className="rev-kicker">REV-01 // TELEMETRY SCAN</span>
+                    <h2>Scanning working tree…</h2>
                   </div>
                 </div>
-                <p className="rev-muted-copy">
-                  {scopeMode === "last_review" &&
-                  (snapshot?.changedFiles.length ?? 0) > 0
-                    ? "Switch to 01 Working Tree to inspect earlier changes, or open a recent commit below via GitLens Archive Compare."
-                    : "No uncommitted working-tree edits detected. Inspect any recent commit below or return to the editor."}
-                </p>
-                {(commitsSnapshot?.commits.length ?? 0) > 0 && (
-                  <div className="rev-standby-commits">
-                    <span className="rev-kicker">
-                      RECENT COMMITS // ARCHIVE
+              ) : (
+                <>
+                  <div className="rev-standby-head">
+                    <span className="rev-reticle-badge" aria-hidden="true">
+                      ⌖
                     </span>
-                    {commitsSnapshot!.commits.slice(0, 5).map((commit) => (
-                      <div key={commit.sha} className="rev-standby-commit-row">
-                        <div className="rev-standby-commit-info">
-                          <code className="rev-commit-sha">
-                            {commit.shortSha}
-                          </code>
-                          <strong>{commit.subject}</strong>
-                          <span className="rev-commit-age">
-                            {formatRelativeAge(commit.committedAt)}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          className="rev-mini-btn"
-                          onClick={() => handleInspectCommit(commit)}
-                        >
-                          Inspect ↗
-                        </button>
-                      </div>
-                    ))}
+                    <div>
+                      <span className="rev-kicker">
+                        REV-01 //{" "}
+                        {scopeMode === "last_review"
+                          ? "CHECKPOINT CLEAN"
+                          : "WORKING TREE STANDBY"}
+                      </span>
+                      <h2>
+                        {scopeMode === "last_review" &&
+                        (snapshot?.changedFiles.length ?? 0) > 0
+                          ? "No edits since last checkpoint"
+                          : "Working tree is clean"}
+                      </h2>
+                    </div>
                   </div>
-                )}
-              </div>
-            )
+                  <p className="rev-muted-copy">
+                    {scopeMode === "last_review" &&
+                    (snapshot?.changedFiles.length ?? 0) > 0
+                      ? "Switch to 01 Working Tree to inspect earlier changes, or open a recent commit below via GitLens Archive Compare."
+                      : "No uncommitted working-tree edits detected. Inspect any recent commit below or return to the editor."}
+                  </p>
+                  {(commitsSnapshot?.commits.length ?? 0) > 0 && (
+                    <div className="rev-standby-commits">
+                      <span className="rev-kicker">
+                        RECENT COMMITS // ARCHIVE
+                      </span>
+                      {commitsSnapshot!.commits.slice(0, 10).map((commit) => (
+                        <div
+                          key={commit.sha}
+                          className="rev-standby-commit-row"
+                        >
+                          <div className="rev-standby-commit-info">
+                            <code className="rev-commit-sha">
+                              {commit.shortSha}
+                            </code>
+                            <strong>{commit.subject}</strong>
+                            <span className="rev-commit-age">
+                              {formatRelativeAge(commit.committedAt)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="rev-mini-btn"
+                            onClick={() => handleInspectCommit(commit)}
+                          >
+                            Inspect ↗
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           )}
         </div>
 
