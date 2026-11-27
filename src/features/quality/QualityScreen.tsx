@@ -99,7 +99,10 @@ export function QualityScreen({
           ),
       );
   }, [report, filter]);
-  const issue = report?.findings[selected ?? 0];
+  const issue =
+    selected === null
+      ? findings[0]?.finding
+      : findings.find((entry) => entry.index === selected)?.finding;
   const ready =
     capabilities?.providers.filter((provider) => provider.available) ?? [];
   const incomplete = Boolean(
@@ -440,7 +443,9 @@ export function QualityScreen({
                 <p>
                   {report.findings.length
                     ? "No issues match these filters."
-                    : "No issues found by the completed checks. Review coverage before treating this as clean."}
+                    : report.status === "completed"
+                      ? "No issues found by completed checks. Analysis cannot prove the project defect-free."
+                      : "No findings available. Coverage is partial; review warnings before drawing conclusions."}
                 </p>
               )}
             </div>

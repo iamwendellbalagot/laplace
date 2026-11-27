@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Fixed Code Quality filtered inspector selection and partial-empty messaging (`src/features/quality/QualityScreen.tsx`). Filtering no longer shows a different issue than the list; failed/incomplete scans never show clean-scan copy. Verified TypeScript and formatting checks; UI/native-app tests not run.
+
 - In progress: Linked Review's verification card to Code Quality (`src/features/review/WorkspaceReviewScreen.tsx`, `src/App.tsx`). This is navigation only; no quality gate or freshness synchronization is implied. Focused TypeScript check passed; UI/native-app tests not run.
 
 - In progress: Added explicit project-local SARIF 2.1.0 import for analyzers without native adapters (`src-tauri/src/quality.rs`, typed IPC and `QualityScreen.tsx`). Import bounds reports to 8 MiB / 5,000 findings, validates local paths and tool execution, and always labels source version and coverage unverified; it cannot certify resolution. Focused Rust SARIF test passed (9 quality tests total), Clippy and TypeScript checks passed. Native-app/UI tests not run.
