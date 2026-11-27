@@ -1346,6 +1346,11 @@ export function QualityScreen({
           trusted={trusted}
           onClose={() => setSetupOpen(false)}
           onInstall={installTools}
+          onListenProgress={
+            service.listenQualityInstallProgress
+              ? (listener) => service.listenQualityInstallProgress!(listener)
+              : undefined
+          }
         />
       )}
 

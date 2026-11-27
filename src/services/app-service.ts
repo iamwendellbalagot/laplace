@@ -84,6 +84,7 @@ import {
   type QualityCapabilities,
   type QualityDecision,
   type QualityDecisionStatus,
+  type QualityInstallProgressEvent,
   type QualityProgressEvent,
   type QualityRun,
 } from "./contracts";
@@ -114,6 +115,9 @@ export interface AppService {
   ): Promise<QualityRun[]>;
   listenQualityProgress(
     listener: (event: QualityProgressEvent) => void,
+  ): Promise<UnlistenFn>;
+  listenQualityInstallProgress?(
+    listener: (event: QualityInstallProgressEvent) => void,
   ): Promise<UnlistenFn>;
   installQualityTools(providers: string[]): Promise<void>;
   removeQualityTools?(providers: string[]): Promise<void>;
@@ -629,6 +633,15 @@ export class TauriAppService implements AppService {
   ): Promise<UnlistenFn> {
     return listen<QualityProgressEvent>("quality:progress", (event) =>
       listener(event.payload),
+    );
+  }
+
+  listenQualityInstallProgress(
+    listener: (event: QualityInstallProgressEvent) => void,
+  ): Promise<UnlistenFn> {
+    return listen<QualityInstallProgressEvent>(
+      "quality:install-progress",
+      (event) => listener(event.payload),
     );
   }
 

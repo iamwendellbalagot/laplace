@@ -9,6 +9,7 @@ const MAX_REPORT: usize = 8 * 1024 * 1024;
 const MAX_FINDINGS: usize = 5_000;
 const TIME_LIMIT: Duration = Duration::from_secs(120);
 const QUALITY_PROGRESS_EVENT: &str = "quality:progress";
+const QUALITY_INSTALL_PROGRESS_EVENT: &str = "quality:install-progress";
 
 const BIOME_VERSION: &str = "2.6.9";
 const BIOME_URL: &str =
@@ -203,6 +204,18 @@ struct QualityProgressEvent {
     completed_providers: usize,
     total_providers: usize,
     elapsed_ms: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct QualityInstallProgressEvent {
+    operation_id: String,
+    provider_id: String,
+    stage: String,
+    provider_index: usize,
+    total_providers: usize,
+    bytes_downloaded: u64,
+    total_bytes: Option<u64>,
 }
 
 struct TempPathGuard(PathBuf);
@@ -3186,7 +3199,9 @@ fn download_pinned_tool(
     url: &str,
     target: &Path,
     max_bytes: u64,
+    expected_bytes: Option<u64>,
     expected_sha256: &str,
+    mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<(), String> {
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -3252,6 +3267,8 @@ fn download_pinned_tool(
     });
     let mut hasher = Sha256::new();
     let mut total = 0u64;
+    let mut last_emit = Instant::now();
+    on_progress(0, expected_bytes);
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let read = stdout
@@ -3270,7 +3287,12 @@ fn download_pinned_tool(
         hasher.update(&buffer[..read]);
         file.write_all(&buffer[..read])
             .map_err(|_| "Downloaded tool could not be written".to_owned())?;
+        if last_emit.elapsed() >= Duration::from_millis(120) {
+            on_progress(total, expected_bytes);
+            last_emit = Instant::now();
+        }
     }
+    on_progress(total, expected_bytes.or(Some(total)));
     file.flush()
         .map_err(|_| "Downloaded tool could not be finalized".to_owned())?;
     drop(file);
@@ -3323,6 +3345,7 @@ pub(crate) async fn install_quality_tools(
     };
     let providers = request.providers;
     let op = request.operation_id.clone();
+    let app_handle = app.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         fs::create_dir_all(&bin_dir)
             .map_err(|_| "Could not create quality tool directory".to_owned())?;
@@ -3331,15 +3354,44 @@ pub(crate) async fn install_quality_tools(
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700));
         }
-        for id in providers {
-            let Some((_, url, sha256, max_bytes)) = managed_metadata(&id) else {
+        let total_providers = providers.len();
+        let emit_install = |provider_id: &str,
+                            stage: &str,
+                            provider_index: usize,
+                            bytes_downloaded: u64,
+                            total_bytes: Option<u64>| {
+            let _ = app_handle.emit(
+                QUALITY_INSTALL_PROGRESS_EVENT,
+                QualityInstallProgressEvent {
+                    operation_id: op.clone(),
+                    provider_id: provider_id.to_owned(),
+                    stage: stage.to_owned(),
+                    provider_index,
+                    total_providers,
+                    bytes_downloaded,
+                    total_bytes,
+                },
+            );
+        };
+        for (provider_index, id) in providers.iter().enumerate() {
+            let Some((_, url, sha256, max_bytes)) = managed_metadata(id) else {
                 return Err(format!("Unsupported managed quality tool: {id}"));
             };
-            let dest = bin_dir.join(&id);
+            let dest = bin_dir.join(id);
             let partial = bin_dir.join(format!("{id}-{}.partial", crypto_operation_id()));
             let _guard = TempPathGuard(partial.clone());
-            download_pinned_tool(url, &partial, max_bytes + 4096, sha256)?;
+            download_pinned_tool(
+                url,
+                &partial,
+                max_bytes + 4096,
+                Some(max_bytes),
+                sha256,
+                |downloaded, total| {
+                    emit_install(id, "downloading", provider_index, downloaded, total);
+                },
+            )?;
             if id == "ruff" {
+                emit_install(id, "extracting", provider_index, max_bytes, None);
                 let staging = bin_dir.join(format!("ruff-stage-{}", crypto_operation_id()));
                 fs::create_dir_all(&staging)
                     .map_err(|_| "Could not create extraction staging directory".to_owned())?;
@@ -3358,10 +3410,12 @@ pub(crate) async fn install_quality_tools(
                 if !status.success() {
                     return Err("Ruff archive extraction failed".to_owned());
                 }
+                emit_install(id, "finalizing", provider_index, max_bytes, None);
                 let extracted = staging.join("ruff-aarch64-apple-darwin").join("ruff");
                 fs::rename(&extracted, &dest)
                     .map_err(|_| "Could not install extracted Ruff binary".to_owned())?;
             } else {
+                emit_install(id, "finalizing", provider_index, max_bytes, Some(max_bytes));
                 fs::rename(&partial, &dest)
                     .map_err(|_| format!("Could not finalize installed {id} binary"))?;
             }
@@ -3371,6 +3425,13 @@ pub(crate) async fn install_quality_tools(
                 fs::set_permissions(&dest, fs::Permissions::from_mode(0o700))
                     .map_err(|_| format!("Could not set executable permissions on {id}"))?;
             }
+            emit_install(
+                id,
+                "completed",
+                provider_index + 1,
+                max_bytes,
+                Some(max_bytes),
+            );
         }
         Ok(())
     })
@@ -3379,10 +3440,10 @@ pub(crate) async fn install_quality_tools(
         terminal_error(
             "quality_install_failed",
             "Quality tool setup was interrupted.",
-            &op,
+            &request.operation_id,
         )
     })?
-    .map_err(|message| terminal_error("quality_install_failed", &message, &op))
+    .map_err(|message| terminal_error("quality_install_failed", &message, &request.operation_id))
 }
 
 #[tauri::command]

@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { QualityProvider } from "../../services/contracts";
+import type {
+  QualityInstallProgressEvent,
+  QualityProvider,
+} from "../../services/contracts";
 
 interface Props {
   open: boolean;
@@ -7,6 +10,9 @@ interface Props {
   trusted: boolean;
   onClose: () => void;
   onInstall: (providerIds: string[], analyzeAfter: boolean) => Promise<void>;
+  onListenProgress?: (
+    listener: (event: QualityInstallProgressEvent) => void,
+  ) => Promise<() => void>;
 }
 
 function formatSize(bytes?: number | null): string {
@@ -21,6 +27,7 @@ export function QualitySetupModal({
   trusted,
   onClose,
   onInstall,
+  onListenProgress,
 }: Props) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -28,6 +35,8 @@ export function QualitySetupModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [installProgress, setInstallProgress] =
+    useState<QualityInstallProgressEvent | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -35,8 +44,27 @@ export function QualitySetupModal({
         providers.filter((p) => !p.available && p.installable).map((p) => p.id),
       );
       setInstallError(null);
+      setInstallProgress(null);
     }
   }, [open, providers]);
+
+  useEffect(() => {
+    if (!open || !installing || !onListenProgress) return;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void onListenProgress((event) => {
+      if (alive) setInstallProgress(event);
+    })
+      .then((stop) => {
+        if (alive) unlisten = stop;
+        else stop();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [open, installing, onListenProgress]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -62,6 +90,16 @@ export function QualitySetupModal({
     if (installing || selectedIds.length === 0) return;
     setInstalling(true);
     setInstallError(null);
+    setInstallProgress({
+      operationId: "",
+      providerId: selectedIds[0],
+      stage: "downloading",
+      providerIndex: 0,
+      totalProviders: selectedIds.length,
+      bytesDownloaded: 0,
+      totalBytes:
+        installable.find((p) => p.id === selectedIds[0])?.downloadBytes ?? null,
+    });
     try {
       await onInstall(selectedIds, analyzeAfter);
       onClose();
@@ -71,8 +109,23 @@ export function QualitySetupModal({
       );
     } finally {
       setInstalling(false);
+      setInstallProgress(null);
     }
   }
+
+  const totalBytes = installProgress?.totalBytes ?? null;
+  const pct =
+    installProgress?.stage === "downloading" && totalBytes && totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round((installProgress.bytesDownloaded / totalBytes) * 100),
+        )
+      : installProgress?.stage === "completed"
+        ? 100
+        : null;
+  const stageLabel = installProgress
+    ? `${installProgress.stage.toUpperCase()} ${installProgress.providerId.toUpperCase()} (${Math.min(installProgress.providerIndex + 1, installProgress.totalProviders)}/${Math.max(1, installProgress.totalProviders)})`
+    : "PREPARING INSTALL…";
 
   return (
     <dialog
@@ -157,6 +210,39 @@ export function QualitySetupModal({
               ? "Project is trusted. Install & analyze will run checks on saved files after setup."
               : "Project trust is not granted automatically; review and approve project trust separately before analyzing."}
           </p>
+
+          {installing && (
+            <div className="qs-install-progress" role="status">
+              <div className="qs-install-progress-head">
+                <span className="qs-command-footer-copy">
+                  <span className="qs-led is-checking" aria-hidden="true" />
+                  {stageLabel}
+                </span>
+                <span className="qs-install-progress-meta">
+                  {pct !== null && totalBytes
+                    ? `${formatSize(installProgress?.bytesDownloaded)} / ${formatSize(totalBytes)} · ${pct}%`
+                    : installProgress?.stage === "extracting"
+                      ? "Extracting archive…"
+                      : installProgress?.stage === "finalizing"
+                        ? "Verifying SHA-256…"
+                        : "Connecting…"}
+                </span>
+              </div>
+              <div
+                className="qs-install-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={pct ?? undefined}
+                aria-label={stageLabel}
+              >
+                <div
+                  className={`qs-install-fill ${pct === null ? "is-indeterminate" : ""}`}
+                  style={pct !== null ? { width: `${pct}%` } : undefined}
+                />
+              </div>
+            </div>
+          )}
 
           {installError && (
             <p className="security-remediate-notice is-warn" role="alert">

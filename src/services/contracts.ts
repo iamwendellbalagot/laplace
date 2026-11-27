@@ -96,6 +96,16 @@ export interface QualityProgressEvent {
   elapsedMs: number;
 }
 
+export interface QualityInstallProgressEvent {
+  operationId: string;
+  providerId: string;
+  stage: "downloading" | "extracting" | "finalizing" | "completed" | string;
+  providerIndex: number;
+  totalProviders: number;
+  bytesDownloaded: number;
+  totalBytes?: number | null;
+}
+
 export interface PingRequest {
   schemaVersion: number;
   operationId: string;
