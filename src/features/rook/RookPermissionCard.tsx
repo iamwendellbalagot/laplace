@@ -37,6 +37,17 @@ export function RookPermissionCard({
       ? request.timeoutSeconds
       : undefined;
 
+  const choices =
+    request.rememberAllowed === false
+      ? (["once", "deny"] as const)
+      : (["once", "session", "always", "deny"] as const);
+  const choiceLabel = (choice: RookPermissionChoice): string => {
+    if (choice === "deny") return "Deny";
+    if (choice === "once") return "Allow once";
+    if (choice === "session") return "Allow for session";
+    return "Always for project";
+  };
+
   return (
     <section className="permission-card" aria-label="Rook permission request">
       <div className="permission-card-header">
@@ -66,7 +77,7 @@ export function RookPermissionCard({
       )}
       {reason && <p className="permission-card-reason">{reason}</p>}
       <div className="permission-card-actions">
-        {(["once", "session", "deny"] as const).map((choice) => (
+        {choices.map((choice) => (
           <button
             key={choice}
             type="button"
@@ -79,11 +90,7 @@ export function RookPermissionCard({
             }
             onClick={() => onRespond(choice)}
           >
-            {choice === "deny"
-              ? "Deny"
-              : choice === "once"
-                ? "Allow once"
-                : "Allow for session"}
+            {choiceLabel(choice)}
           </button>
         ))}
       </div>

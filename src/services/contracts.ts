@@ -633,7 +633,7 @@ export interface RookEvent {
   sessionId: string;
   message: Record<string, unknown>;
 }
-export type RookPermissionChoice = "once" | "session" | "deny";
+export type RookPermissionChoice = "once" | "session" | "always" | "deny";
 
 export type ContextProvenance = "observed" | "inferred" | "developer_confirmed";
 

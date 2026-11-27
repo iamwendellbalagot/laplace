@@ -1479,11 +1479,11 @@ pub(crate) async fn respond_rook_permission(
         ));
     }
     let choice = match request.choice.as_str() {
-        "once" | "session" | "deny" => request.choice,
+        "once" | "session" | "always" | "deny" => request.choice,
         _ => {
             return Err(terminal_error(
                 "invalid_rook_permission",
-                "Choose once, session, or deny.",
+                "Choose once, session, always, or deny.",
                 &request.operation_id,
             ))
         }
