@@ -17,16 +17,22 @@ export type RookChatTool = {
   status: "running" | "ok" | "error";
 };
 
+export type RookChatSegment =
+  | { kind: "text"; text: string }
+  | { kind: "tools"; tools: RookChatTool[] };
+
 export type RookChatMessage = {
   role: "user" | "assistant";
   text: string;
   runId?: string;
   mode?: RookMode;
   tools?: RookChatTool[];
+  segments?: RookChatSegment[];
   readFiles?: string[];
   touchedFiles?: string[];
   turnUndone?: boolean;
   activeTextStart?: number;
+  activeSegmentTextStart?: number;
   stopReason?: string;
   incomplete?: boolean;
   cancelled?: boolean;

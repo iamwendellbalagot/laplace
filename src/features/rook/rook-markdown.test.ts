@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  appendSegmentTextDelta,
+  completeSegmentText,
   extractReadFileFromToolSummary,
   extractTouchedFileFromToolSummary,
+  finishSegmentTool,
   hasPendingTouchedDiff,
   joinRookTurnText,
+  nextSegmentTextStart,
   parseRookInlineSegments,
   parseRookMarkdown,
+  segmentsForMessage,
+  upsertSegmentTool,
+  type RookTimelineSegment,
 } from "./rook-markdown";
 
 describe("rook-markdown", () => {
@@ -139,5 +146,64 @@ describe("rook-markdown", () => {
         buildTarget: "direct",
       }),
     ).toBe(true);
+  });
+
+  it("interleaves inference text and tool batches chronologically", () => {
+    let segs: RookTimelineSegment[] = [];
+    let start = nextSegmentTextStart(segs);
+    segs = appendSegmentTextDelta(segs, "Inspecting files.", start);
+    segs = completeSegmentText(segs, "Inspecting files.", start);
+    segs = upsertSegmentTool(segs, {
+      id: "t1",
+      name: "read",
+      summary: "package.json",
+      status: "running",
+    });
+    segs = finishSegmentTool(segs, "t1", "ok");
+
+    start = nextSegmentTextStart(segs);
+    segs = appendSegmentTextDelta(segs, "Updating.", start);
+    segs = completeSegmentText(segs, "Updating.", start);
+    segs = upsertSegmentTool(segs, {
+      id: "t2",
+      name: "edit",
+      summary: "package.json",
+      status: "running",
+    });
+    segs = finishSegmentTool(segs, "t2", "ok");
+
+    start = nextSegmentTextStart(segs);
+    segs = completeSegmentText(segs, "Done.", start);
+
+    expect(segs).toEqual([
+      { kind: "text", text: "Inspecting files." },
+      {
+        kind: "tools",
+        tools: [
+          { id: "t1", name: "read", summary: "package.json", status: "ok" },
+        ],
+      },
+      { kind: "text", text: "Updating." },
+      {
+        kind: "tools",
+        tools: [
+          { id: "t2", name: "edit", summary: "package.json", status: "ok" },
+        ],
+      },
+      { kind: "text", text: "Done." },
+    ]);
+
+    expect(
+      segmentsForMessage({
+        text: "Old",
+        tools: [{ id: "o1", name: "read", summary: "a.ts", status: "ok" }],
+      }),
+    ).toEqual([
+      {
+        kind: "tools",
+        tools: [{ id: "o1", name: "read", summary: "a.ts", status: "ok" }],
+      },
+      { kind: "text", text: "Old" },
+    ]);
   });
 });

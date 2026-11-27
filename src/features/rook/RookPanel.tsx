@@ -15,7 +15,7 @@ import {
   formatFailureContextExcerpt,
   serializeRookContextChips,
 } from "../runs/stack-trace";
-import { hasPendingTouchedDiff } from "./rook-markdown";
+import { hasPendingTouchedDiff, segmentsForMessage } from "./rook-markdown";
 import { RookMarkdown } from "./RookMarkdown";
 import { RookPermissionCard } from "./RookPermissionCard";
 
@@ -1003,61 +1003,83 @@ export function RookPanel({
                     </div>
                   )}
 
-                  {message.tools && message.tools.length > 0 && (
-                    <div className="rook-tool-trace">
-                      {message.tools.map((tool) => (
-                        <div
-                          className={`rook-tool-activity rook-tool-${tool.status}`}
-                          key={tool.id}
-                        >
-                          <span aria-hidden="true">
-                            {tool.status === "running"
-                              ? "◌"
-                              : tool.status === "ok"
-                                ? "✓"
-                                : variant === "docked"
-                                  ? "✗"
-                                  : "!"}
-                          </span>
-                          <span>
-                            {variant === "docked"
-                              ? (tool.name ?? "tool")
-                              : (tool.name ?? "tool").replaceAll("_", " ")}
-                          </span>
-                          <span>{tool.summary ?? ""}</span>
-                          <span>
-                            {variant === "docked"
-                              ? tool.status === "running"
-                                ? "…"
-                                : tool.status === "ok"
-                                  ? "ok"
-                                  : "err"
-                              : tool.status === "running"
-                                ? "Checking"
-                                : tool.status === "ok"
-                                  ? "Done"
-                                  : "Failed"}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {message.text ? (
-                    <RookMarkdown
-                      text={message.text}
-                      projectPath={activeProject.path}
-                      onOpenFileRef={(relPath, line, column) =>
-                        onJumpToLocation?.(relPath, line ?? 1, column)
-                      }
-                      onPreviewPatch={onPreviewRookPatch}
-                    />
-                  ) : message.role === "assistant" &&
-                    message.runId === runId ? (
-                    <p className="rook-thinking">
-                      {rookCancelling ? "Stopping…" : "Thinking…"}
-                    </p>
-                  ) : null}
+                  {(() => {
+                    const timeline = segmentsForMessage(message);
+                    const trailingIsText =
+                      timeline.at(-1)?.kind === "text" &&
+                      Boolean(
+                        (timeline.at(-1) as { kind: "text"; text: string })
+                          .text,
+                      );
+                    return (
+                      <>
+                        {timeline.map((segment, segIndex) =>
+                          segment.kind === "tools" ? (
+                            <div
+                              className="rook-tool-trace"
+                              key={`tools-${segIndex}`}
+                            >
+                              {segment.tools.map((tool) => (
+                                <div
+                                  className={`rook-tool-activity rook-tool-${tool.status}`}
+                                  key={tool.id}
+                                >
+                                  <span aria-hidden="true">
+                                    {tool.status === "running"
+                                      ? "◌"
+                                      : tool.status === "ok"
+                                        ? "✓"
+                                        : variant === "docked"
+                                          ? "✗"
+                                          : "!"}
+                                  </span>
+                                  <span>
+                                    {variant === "docked"
+                                      ? (tool.name ?? "tool")
+                                      : (tool.name ?? "tool").replaceAll(
+                                          "_",
+                                          " ",
+                                        )}
+                                  </span>
+                                  <span>{tool.summary ?? ""}</span>
+                                  <span>
+                                    {variant === "docked"
+                                      ? tool.status === "running"
+                                        ? "…"
+                                        : tool.status === "ok"
+                                          ? "ok"
+                                          : "err"
+                                      : tool.status === "running"
+                                        ? "Checking"
+                                        : tool.status === "ok"
+                                          ? "Done"
+                                          : "Failed"}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <RookMarkdown
+                              key={`text-${segIndex}`}
+                              text={segment.text}
+                              projectPath={activeProject.path}
+                              onOpenFileRef={(relPath, line, column) =>
+                                onJumpToLocation?.(relPath, line ?? 1, column)
+                              }
+                              onPreviewPatch={onPreviewRookPatch}
+                            />
+                          ),
+                        )}
+                        {message.role === "assistant" &&
+                          message.runId === runId &&
+                          !trailingIsText && (
+                            <p className="rook-thinking">
+                              {rookCancelling ? "Stopping…" : "Thinking…"}
+                            </p>
+                          )}
+                      </>
+                    );
+                  })()}
 
                   {message.role === "assistant" && message.incomplete && (
                     <p className="rook-incomplete" role="status">

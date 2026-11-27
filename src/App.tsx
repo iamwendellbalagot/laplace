@@ -80,9 +80,14 @@ import {
 import { ProjectPulseHome } from "./features/home/ProjectPulseHome";
 import { WorkspaceReviewScreen } from "./features/review/WorkspaceReviewScreen";
 import {
+  appendSegmentTextDelta,
+  completeSegmentText,
   extractReadFileFromToolSummary,
   extractTouchedFileFromToolSummary,
+  finishSegmentTool,
   joinRookTurnText,
+  nextSegmentTextStart,
+  upsertSegmentTool,
 } from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { SecurityScreen } from "./features/security/SecurityScreen";
@@ -1585,13 +1590,16 @@ export function App({ service, browserPreview = false }: AppProps) {
       if (listing && rookProjectId.current === projectId) {
         setProjectEntries(listing.entries, listing.truncated);
       }
-      const [latestExecutions, latestRecipes] = await Promise.all([
-        service.listExecutions(projectId).catch(() => undefined),
-        service.listProjectRecipes(projectId).catch(() => undefined),
-      ]);
+      const [latestExecutions, latestRecipes, latestGitStatus] =
+        await Promise.all([
+          service.listExecutions(projectId).catch(() => undefined),
+          service.listProjectRecipes(projectId).catch(() => undefined),
+          service.gitStatus(projectId).catch(() => undefined),
+        ]);
       if (rookProjectId.current === projectId) {
         if (latestExecutions) setExecutions(latestExecutions);
         if (latestRecipes) setProjectRecipes(latestRecipes);
+        if (latestGitStatus) setEditorGitStatus(latestGitStatus);
       }
       bumpSyncVersion();
       void refreshWorkspacePulse(projectId);
@@ -1688,7 +1696,11 @@ export function App({ service, browserPreview = false }: AppProps) {
             ) {
               return items.map((m) =>
                 m.role === "assistant" && m.runId === runId
-                  ? { ...m, activeTextStart: (m.text ?? "").length }
+                  ? {
+                      ...m,
+                      activeTextStart: (m.text ?? "").length,
+                      activeSegmentTextStart: nextSegmentTextStart(m.segments),
+                    }
                   : m,
               );
             }
@@ -1704,8 +1716,10 @@ export function App({ service, browserPreview = false }: AppProps) {
                 runId,
                 mode: rookModeRef.current,
                 tools: [],
+                segments: [],
                 touchedFiles: [],
                 activeTextStart: 0,
+                activeSegmentTextStart: 0,
                 planOnly: Boolean(pendingPlan),
                 planOriginalPrompt: pendingPlan?.prompt,
                 planOriginalContext: pendingPlan?.context,
@@ -1719,19 +1733,21 @@ export function App({ service, browserPreview = false }: AppProps) {
           typeof agentEvent.summary === "string"
         ) {
           rookToolNamesRef.current.set(agentEvent.id, agentEvent.name);
+          const startedTool = {
+            id: agentEvent.id as string,
+            name: agentEvent.name as string,
+            summary: agentEvent.summary as string,
+            status: "running" as const,
+          };
           updateAssistant(runId, (message) => ({
             ...message,
             tools: [
               ...(message.tools ?? []).filter(
                 (tool) => tool.id !== agentEvent.id,
               ),
-              {
-                id: agentEvent.id as string,
-                name: agentEvent.name as string,
-                summary: agentEvent.summary as string,
-                status: "running",
-              },
+              startedTool,
             ],
+            segments: upsertSegmentTool(message.segments, startedTool),
           }));
         } else if (
           agentEvent?.type === "tool_finished" &&
@@ -1771,14 +1787,20 @@ export function App({ service, browserPreview = false }: AppProps) {
                   new Set([...(message.touchedFiles ?? []), touchedPath]),
                 )
               : message.touchedFiles;
+            const nextStatus = agentEvent.status as "ok" | "error";
             return {
               ...message,
               readFiles,
               touchedFiles,
               tools: (message.tools ?? []).map((tool) =>
                 tool.id === agentEvent.id
-                  ? { ...tool, status: agentEvent.status as "ok" | "error" }
+                  ? { ...tool, status: nextStatus }
                   : tool,
+              ),
+              segments: finishSegmentTool(
+                message.segments,
+                agentEvent.id as string,
+                nextStatus,
               ),
             };
           });
@@ -1803,6 +1825,11 @@ export function App({ service, browserPreview = false }: AppProps) {
                 currentText.length === start
                   ? joinRookTurnText(currentText, agentEvent.text as string)
                   : currentText + (agentEvent.text as string),
+              segments: appendSegmentTextDelta(
+                message.segments,
+                agentEvent.text as string,
+                message.activeSegmentTextStart,
+              ),
             };
           });
         } else if (
@@ -1820,7 +1847,13 @@ export function App({ service, browserPreview = false }: AppProps) {
                 ),
                 agentEvent.text as string,
               ),
+              segments: completeSegmentText(
+                message.segments,
+                agentEvent.text as string,
+                message.activeSegmentTextStart,
+              ),
               activeTextStart: undefined,
+              activeSegmentTextStart: undefined,
               stopReason:
                 typeof agentEvent.stopReason === "string"
                   ? agentEvent.stopReason

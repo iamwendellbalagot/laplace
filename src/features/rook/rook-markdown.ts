@@ -290,3 +290,122 @@ export function hasPendingTouchedDiff(
   const dirtySet = new Set(dirty);
   return touchedFiles.some((file) => dirtySet.has(file));
 }
+
+export type RookSegmentTool = {
+  id: string;
+  name: string;
+  summary: string;
+  status: "running" | "ok" | "error";
+};
+
+export type RookTimelineSegment =
+  | { kind: "text"; text: string }
+  | { kind: "tools"; tools: RookSegmentTool[] };
+
+export function nextSegmentTextStart(
+  segments: readonly RookTimelineSegment[] | undefined,
+): number {
+  const last = segments?.at(-1);
+  return last?.kind === "text" ? last.text.length : 0;
+}
+
+export function appendSegmentTextDelta(
+  segments: readonly RookTimelineSegment[] | undefined,
+  delta: string,
+  activeSegmentTextStart: number | undefined,
+): RookTimelineSegment[] {
+  const next = [...(segments ?? [])];
+  if (!delta) return next;
+  const last = next.at(-1);
+  if (last?.kind === "text") {
+    const start = activeSegmentTextStart ?? last.text.length;
+    next[next.length - 1] = {
+      kind: "text",
+      text:
+        last.text.length === start
+          ? joinRookTurnText(last.text, delta)
+          : last.text + delta,
+    };
+  } else {
+    next.push({ kind: "text", text: delta });
+  }
+  return next;
+}
+
+export function completeSegmentText(
+  segments: readonly RookTimelineSegment[] | undefined,
+  text: string,
+  activeSegmentTextStart: number | undefined,
+): RookTimelineSegment[] {
+  const next = [...(segments ?? [])];
+  const last = next.at(-1);
+  if (last?.kind === "text") {
+    const start = activeSegmentTextStart ?? last.text.length;
+    const completed = joinRookTurnText(last.text.slice(0, start), text);
+    if (completed) {
+      next[next.length - 1] = { kind: "text", text: completed };
+    } else {
+      next.pop();
+    }
+  } else if (text) {
+    next.push({ kind: "text", text });
+  }
+  return next;
+}
+
+export function upsertSegmentTool(
+  segments: readonly RookTimelineSegment[] | undefined,
+  tool: RookSegmentTool,
+): RookTimelineSegment[] {
+  const next = [...(segments ?? [])];
+  for (let i = 0; i < next.length; i++) {
+    const seg = next[i]!;
+    if (seg.kind === "tools" && seg.tools.some((t) => t.id === tool.id)) {
+      next[i] = {
+        kind: "tools",
+        tools: seg.tools.map((t) => (t.id === tool.id ? tool : t)),
+      };
+      return next;
+    }
+  }
+  const last = next.at(-1);
+  if (last?.kind === "tools") {
+    next[next.length - 1] = { kind: "tools", tools: [...last.tools, tool] };
+  } else {
+    next.push({ kind: "tools", tools: [tool] });
+  }
+  return next;
+}
+
+export function finishSegmentTool(
+  segments: readonly RookTimelineSegment[] | undefined,
+  id: string,
+  status: "ok" | "error",
+): RookTimelineSegment[] {
+  return (segments ?? []).map((seg) =>
+    seg.kind === "tools"
+      ? {
+          kind: "tools",
+          tools: seg.tools.map((t) => (t.id === id ? { ...t, status } : t)),
+        }
+      : seg,
+  );
+}
+
+export function segmentsForMessage(message: {
+  text?: string;
+  tools?: readonly RookSegmentTool[];
+  segments?: readonly RookTimelineSegment[];
+}): RookTimelineSegment[] {
+  if (message.segments && message.segments.length > 0) {
+    return [...message.segments];
+  }
+  const fallback: RookTimelineSegment[] = [];
+  if (message.tools && message.tools.length > 0) {
+    fallback.push({ kind: "tools", tools: [...message.tools] });
+  }
+  if (message.text) {
+    fallback.push({ kind: "text", text: message.text });
+  }
+  return fallback;
+}
