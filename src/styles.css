@@ -11166,6 +11166,28 @@ dialog.anime-modal::backdrop {
   gap: 8px;
 }
 
+.security-cta-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.security-cta-reason {
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 48%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--amber) 9%, var(--canvas));
+  color: var(--amber);
+  font: 600 10.5px/1.2 var(--mono);
+  white-space: nowrap;
+}
+
+.security-cta-reason.is-checking {
+  border-color: color-mix(in srgb, var(--cyan) 44%, var(--border));
+  background: color-mix(in srgb, var(--cyan) 7%, var(--canvas));
+  color: var(--cyan);
+}
+
 .security-runtime-toggle {
   min-height: 30px;
   padding: 0 10px;
@@ -11221,6 +11243,10 @@ dialog.anime-modal::backdrop {
   background: var(--canvas);
   color: var(--text);
   font: 12px/1.3 var(--mono);
+}
+
+.security-pr-field input.is-missing {
+  border-color: var(--amber);
 }
 
 .security-pr-arrow {

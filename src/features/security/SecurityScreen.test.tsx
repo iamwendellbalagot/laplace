@@ -123,11 +123,10 @@ function makeService(overrides: Partial<AppService> = {}): AppService {
 }
 
 describe("SecurityScreen", () => {
-  it("renders a single trust gate action on untrusted projects", async () => {
-    const onTrustWorkspace = vi.fn(async () => undefined);
+  it("scans without requiring workspace trust and shows inline reason when Run scan is disabled", async () => {
     const service = makeService({
       getSecurityCapabilities: vi.fn(async () =>
-        makeCapabilities({ trustRequired: true }),
+        makeCapabilities({ databaseAvailable: false }),
       ),
     });
 
@@ -135,19 +134,18 @@ describe("SecurityScreen", () => {
       <SecurityScreen
         service={service}
         project={sampleProject}
-        workspaceTrusted={false}
-        onTrustWorkspace={onTrustWorkspace}
         browserPreview={false}
       />,
     );
 
     expect(
-      await screen.findByText(/Trust required for local scanning/i),
+      await screen.findByText(/Download offline vulnerability database/i),
     ).toBeInTheDocument();
-    const trustButton = screen.getByRole("button", { name: "Trust project" });
-    fireEvent.click(trustButton);
-    await waitFor(() => expect(onTrustWorkspace).toHaveBeenCalledTimes(1));
+    expect(
+      screen.queryByRole("button", { name: /Trust project/i }),
+    ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Run scan/i })).toBeDisabled();
+    expect(screen.getByText("Download Vuln DB")).toBeInTheDocument();
   });
 
   it("supports master-detail inspection, filtering, verification, and Deep Review tab", async () => {
@@ -161,7 +159,6 @@ describe("SecurityScreen", () => {
       <SecurityScreen
         service={service}
         project={sampleProject}
-        workspaceTrusted={true}
         browserPreview={false}
       />,
     );

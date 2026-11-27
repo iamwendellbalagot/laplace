@@ -3407,15 +3407,6 @@ export function App({ service, browserPreview = false }: AppProps) {
       <SecurityScreen
         service={service}
         project={activeProject ?? null}
-        workspaceTrusted={workspaceTrusted}
-        onTrustWorkspace={
-          activeProject
-            ? async () => {
-                await service.trustWorkspace(activeProject.id);
-                setWorkspaceTrusted(true);
-              }
-            : undefined
-        }
         browserPreview={browserPreview}
       />
     );

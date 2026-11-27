@@ -160,6 +160,36 @@ fn hash_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+type AssetHashEntry = (u64, Option<std::time::SystemTime>, String);
+
+fn verify_pinned_asset(path: &Path, expected_sha256: &str) -> bool {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, AssetHashEntry>>> =
+        std::sync::OnceLock::new();
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    let key_len = metadata.len();
+    let key_modified = metadata.modified().ok();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((len, modified, digest)) = guard.get(path) {
+            if *len == key_len && *modified == key_modified {
+                return digest == expected_sha256;
+            }
+        }
+    }
+    let Ok(digest) = hash_file(path) else {
+        return false;
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(path.to_path_buf(), (key_len, key_modified, digest.clone()));
+    }
+    digest == expected_sha256
+}
+
 fn download_with_curl(url: &str, target: &Path, max_bytes: u64) -> Result<(), String> {
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -1094,13 +1124,10 @@ fn execute_scan(
     })
 }
 
-async fn check_workspace_trust(
-    app: &tauri::AppHandle,
-    database: &DomainDatabase,
-    trusted: &TrustedWorkspaces,
+fn resolve_security_project(
     project_id: &str,
     operation_id: &str,
-) -> Result<(PathBuf, String, bool), IpcError> {
+) -> Result<(PathBuf, String), IpcError> {
     let project_root = fs::canonicalize(project_id).map_err(|_| {
         terminal_error(
             "workspace_unavailable",
@@ -1116,54 +1143,6 @@ async fn check_workspace_trust(
         ));
     }
     let canonical_project = project_root.to_string_lossy().into_owned();
-    let mut is_trusted = trusted.contains(&project_root)?;
-    if !is_trusted {
-        let pool = open_domain_database(app, database).await?;
-        let row = sqlx::query("SELECT project_id FROM trusted_workspaces WHERE project_id = ?")
-            .bind(&canonical_project)
-            .fetch_optional(&pool)
-            .await
-            .map_err(|_| {
-                terminal_error(
-                    "trust_read_failed",
-                    "Workspace trust could not be checked.",
-                    operation_id,
-                )
-            })?;
-        is_trusted = row.is_some();
-        if is_trusted {
-            trusted
-                .0
-                .lock()
-                .map_err(|_| {
-                    terminal_error(
-                        "trust_unavailable",
-                        "Workspace trust is temporarily unavailable.",
-                        operation_id,
-                    )
-                })?
-                .insert(canonical_project.clone());
-        }
-    }
-    Ok((project_root, canonical_project, is_trusted))
-}
-
-async fn require_trusted_project(
-    app: &tauri::AppHandle,
-    database: &DomainDatabase,
-    trusted: &TrustedWorkspaces,
-    project_id: &str,
-    operation_id: &str,
-) -> Result<(PathBuf, String), IpcError> {
-    let (project_root, canonical_project, is_trusted) =
-        check_workspace_trust(app, database, trusted, project_id, operation_id).await?;
-    if !is_trusted {
-        return Err(terminal_error(
-            "workspace_not_trusted",
-            "Trust this project before running or reading local security scans.",
-            operation_id,
-        ));
-    }
     Ok((project_root, canonical_project))
 }
 
@@ -1263,7 +1242,6 @@ async fn persist_security_scan(
 pub(crate) async fn start_security_scan(
     app: tauri::AppHandle,
     database: tauri::State<'_, DomainDatabase>,
-    trusted: tauri::State<'_, TrustedWorkspaces>,
     request: SecurityScanRequest,
 ) -> Result<SecurityScanResponse, IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION
@@ -1279,14 +1257,8 @@ pub(crate) async fn start_security_scan(
             &request.operation_id,
         ));
     }
-    let (project_root, canonical_project) = require_trusted_project(
-        &app,
-        &database,
-        &trusted,
-        &request.project_id,
-        &request.operation_id,
-    )
-    .await?;
+    let (project_root, canonical_project) =
+        resolve_security_project(&request.project_id, &request.operation_id)?;
 
     let resource_root = app.path().resource_dir().unwrap_or_default();
     let security_root = app
@@ -1295,14 +1267,10 @@ pub(crate) async fn start_security_scan(
         .unwrap_or_default()
         .join("security");
     let rules_path = resource_root.join("security").join("rules.yaml");
-    if hash_file(&pinned_asset_path(&security_root, "opengrep"))
-        .ok()
-        .as_deref()
-        != Some(OPENGREP_SHA256)
-        || hash_file(&pinned_asset_path(&security_root, "trivy"))
-            .ok()
-            .as_deref()
-            != Some(TRIVY_SHA256)
+    if !verify_pinned_asset(
+        &pinned_asset_path(&security_root, "opengrep"),
+        OPENGREP_SHA256,
+    ) || !verify_pinned_asset(&pinned_asset_path(&security_root, "trivy"), TRIVY_SHA256)
         || count_original_rules(&rules_path) == 0
         || !security_root.join("trivy-cache/db/trivy.db").is_file()
         || !security_root.join("trivy-cache/db/metadata.json").is_file()
@@ -1376,7 +1344,6 @@ pub(crate) async fn start_security_scan(
 pub(crate) async fn list_security_scans(
     app: tauri::AppHandle,
     database: tauri::State<'_, DomainDatabase>,
-    trusted: tauri::State<'_, TrustedWorkspaces>,
     request: SecurityCapabilitiesRequest,
 ) -> Result<Vec<SecurityScanResponse>, IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
@@ -1387,14 +1354,8 @@ pub(crate) async fn list_security_scans(
             &request.operation_id,
         ));
     }
-    let (_, canonical_project) = require_trusted_project(
-        &app,
-        &database,
-        &trusted,
-        &request.project_id,
-        &request.operation_id,
-    )
-    .await?;
+    let (_, canonical_project) =
+        resolve_security_project(&request.project_id, &request.operation_id)?;
     let pool = open_domain_database(&app, &database).await?;
     let rows = sqlx::query(
         r#"
@@ -1519,7 +1480,6 @@ pub(crate) async fn list_security_scans(
 pub(crate) async fn save_security_review_state(
     app: tauri::AppHandle,
     database: tauri::State<'_, DomainDatabase>,
-    trusted: tauri::State<'_, TrustedWorkspaces>,
     request: SecurityReviewSaveRequest,
 ) -> Result<(), IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION
@@ -1575,14 +1535,8 @@ pub(crate) async fn save_security_review_state(
             &request.operation_id,
         ));
     }
-    let (_, canonical_project) = require_trusted_project(
-        &app,
-        &database,
-        &trusted,
-        &request.project_id,
-        &request.operation_id,
-    )
-    .await?;
+    let (_, canonical_project) =
+        resolve_security_project(&request.project_id, &request.operation_id)?;
     let pool = open_domain_database(&app, &database).await?;
     let review_json =
         serde_json::to_string(&request.review_findings).unwrap_or_else(|_| "[]".to_owned());
@@ -1992,8 +1946,6 @@ pub(crate) async fn download_security_database(
 #[tauri::command]
 pub(crate) async fn get_security_capabilities(
     app: tauri::AppHandle,
-    database: tauri::State<'_, DomainDatabase>,
-    trusted: tauri::State<'_, TrustedWorkspaces>,
     request: SecurityCapabilitiesRequest,
 ) -> Result<SecurityCapabilities, IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
@@ -2004,59 +1956,59 @@ pub(crate) async fn get_security_capabilities(
             &request.operation_id,
         ));
     }
-    let (project, _, is_trusted) = check_workspace_trust(
-        &app,
-        &database,
-        &trusted,
-        &request.project_id,
-        &request.operation_id,
-    )
-    .await?;
+    let (project, _) = resolve_security_project(&request.project_id, &request.operation_id)?;
+    let operation_id = request.operation_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let resource_root = app.path().resource_dir().unwrap_or_default();
+        let security_root = app
+            .path()
+            .app_data_dir()
+            .unwrap_or_default()
+            .join("security");
+        let runtime_dir = security_root.join("runtime");
+        let opengrep_path = pinned_asset_path(&security_root, "opengrep");
+        let trivy_path = pinned_asset_path(&security_root, "trivy");
+        let rules_path = resource_root.join("security").join("rules.yaml");
+        let rules_count = count_original_rules(&rules_path);
+        let database_path = security_root.join("trivy-cache").join("db");
+        let (rook_available, rook_reason) =
+            match rook_runtime::resolve_rook_runtime_for_launch(&app, &operation_id) {
+                Ok(_) => (true, None),
+                Err(error) => (false, Some(error.message)),
+            };
+        let branch_info = snapshot::list_git_branches(&project);
 
-    let resource_root = app.path().resource_dir().unwrap_or_default();
-    let security_root = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_default()
-        .join("security");
-    let runtime_dir = security_root.join("runtime");
-    let opengrep_path = pinned_asset_path(&security_root, "opengrep");
-    let trivy_path = pinned_asset_path(&security_root, "trivy");
-    let rules_path = resource_root.join("security").join("rules.yaml");
-    let rules_count = count_original_rules(&rules_path);
-    let database_path = security_root.join("trivy-cache").join("db");
-    let (rook_available, rook_reason) =
-        match rook_runtime::resolve_rook_runtime_for_launch(&app, &request.operation_id) {
-            Ok(_) => (true, None),
-            Err(error) => (false, Some(error.message)),
-        };
-    let branch_info = snapshot::list_git_branches(&project);
-
-    Ok(SecurityCapabilities {
-        opengrep: engine_capability(
-            "opengrep",
-            hash_file(&opengrep_path).ok().as_deref() == Some(OPENGREP_SHA256),
-        ),
-        trivy: engine_capability(
-            "trivy",
-            hash_file(&trivy_path).ok().as_deref() == Some(TRIVY_SHA256),
-        ),
-        platform_supported: cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        rules_available: rules_count > 0,
-        rules_count,
-        opengrep_license_available: runtime_dir.join("OPENGREP-LICENSE").is_file(),
-        trivy_license_available: runtime_dir.join("TRIVY-LICENSE").is_file(),
-        database_available: database_path.join("trivy.db").is_file()
-            && database_path.join("metadata.json").is_file(),
-        rook_available,
-        rook_reason,
-        rook_isolation_enforced: true,
-        git_branch: branch_info.current_branch,
-        git_branches: branch_info.branches,
-        default_target_branch: branch_info.default_target_branch,
-        network_required: false,
-        trust_required: !is_trusted,
+        Ok(SecurityCapabilities {
+            opengrep: engine_capability(
+                "opengrep",
+                verify_pinned_asset(&opengrep_path, OPENGREP_SHA256),
+            ),
+            trivy: engine_capability("trivy", verify_pinned_asset(&trivy_path, TRIVY_SHA256)),
+            platform_supported: cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            rules_available: rules_count > 0,
+            rules_count,
+            opengrep_license_available: runtime_dir.join("OPENGREP-LICENSE").is_file(),
+            trivy_license_available: runtime_dir.join("TRIVY-LICENSE").is_file(),
+            database_available: database_path.join("trivy.db").is_file()
+                && database_path.join("metadata.json").is_file(),
+            rook_available,
+            rook_reason,
+            rook_isolation_enforced: true,
+            git_branch: branch_info.current_branch,
+            git_branches: branch_info.branches,
+            default_target_branch: branch_info.default_target_branch,
+            network_required: false,
+            trust_required: false,
+        })
     })
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "security_capabilities_interrupted",
+            "Security runtime status could not be checked.",
+            &request.operation_id,
+        )
+    })?
 }
 
 #[cfg(test)]

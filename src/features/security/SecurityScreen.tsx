@@ -78,39 +78,95 @@ const SEVERITY_PILLS: Array<{
   { id: "unknown", label: "Unrated" },
 ];
 
+const capabilitiesCache = new WeakMap<
+  AppService,
+  Map<string, SecurityCapabilities>
+>();
+const scansCache = new WeakMap<AppService, Map<string, SecurityScanRecord[]>>();
+
+function getCachedCapabilities(
+  service: AppService,
+  projectId: string | undefined,
+): SecurityCapabilities | null {
+  if (!projectId) return null;
+  return capabilitiesCache.get(service)?.get(projectId) ?? null;
+}
+
+function setCachedCapabilities(
+  service: AppService,
+  projectId: string,
+  value: SecurityCapabilities,
+) {
+  let map = capabilitiesCache.get(service);
+  if (!map) {
+    map = new Map();
+    capabilitiesCache.set(service, map);
+  }
+  map.set(projectId, value);
+}
+
+function getCachedScans(
+  service: AppService,
+  projectId: string | undefined,
+): SecurityScanRecord[] {
+  if (!projectId) return [];
+  return scansCache.get(service)?.get(projectId) ?? [];
+}
+
+function setCachedScans(
+  service: AppService,
+  projectId: string,
+  value: SecurityScanRecord[],
+) {
+  let map = scansCache.get(service);
+  if (!map) {
+    map = new Map();
+    scansCache.set(service, map);
+  }
+  map.set(projectId, value);
+}
+
 interface SecurityScreenProps {
   service: AppService;
   project: ProjectSummary | null;
-  workspaceTrusted: boolean;
-  onTrustWorkspace?: () => Promise<void>;
   browserPreview: boolean;
 }
 
 export function SecurityScreen({
   service,
   project,
-  workspaceTrusted,
-  onTrustWorkspace,
   browserPreview,
 }: SecurityScreenProps) {
   const baseId = useId();
+  const initialCaps = browserPreview
+    ? null
+    : getCachedCapabilities(service, project?.id);
+  const initialScans = browserPreview
+    ? []
+    : getCachedScans(service, project?.id);
   const [scope, setScope] = useState<SecurityScanScope>("full");
-  const [prTargetRef, setPrTargetRef] = useState("");
+  const [prTargetRef, setPrTargetRef] = useState(
+    () => initialCaps?.defaultTargetBranch ?? "",
+  );
   const [prHeadRef, setPrHeadRef] = useState("HEAD");
   const [capabilities, setCapabilities] = useState<SecurityCapabilities | null>(
-    null,
+    initialCaps,
   );
   const [capabilityError, setCapabilityError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(
+    Boolean(project && !browserPreview && !initialCaps),
+  );
   const [setupAction, setSetupAction] = useState<
-    "scanners" | "database" | "trust" | null
+    "scanners" | "database" | null
   >(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [capabilityRevision, setCapabilityRevision] = useState(0);
   const [runtimeDrawerOpen, setRuntimeDrawerOpen] = useState(false);
 
-  const [scans, setScans] = useState<SecurityScanRecord[]>([]);
-  const [activeScanId, setActiveScanId] = useState<string | null>(null);
+  const [scans, setScans] = useState<SecurityScanRecord[]>(initialScans);
+  const [activeScanId, setActiveScanId] = useState<string | null>(
+    initialScans[0]?.scanId ?? null,
+  );
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -164,12 +220,19 @@ export function SecurityScreen({
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const cached = getCachedCapabilities(service, project.id);
+    if (cached && capabilityRevision === 0) {
+      setCapabilities(cached);
+      setLoading(false);
+    } else {
+      setLoading(!cached);
+    }
     setCapabilityError(null);
     void service
       .getSecurityCapabilities(project.id)
       .then((result) => {
         if (!current) return;
+        setCachedCapabilities(service, project.id, result);
         setCapabilities(result);
         setPrTargetRef((existing) =>
           existing.trim() ? existing : (result.defaultTargetBranch ?? ""),
@@ -190,19 +253,29 @@ export function SecurityScreen({
     return () => {
       current = false;
     };
-  }, [browserPreview, capabilityRevision, project, service, workspaceTrusted]);
+  }, [browserPreview, capabilityRevision, project, service]);
 
   useEffect(() => {
     let current = true;
-    if (!project || browserPreview || !workspaceTrusted) {
+    if (!project || browserPreview) {
       setScans([]);
       setActiveScanId(null);
       return;
+    }
+    const cached = getCachedScans(service, project.id);
+    if (cached.length > 0) {
+      setScans(cached);
+      setActiveScanId((prev) =>
+        prev && cached.some((item) => item.scanId === prev)
+          ? prev
+          : (cached[0]?.scanId ?? null),
+      );
     }
     void service
       .listSecurityScans(project.id)
       .then((history) => {
         if (!current) return;
+        setCachedScans(service, project.id, history);
         setScans(history);
         setActiveScanId((prev) =>
           prev && history.some((item) => item.scanId === prev)
@@ -211,12 +284,12 @@ export function SecurityScreen({
         );
       })
       .catch(() => {
-        if (current) setScans([]);
+        if (current && cached.length === 0) setScans([]);
       });
     return () => {
       current = false;
     };
-  }, [browserPreview, project, service, workspaceTrusted]);
+  }, [browserPreview, project, service]);
 
   const activeScan = useMemo(
     () =>
@@ -355,34 +428,55 @@ export function SecurityScreen({
   );
   const scopeNeedsGit = scope !== "full";
   const prNeedsTarget = scope === "pull_request" && !prTargetRef.trim();
-  const needsTrust = Boolean(
-    project &&
-      !browserPreview &&
-      (!workspaceTrusted || capabilities?.trustRequired === true),
-  );
 
   const gateBlockReason = browserPreview
     ? "Security scans require the native desktop runtime."
     : !project
       ? "Open a project to prepare a security scan."
-      : needsTrust
-        ? "Trust this project before launching local scanners."
+      : capabilities && !capabilities.platformSupported
+        ? "Verified scanner setup is currently available only on Apple Silicon macOS."
+        : scannersMissing
+          ? "Pinned Opengrep 2.0.0 and Trivy 0.76.2 binaries are not installed yet."
+          : capabilities && !capabilities.rulesAvailable
+            ? "The reviewed Laplace security rule pack is missing."
+            : capabilities && !capabilities.databaseAvailable
+              ? "The offline Trivy vulnerability database has not been downloaded."
+              : scopeNeedsGit && !project.isGitRepository
+                ? "This scan scope requires a Git repository."
+                : prNeedsTarget
+                  ? "Enter a target branch before running a Pull Request scan."
+                  : null;
+
+  const ctaBlockedHint = browserPreview
+    ? "Desktop only"
+    : !project
+      ? "Open a project"
+      : loading && !capabilities
+        ? "Checking runtimes…"
         : capabilities && !capabilities.platformSupported
-          ? "Verified scanner setup is currently available only on Apple Silicon macOS."
+          ? "macOS ARM64 only"
           : scannersMissing
-            ? "Pinned Opengrep 2.0.0 and Trivy 0.76.2 binaries are not installed yet."
+            ? "Install tools first"
             : capabilities && !capabilities.rulesAvailable
-              ? "The reviewed Laplace security rule pack is missing."
+              ? "Rules missing"
               : capabilities && !capabilities.databaseAvailable
-                ? "The offline Trivy vulnerability database has not been downloaded."
+                ? "Download Vuln DB"
                 : scopeNeedsGit && !project.isGitRepository
-                  ? "This scan scope requires a Git repository."
+                  ? "Git required"
                   : prNeedsTarget
-                    ? "Enter a target branch before running a Pull Request scan."
-                    : null;
+                    ? "Enter target branch"
+                    : setupAction === "scanners"
+                      ? "Installing tools…"
+                      : setupAction === "database"
+                        ? "Downloading DB…"
+                        : null;
 
   const canRunScan =
-    !loading && !scanning && setupAction === null && !gateBlockReason;
+    Boolean(capabilities) &&
+    !loading &&
+    !scanning &&
+    setupAction === null &&
+    !gateBlockReason;
 
   const rookReady = Boolean(
     capabilities?.rookAvailable && capabilities?.rookIsolationEnforced,
@@ -444,28 +538,6 @@ export function SecurityScreen({
     }
   }
 
-  async function handleTrustProject() {
-    if (!project) return;
-    setSetupAction("trust");
-    setSetupError(null);
-    try {
-      if (onTrustWorkspace) {
-        await onTrustWorkspace();
-      } else {
-        await service.trustWorkspace(project.id);
-      }
-      setCapabilityRevision((revision) => revision + 1);
-    } catch (error) {
-      setSetupError(
-        error instanceof Error
-          ? error.message
-          : "Could not trust this project.",
-      );
-    } finally {
-      setSetupAction(null);
-    }
-  }
-
   async function handleRunScan() {
     if (!project || !canRunScan) return;
     setScanning(true);
@@ -482,21 +554,26 @@ export function SecurityScreen({
             }
           : undefined,
       );
-      setScans((prev) => [
-        created,
-        ...prev.filter((item) => item.scanId !== created.scanId),
-      ]);
+      setScans((prev) => {
+        const next = [
+          created,
+          ...prev.filter((item) => item.scanId !== created.scanId),
+        ];
+        setCachedScans(service, project.id, next);
+        return next;
+      });
       setActiveScanId(created.scanId);
       setInspectorTab("detail");
     } catch (error) {
       setScanError(
         error instanceof Error ? error.message : "Security scan failed.",
       );
-      if (workspaceTrusted) {
-        const refreshed = await service
-          .listSecurityScans(project.id)
-          .catch(() => null);
-        if (refreshed) setScans(refreshed);
+      const refreshed = await service
+        .listSecurityScans(project.id)
+        .catch(() => null);
+      if (refreshed) {
+        setCachedScans(service, project.id, refreshed);
+        setScans(refreshed);
       }
     } finally {
       setScanning(false);
@@ -678,13 +755,11 @@ export function SecurityScreen({
     ? "PREVIEW MODE"
     : scanning
       ? "SCANNING"
-      : needsTrust
-        ? "UNTRUSTED"
-        : scannerReady
-          ? "READY"
-          : loading
-            ? "CHECKING"
-            : "SETUP REQUIRED";
+      : scannerReady
+        ? "READY"
+        : loading && !capabilities
+          ? "CHECKING"
+          : "SETUP REQUIRED";
 
   const activeScopeMeta = SCOPE_OPTIONS.find((item) => item.id === scope);
   const selectedAssessment = selectedFinding
@@ -711,7 +786,7 @@ export function SecurityScreen({
               {project?.name ?? "LOCAL WORKSPACE"} // SECURITY CONSOLE
             </span>
             <span
-              className={`security-status-badge${scannerReady && !needsTrust ? " is-ready" : scanning ? " is-scanning" : " is-warn"}`}
+              className={`security-status-badge${scannerReady ? " is-ready" : scanning || (loading && !capabilities) ? " is-scanning" : " is-warn"}`}
               aria-live="polite"
             >
               <span className="security-state-lamp" aria-hidden="true" />
@@ -767,17 +842,34 @@ export function SecurityScreen({
                 className={`security-engine-led${scannerReady ? " is-ready" : ""}`}
                 aria-hidden="true"
               />
-              <span>Runtime {loading ? "…" : `${readyCheckCount}/4`}</span>
+              <span>
+                Runtime{" "}
+                {loading && !capabilities ? "…" : `${readyCheckCount}/4`}
+              </span>
             </button>
-            <button
-              type="button"
-              className="button button-primary anime-cta-chamfer security-scan-cta"
-              disabled={!canRunScan}
-              title={gateBlockReason ?? "Start isolated snapshot scan"}
-              onClick={() => void handleRunScan()}
-            >
-              {scanning ? "Scanning…" : "Run scan ↗"}
-            </button>
+            <div className="security-cta-wrap">
+              <button
+                type="button"
+                className="button button-primary anime-cta-chamfer security-scan-cta"
+                disabled={!canRunScan}
+                title={
+                  gateBlockReason ??
+                  ctaBlockedHint ??
+                  "Start isolated snapshot scan"
+                }
+                onClick={() => void handleRunScan()}
+              >
+                {scanning ? "Scanning…" : "Run scan ↗"}
+              </button>
+              {!scanning && ctaBlockedHint ? (
+                <span
+                  className={`security-cta-reason${loading && !capabilities ? " is-checking" : ""}`}
+                  role="status"
+                >
+                  {ctaBlockedHint}
+                </span>
+              ) : null}
+            </div>
           </div>
         ) : null}
       </header>
@@ -793,6 +885,7 @@ export function SecurityScreen({
             <input
               id={`${baseId}-pr-target`}
               type="text"
+              className={prNeedsTarget ? "is-missing" : undefined}
               list={`${baseId}-git-branches`}
               value={prTargetRef}
               placeholder="main"
@@ -823,7 +916,7 @@ export function SecurityScreen({
 
       {project &&
       !browserPreview &&
-      (runtimeDrawerOpen || (!loading && !scannerReady && !needsTrust)) ? (
+      (runtimeDrawerOpen || (Boolean(capabilities) && !scannerReady)) ? (
         <div className="security-runtime-drawer" aria-live="polite">
           <EngineTile
             name="Opengrep 2.0.0"
@@ -902,12 +995,10 @@ export function SecurityScreen({
             capabilityError,
             scanError,
             gateBlockReason,
-            needsTrust,
             capabilities,
             scannersMissing,
             setupAction,
             loading,
-            onTrust: () => void handleTrustProject(),
             onInstallScanners: () => void runSetup("scanners"),
             onDownloadDatabase: () => void runSetup("database"),
           })}
@@ -1847,12 +1938,10 @@ function renderActionGate(input: {
   capabilityError: string | null;
   scanError: string | null;
   gateBlockReason: string | null;
-  needsTrust: boolean;
   capabilities: SecurityCapabilities | null;
   scannersMissing: boolean;
-  setupAction: "scanners" | "database" | "trust" | null;
+  setupAction: "scanners" | "database" | null;
   loading: boolean;
-  onTrust: () => void;
   onInstallScanners: () => void;
   onDownloadDatabase: () => void;
 }) {
@@ -1861,12 +1950,10 @@ function renderActionGate(input: {
     capabilityError,
     scanError,
     gateBlockReason,
-    needsTrust,
     capabilities,
     scannersMissing,
     setupAction,
     loading,
-    onTrust,
     onInstallScanners,
     onDownloadDatabase,
   } = input;
@@ -1890,13 +1977,6 @@ function renderActionGate(input: {
     tone = "error";
     title = "Security scan failed";
     description = scanError;
-  } else if (needsTrust) {
-    tone = "warn";
-    title = "Trust required for local scanning";
-    description =
-      "Trust this workspace before Laplace runs offline Opengrep and Trivy against local snapshots.";
-    actionLabel = setupAction === "trust" ? "Trusting…" : "Trust project";
-    onAction = onTrust;
   } else if (capabilities?.platformSupported && scannersMissing) {
     tone = "setup";
     title = "Install pinned scanner runtimes";
