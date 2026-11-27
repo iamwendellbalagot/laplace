@@ -218,6 +218,24 @@ struct QualityInstallProgressEvent {
     total_bytes: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QualityAutofixRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    providers: Vec<String>,
+    paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QualityAutofixResult {
+    modified_files: Vec<String>,
+    providers_run: Vec<String>,
+    warnings: Vec<String>,
+}
+
 struct TempPathGuard(PathBuf);
 
 impl Drop for TempPathGuard {
@@ -2029,15 +2047,14 @@ fn concise_stderr_hint(stderr_bytes: &[u8]) -> Option<String> {
     }
 }
 
-fn spawn_and_parse(
+fn spawn_bounded_process(
     root: &Path,
     path_env: &std::ffi::OsStr,
     provider_id: &str,
     program: &Path,
     owned_args: &[String],
-    temp_report_path: Option<&Path>,
     cancel: &AtomicBool,
-) -> Result<Vec<Finding>, String> {
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
     const MAX_STDERR: u64 = 64 * 1024;
     let mut command = Command::new(program);
     command
@@ -2121,6 +2138,20 @@ fn spawn_and_parse(
     if stdout_bytes.len() > MAX_REPORT {
         return Err("Analyzer report exceeded 8 MiB".to_owned());
     }
+    Ok((status, stdout_bytes, stderr_bytes))
+}
+
+fn spawn_and_parse(
+    root: &Path,
+    path_env: &std::ffi::OsStr,
+    provider_id: &str,
+    program: &Path,
+    owned_args: &[String],
+    temp_report_path: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Finding>, String> {
+    let (status, stdout_bytes, stderr_bytes) =
+        spawn_bounded_process(root, path_env, provider_id, program, owned_args, cancel)?;
     if !status.success()
         && !matches!(
             (provider_id, status.code()),
@@ -2391,23 +2422,7 @@ fn run_provider_in_dir(
             }
         }
         "biome" => {
-            let has_config =
-                scan_root.join("biome.json").is_file() || scan_root.join("biome.jsonc").is_file();
-            let subcmd = if has_config { "check" } else { "lint" };
-            owned_args = vec![subcmd.to_owned(), "--reporter=json".to_owned()];
-            if !has_config {
-                owned_args.push("--files-ignore-unknown=true".to_owned());
-                if repo_root.join(".git").exists() || scan_root.join(".git").exists() {
-                    owned_args.extend(
-                        [
-                            "--vcs-enabled=true",
-                            "--vcs-client-kind=git",
-                            "--vcs-use-ignore-file=true",
-                        ]
-                        .map(str::to_owned),
-                    );
-                }
-            }
+            owned_args = biome_base_args(repo_root, scan_root, false);
             if changed_targets.is_empty() {
                 owned_args.push(".".to_owned());
             } else {
@@ -2591,6 +2606,186 @@ async fn load_latest_completed_baseline(
         .into_iter()
         .filter_map(|report| serde_json::from_str::<QualityRun>(&report).ok())
         .find(|run| run.scope != "changes" && is_comparable_baseline(run)))
+}
+
+fn autofix_provider_language(provider_id: &str) -> Option<&'static str> {
+    match provider_id {
+        "biome" | "eslint" => Some("JavaScript / TypeScript"),
+        "ruff" => Some("Python"),
+        _ => None,
+    }
+}
+
+fn biome_base_args(repo_root: &Path, scan_root: &Path, write_fixes: bool) -> Vec<String> {
+    let has_config =
+        scan_root.join("biome.json").is_file() || scan_root.join("biome.jsonc").is_file();
+    let subcmd = if has_config { "check" } else { "lint" };
+    let mut args = vec![
+        subcmd.to_owned(),
+        if write_fixes {
+            "--write".to_owned()
+        } else {
+            "--reporter=json".to_owned()
+        },
+    ];
+    if !has_config {
+        args.push("--files-ignore-unknown=true".to_owned());
+        if repo_root.join(".git").exists() || scan_root.join(".git").exists() {
+            args.extend(
+                [
+                    "--vcs-enabled=true",
+                    "--vcs-client-kind=git",
+                    "--vcs-use-ignore-file=true",
+                ]
+                .map(str::to_owned),
+            );
+        }
+    }
+    args
+}
+
+fn file_sha256_bytes(path: &Path) -> Option<Vec<u8>> {
+    let bytes = fs::read(path).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Some(hasher.finalize().to_vec())
+}
+
+fn run_safe_autofix_blocking(
+    root: &Path,
+    managed_bin: Option<&Path>,
+    providers: &[String],
+    paths: &[String],
+) -> Result<QualityAutofixResult, String> {
+    let (_, roots, _) = source_inventory_with_roots(root);
+    let mut safe_paths = Vec::new();
+    let mut seen_paths = HashSet::new();
+    for raw in paths {
+        let Some(clean) = safe_path(root, raw) else {
+            return Err("Auto-fix rejected an invalid or out-of-workspace path.".to_owned());
+        };
+        if seen_paths.insert(clean.clone()) && root.join(&clean).is_file() {
+            safe_paths.push(clean);
+        }
+    }
+    if safe_paths.is_empty() {
+        return Err("No existing target files were provided for auto-fix.".to_owned());
+    }
+
+    let path_env = augmented_path_env(root, &roots, managed_bin);
+    let cancel = AtomicBool::new(false);
+    let mut modified_set = std::collections::BTreeSet::new();
+    let mut providers_run = Vec::new();
+    let mut warnings = Vec::new();
+
+    for provider_id in providers {
+        let Some(expected_lang) = autofix_provider_language(provider_id) else {
+            return Err(format!("Unsupported safe auto-fix provider: {provider_id}"));
+        };
+        let Some(program) = executable_with_roots(root, &roots, managed_bin, provider_id) else {
+            warnings.push(format!("{provider_id} is not installed."));
+            continue;
+        };
+        let matching_rel: Vec<String> = safe_paths
+            .iter()
+            .filter(|rel| language(&root.join(rel)) == Some(expected_lang))
+            .cloned()
+            .collect();
+        if matching_rel.is_empty() {
+            continue;
+        }
+        let target_roots = provider_target_roots(root, &roots, provider_id);
+        let mut ran_provider = false;
+        for scan_root in &target_roots {
+            let mut in_scan = Vec::new();
+            let mut before_hashes: Vec<(String, PathBuf, Option<Vec<u8>>)> = Vec::new();
+            for rel in &matching_rel {
+                let abs = root.join(rel);
+                if let Ok(local) = abs.strip_prefix(scan_root) {
+                    let formatted = local.to_string_lossy().replace('\\', "/");
+                    if !formatted.is_empty() {
+                        in_scan.push(formatted);
+                        before_hashes.push((rel.clone(), abs.clone(), file_sha256_bytes(&abs)));
+                    }
+                }
+            }
+            if in_scan.is_empty() {
+                continue;
+            }
+            let mut args = match provider_id.as_str() {
+                "biome" => biome_base_args(root, scan_root, true),
+                "ruff" => vec!["check".to_owned(), "--fix".to_owned()],
+                "eslint" => vec!["--fix".to_owned()],
+                _ => unreachable!(),
+            };
+            args.extend(in_scan);
+            let (status, _, stderr_bytes) =
+                spawn_bounded_process(scan_root, &path_env, provider_id, &program, &args, &cancel)?;
+            if !status.success() && status.code() != Some(1) {
+                let code = status.code().unwrap_or(-1);
+                let msg = match concise_stderr_hint(&stderr_bytes) {
+                    Some(hint) => format!("{provider_id} auto-fix failed (status {code}): {hint}"),
+                    None => format!("{provider_id} auto-fix failed with status {code}."),
+                };
+                return Err(msg);
+            }
+            ran_provider = true;
+            for (rel, abs, prev) in before_hashes {
+                let next = file_sha256_bytes(&abs);
+                if prev != next {
+                    modified_set.insert(rel);
+                }
+            }
+        }
+        if ran_provider {
+            providers_run.push(provider_id.clone());
+        }
+    }
+
+    Ok(QualityAutofixResult {
+        modified_files: modified_set.into_iter().collect(),
+        providers_run,
+        warnings,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn apply_quality_autofix(
+    app: tauri::AppHandle,
+    request: QualityAutofixRequest,
+) -> Result<QualityAutofixResult, IpcError> {
+    if request.providers.is_empty()
+        || request.providers.len() > 4
+        || request.paths.is_empty()
+        || request.paths.len() > 150
+    {
+        return Err(terminal_error(
+            "invalid_quality_autofix",
+            "Invalid quality auto-fix request.",
+            &request.operation_id,
+        ));
+    }
+    let root = validate_root(
+        request.schema_version,
+        &request.operation_id,
+        &request.project_id,
+    )?;
+    let managed_bin = managed_bin_dir(&app);
+    let op = request.operation_id.clone();
+    let providers = request.providers;
+    let paths = request.paths;
+    tokio::task::spawn_blocking(move || {
+        run_safe_autofix_blocking(&root, managed_bin.as_deref(), &providers, &paths)
+    })
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "quality_autofix_failed",
+            "Safe auto-fix was interrupted.",
+            &op,
+        )
+    })?
+    .map_err(|message| terminal_error("quality_autofix_failed", &message, &op))
 }
 
 #[tauri::command]
@@ -4012,6 +4207,48 @@ mod tests {
         assert_eq!(
             concise_stderr_hint(b"\n   error: invalid biome.json line 2\nmore details"),
             Some("error: invalid biome.json line 2".to_owned())
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn autofix_rejects_unsupported_providers_and_traversal_paths() {
+        let root = test_dir("autofix-guards");
+        fs::write(root.join("app.ts"), "const x = 1;\n").unwrap();
+        let bad_provider =
+            run_safe_autofix_blocking(&root, None, &["tsc".to_owned()], &["app.ts".to_owned()]);
+        assert!(bad_provider.is_err());
+
+        let bad_path = run_safe_autofix_blocking(
+            &root,
+            None,
+            &["biome".to_owned()],
+            &["../secret.ts".to_owned()],
+        );
+        assert!(bad_path.is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn autofix_executes_safe_stub_and_tracks_modified_files() {
+        let root = test_dir("autofix-exec");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("dirty.py"), "import os\nx = 1\n").unwrap();
+        let stub = root.join("bin").join("ruff");
+        fs::write(&stub, "#!/bin/sh\necho 'fixed' > dirty.py\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let result =
+            run_safe_autofix_blocking(&root, None, &["ruff".to_owned()], &["dirty.py".to_owned()])
+                .unwrap();
+        assert_eq!(result.providers_run, vec!["ruff".to_owned()]);
+        assert_eq!(result.modified_files, vec!["dirty.py".to_owned()]);
+        assert_eq!(
+            fs::read_to_string(root.join("dirty.py")).unwrap(),
+            "fixed\n"
         );
         let _ = fs::remove_dir_all(root);
     }

@@ -8,44 +8,59 @@ import {
 interface Props {
   issue: QualityFinding | null;
   decision?: QualityDecision;
+  decisionScope?: "instance" | "rule";
   excerpt: ExcerptLine[];
   trusted: boolean;
   rookBusy: boolean;
   rookModelConfigured: boolean;
   ignoreOpen: boolean;
   ignoreReason: string;
+  ignoreScope: "instance" | "rule";
   decisionPending: boolean;
+  autofixable: boolean;
+  autofixBusy: boolean;
+  unsavedCount: number;
   onMobileBack: () => void;
   onOpenFile: (path: string, line: number) => void;
   onAskRook: (prompt: string) => void;
+  onApplySafeAutofix: () => void;
   onStartFixSingle: () => void;
   onOpenRookModelPicker: () => void;
   onToggleIgnore: () => void;
   onIgnoreReasonChange: (value: string) => void;
+  onIgnoreScopeChange: (scope: "instance" | "rule") => void;
   onSaveDecision: (
     finding: QualityFinding,
     status: "open" | "ignored",
     reason: string,
+    scope?: "instance" | "rule",
   ) => void;
 }
 
 export function QualityInspector({
   issue,
   decision,
+  decisionScope,
   excerpt,
   trusted,
   rookBusy,
   rookModelConfigured,
   ignoreOpen,
   ignoreReason,
+  ignoreScope,
   decisionPending,
+  autofixable,
+  autofixBusy,
+  unsavedCount,
   onMobileBack,
   onOpenFile,
   onAskRook,
+  onApplySafeAutofix,
   onStartFixSingle,
   onOpenRookModelPicker,
   onToggleIgnore,
   onIgnoreReasonChange,
+  onIgnoreScopeChange,
   onSaveDecision,
 }: Props) {
   if (!issue) {
@@ -99,7 +114,9 @@ export function QualityInspector({
             </span>
           )}
           {decision?.status === "ignored" && (
-            <span className="qs-tag is-ignored">IGNORED</span>
+            <span className="qs-tag is-ignored">
+              {decisionScope === "rule" ? "RULE MUTED" : "IGNORED"}
+            </span>
           )}
         </div>
       </div>
@@ -133,7 +150,11 @@ export function QualityInspector({
           </div>
           {decision?.reason && (
             <div className="is-wide">
-              <dt>IGNORED DECISION REASON</dt>
+              <dt>
+                {decisionScope === "rule"
+                  ? "MUTED RULE REASON"
+                  : "IGNORED DECISION REASON"}
+              </dt>
               <dd>{decision.reason}</dd>
             </div>
           )}
@@ -190,6 +211,21 @@ export function QualityInspector({
           >
             Open source ↗
           </button>
+          {trusted && autofixable && (
+            <button
+              type="button"
+              className="button button-primary anime-cta-chamfer qs-compact-btn"
+              disabled={autofixBusy || unsavedCount > 0}
+              title={
+                unsavedCount > 0
+                  ? "Save open buffers before applying local safe auto-fixes"
+                  : `Apply deterministic safe fixes in ${issue.path} via ${issue.provider}`
+              }
+              onClick={onApplySafeAutofix}
+            >
+              {autofixBusy ? "Fixing file…" : "Safe auto-fix ↗"}
+            </button>
+          )}
           <button
             type="button"
             className="button button-quiet qs-compact-btn"
@@ -210,7 +246,7 @@ export function QualityInspector({
           {trusted && (
             <button
               type="button"
-              className="button button-primary anime-cta-chamfer qs-compact-btn"
+              className={`button ${autofixable ? "button-quiet" : "button-primary anime-cta-chamfer"} qs-compact-btn`}
               disabled={rookBusy}
               title={
                 rookBusy
@@ -227,9 +263,9 @@ export function QualityInspector({
               type="button"
               className="button button-quiet qs-compact-btn"
               disabled={decisionPending}
-              onClick={() => onSaveDecision(issue, "open", "")}
+              onClick={() => onSaveDecision(issue, "open", "", decisionScope)}
             >
-              Reopen issue
+              {decisionScope === "rule" ? "Unmute rule" : "Reopen issue"}
             </button>
           ) : (
             <button
@@ -237,9 +273,24 @@ export function QualityInspector({
               className="button button-quiet qs-compact-btn"
               onClick={onToggleIgnore}
             >
-              Ignore with reason
+              Ignore / mute
             </button>
           )}
+        </div>
+
+        <div className="qs-kbd-hints" aria-hidden="true">
+          <span>
+            <kbd>j</kbd>/<kbd>k</kbd> step
+          </span>
+          <span>
+            <kbd>o</kbd> open source
+          </span>
+          <span>
+            <kbd>x</kbd> select
+          </span>
+          <span>
+            <kbd>i</kbd> ignore/mute
+          </span>
         </div>
 
         {!rookModelConfigured && (
@@ -264,14 +315,40 @@ export function QualityInspector({
 
         {ignoreOpen && (
           <div className="qs-ignore-box">
+            <div
+              className="qs-ignore-scope"
+              role="radiogroup"
+              aria-label="Ignore scope"
+            >
+              <button
+                type="button"
+                className={`qs-mini-btn ${ignoreScope === "instance" ? "is-cyan" : ""}`}
+                aria-pressed={ignoreScope === "instance"}
+                onClick={() => onIgnoreScopeChange("instance")}
+              >
+                This occurrence
+              </button>
+              <button
+                type="button"
+                className={`qs-mini-btn ${ignoreScope === "rule" ? "is-amber" : ""}`}
+                aria-pressed={ignoreScope === "rule"}
+                onClick={() => onIgnoreScopeChange("rule")}
+              >
+                Mute rule ({issue.rule})
+              </button>
+            </div>
             <label htmlFor="quality-ignore-reason">
-              Reason for ignoring (recorded separately; does not verify a fix):
+              Reason (recorded locally; never weakens analyzer checks):
             </label>
             <input
               id="quality-ignore-reason"
               value={ignoreReason}
               onChange={(e) => onIgnoreReasonChange(e.target.value)}
-              placeholder="e.g. Intentional compatibility shim"
+              placeholder={
+                ignoreScope === "rule"
+                  ? `e.g. Style rule ${issue.rule} not enforced in this repo`
+                  : "e.g. Intentional compatibility shim"
+              }
             />
             <div className="qs-actions-row">
               <button
@@ -285,9 +362,13 @@ export function QualityInspector({
                 type="button"
                 className="button button-primary anime-cta-chamfer qs-compact-btn"
                 disabled={decisionPending || ignoreReason.trim().length === 0}
-                onClick={() => onSaveDecision(issue, "ignored", ignoreReason)}
+                onClick={() =>
+                  onSaveDecision(issue, "ignored", ignoreReason, ignoreScope)
+                }
               >
-                Save ignore decision
+                {ignoreScope === "rule"
+                  ? "Mute rule in project"
+                  : "Save ignore decision"}
               </button>
             </div>
           </div>

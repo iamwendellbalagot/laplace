@@ -106,6 +106,12 @@ export interface QualityInstallProgressEvent {
   totalBytes?: number | null;
 }
 
+export interface QualityAutofixResult {
+  modifiedFiles: string[];
+  providersRun: string[];
+  warnings: string[];
+}
+
 export interface PingRequest {
   schemaVersion: number;
   operationId: string;

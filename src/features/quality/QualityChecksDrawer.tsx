@@ -8,6 +8,8 @@ interface Props {
   providers: QualityProvider[];
   uncoveredLanguages: string[];
   running: boolean;
+  refreshing?: boolean;
+  onRefreshCapabilities?: () => void;
   onOpenSetup: () => void;
   onImportSarif: () => void;
   onRemoveManaged?: (providerId: string) => Promise<void>;
@@ -26,6 +28,8 @@ export function QualityChecksDrawer({
   providers,
   uncoveredLanguages,
   running,
+  refreshing = false,
+  onRefreshCapabilities,
   onOpenSetup,
   onImportSarif,
   onRemoveManaged,
@@ -73,6 +77,16 @@ export function QualityChecksDrawer({
           </div>
         </div>
         <div className="qs-checks-head-actions">
+          {onRefreshCapabilities && (
+            <button
+              type="button"
+              className="button button-quiet qs-compact-btn"
+              disabled={running || refreshing}
+              onClick={onRefreshCapabilities}
+            >
+              {refreshing ? "Checking PATH…" : "Re-check tools"}
+            </button>
+          )}
           {providers.some((p) => !p.available && p.installable) && (
             <button
               type="button"

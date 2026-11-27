@@ -41,11 +41,32 @@ export interface ExcerptLine {
   isTarget: boolean;
 }
 
+export const AUTOFIX_PROVIDERS = new Set(["biome", "ruff", "eslint"]);
+
 export function findingId(finding: QualityFinding): string {
   if (finding.fingerprint && finding.fingerprint.length > 0) {
     return finding.fingerprint;
   }
   return `${finding.provider}::${finding.path}::${finding.rule}::${finding.message.trim()}`;
+}
+
+/** Deterministic key used when muting an entire lint/static rule per project. */
+export function ruleDecisionId(provider: string, rule: string): string {
+  return `rule::${provider.trim()}::${rule.trim()}`.slice(0, 128);
+}
+
+/** Resolves an instance-level decision first, falling back to a project-wide rule mute. */
+export function resolveFindingDecision(
+  finding: QualityFinding,
+  decisions: Map<string, QualityDecision>,
+): { decision?: QualityDecision; decisionScope?: "instance" | "rule" } {
+  const exact = decisions.get(findingId(finding));
+  if (exact) return { decision: exact, decisionScope: "instance" };
+  const ruleMatch = decisions.get(
+    ruleDecisionId(finding.provider, finding.rule),
+  );
+  if (ruleMatch) return { decision: ruleMatch, decisionScope: "rule" };
+  return {};
 }
 
 export function normalizeQualityCategory(
@@ -124,17 +145,22 @@ export function filterQualityFindings(
   finding: QualityFinding;
   index: number;
   decision?: QualityDecision;
+  decisionScope?: "instance" | "rule";
 }> {
   const query = filters.query.trim().toLowerCase();
   const matched: Array<{
     finding: QualityFinding;
     index: number;
     decision?: QualityDecision;
+    decisionScope?: "instance" | "rule";
   }> = [];
 
   for (let index = 0; index < findings.length; index += 1) {
     const finding = findings[index];
-    const decision = decisions.get(findingId(finding));
+    const { decision, decisionScope } = resolveFindingDecision(
+      finding,
+      decisions,
+    );
     const status = decision?.status ?? "open";
 
     if (filters.decision === "open" && status === "ignored") continue;
@@ -163,7 +189,7 @@ export function filterQualityFindings(
       continue;
     }
 
-    matched.push({ finding, index, decision });
+    matched.push({ finding, index, decision, decisionScope });
   }
 
   matched.sort((a, b) => compareFindingsPriority(a.finding, b.finding));
@@ -192,7 +218,7 @@ export function computeQualityGate(input: {
   let openWarnings = 0;
   let ignoredCount = 0;
   for (const finding of run.findings) {
-    const decision = decisions.get(findingId(finding));
+    const { decision } = resolveFindingDecision(finding, decisions);
     if (decision?.status === "ignored") {
       ignoredCount += 1;
       continue;
@@ -447,7 +473,8 @@ export function computeQualityKpis(
   let warningCount = 0;
   let ignoredCount = 0;
   for (const finding of run.findings) {
-    if (decisions.get(findingId(finding))?.status === "ignored") {
+    const { decision } = resolveFindingDecision(finding, decisions);
+    if (decision?.status === "ignored") {
       ignoredCount += 1;
       continue;
     }
@@ -463,6 +490,180 @@ export function computeQualityKpis(
     warningCount,
     ignoredCount,
     resolvedCount: run.resolvedCount ?? 0,
+  };
+}
+
+export type QualityQueueView = "file" | "rule" | "flat";
+
+export interface FilteredQualityItem {
+  finding: QualityFinding;
+  index: number;
+  decision?: QualityDecision;
+  decisionScope?: "instance" | "rule";
+}
+
+export interface QualityFindingGroup {
+  key: string;
+  label: string;
+  sublabel: string;
+  errorCount: number;
+  warningCount: number;
+  newCount: number;
+  items: FilteredQualityItem[];
+}
+
+export function isAutofixableFinding(
+  finding: QualityFinding,
+  readyProviders?: Set<string>,
+): boolean {
+  if (!AUTOFIX_PROVIDERS.has(finding.provider)) return false;
+  return readyProviders ? readyProviders.has(finding.provider) : true;
+}
+
+export function collectAutofixTargets(
+  findings: QualityFinding[],
+  readyProviders?: Set<string>,
+): { providers: string[]; paths: string[]; eligibleCount: number } {
+  const providers = new Set<string>();
+  const paths = new Set<string>();
+  let eligibleCount = 0;
+  for (const finding of findings) {
+    if (!isAutofixableFinding(finding, readyProviders)) continue;
+    eligibleCount += 1;
+    providers.add(finding.provider);
+    paths.add(finding.path);
+  }
+  return {
+    providers: Array.from(providers),
+    paths: Array.from(paths),
+    eligibleCount,
+  };
+}
+
+export function groupQualityFindings(
+  items: FilteredQualityItem[],
+  mode: QualityQueueView,
+): QualityFindingGroup[] {
+  if (mode === "flat") {
+    let errorCount = 0;
+    let warningCount = 0;
+    let newCount = 0;
+    for (const item of items) {
+      if (item.finding.change === "introduced") newCount += 1;
+      if (item.finding.priority === "error") errorCount += 1;
+      else warningCount += 1;
+    }
+    return items.length
+      ? [
+          {
+            key: "__flat__",
+            label: "All matching issues",
+            sublabel: `${items.length} finding(s)`,
+            errorCount,
+            warningCount,
+            newCount,
+            items,
+          },
+        ]
+      : [];
+  }
+
+  const groups = new Map<string, QualityFindingGroup>();
+  for (const item of items) {
+    const f = item.finding;
+    const key = mode === "file" ? f.path : `${f.provider}::${f.rule}`;
+    let group = groups.get(key);
+    if (!group) {
+      const providersLabel = f.provider;
+      group = {
+        key,
+        label: mode === "file" ? f.path : f.rule,
+        sublabel: mode === "file" ? providersLabel : providersLabel,
+        errorCount: 0,
+        warningCount: 0,
+        newCount: 0,
+        items: [],
+      };
+      groups.set(key, group);
+    } else if (
+      mode === "file" &&
+      !group.sublabel.split(", ").includes(f.provider)
+    ) {
+      group.sublabel = `${group.sublabel}, ${f.provider}`;
+    }
+    if (f.change === "introduced") group.newCount += 1;
+    if (f.priority === "error") group.errorCount += 1;
+    else group.warningCount += 1;
+    group.items.push(item);
+  }
+
+  return Array.from(groups.values()).sort((a, b) => {
+    const aNew = a.newCount > 0 ? 1 : 0;
+    const bNew = b.newCount > 0 ? 1 : 0;
+    if (aNew !== bNew) return bNew - aNew;
+    const aErr = a.errorCount > 0 ? 1 : 0;
+    const bErr = b.errorCount > 0 ? 1 : 0;
+    if (aErr !== bErr) return bErr - aErr;
+    if (b.items.length !== a.items.length) {
+      return b.items.length - a.items.length;
+    }
+    return a.label.localeCompare(b.label);
+  });
+}
+
+export interface ChangesVerdict {
+  state: "pass" | "hold" | "partial" | "idle";
+  label: string;
+  detail: string;
+}
+
+export function computeChangesVerdict(input: {
+  run?: QualityRun | null;
+  kpis: QualityKpiSummary;
+  coverage: CoverageStateSummary;
+  stale: boolean;
+}): ChangesVerdict {
+  const { run, kpis, coverage, stale } = input;
+  if (!run) {
+    return {
+      state: "idle",
+      label: "NO BASELINE",
+      detail: "Run initial scan to establish comparison baseline.",
+    };
+  }
+  if (stale) {
+    return {
+      state: "partial",
+      label: "OUT OF DATE",
+      detail: "Saved files changed since this scan.",
+    };
+  }
+  if (
+    (run.comparedTo && kpis.introducedCount > 0) ||
+    (run.scope === "changes" && kpis.errorCount > 0)
+  ) {
+    return {
+      state: "hold",
+      label: "HOLD",
+      detail:
+        kpis.introducedCount > 0
+          ? `${kpis.introducedCount} new regression(s) in working tree`
+          : `${kpis.errorCount} open error(s) in changed scope`,
+    };
+  }
+  if (run.status !== "completed" || coverage.tier === "uncovered") {
+    return {
+      state: "partial",
+      label: "PARTIAL COVERAGE",
+      detail: coverage.headline,
+    };
+  }
+  return {
+    state: "pass",
+    label: "PASS",
+    detail: run.comparedTo
+      ? "0 new regressions vs project baseline"
+      : `${kpis.errorCount} errors across completed checks`,
   };
 }
 

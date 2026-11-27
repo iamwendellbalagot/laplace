@@ -81,6 +81,7 @@ import {
   type SecurityCapabilities,
   type SecurityScanRecord,
   type SecurityScanScope,
+  type QualityAutofixResult,
   type QualityCapabilities,
   type QualityDecision,
   type QualityDecisionStatus,
@@ -121,6 +122,11 @@ export interface AppService {
   ): Promise<UnlistenFn>;
   installQualityTools(providers: string[]): Promise<void>;
   removeQualityTools?(providers: string[]): Promise<void>;
+  applyQualityAutofix?(
+    projectId: string,
+    providers: string[],
+    paths: string[],
+  ): Promise<QualityAutofixResult>;
   getSecurityCapabilities(projectId: string): Promise<SecurityCapabilities>;
   startSecurityScan(
     projectId: string,
@@ -666,6 +672,27 @@ export class TauriAppService implements AppService {
     };
     try {
       await invoke("remove_quality_tools", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async applyQualityAutofix(
+    projectId: string,
+    providers: string[],
+    paths: string[],
+  ): Promise<QualityAutofixResult> {
+    const request = {
+      schemaVersion: IPC_SCHEMA_VERSION,
+      operationId: crypto.randomUUID(),
+      projectId,
+      providers,
+      paths,
+    };
+    try {
+      return await invoke<QualityAutofixResult>("apply_quality_autofix", {
+        request,
+      });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }

@@ -15,18 +15,25 @@ import { QualityChecksDrawer } from "./QualityChecksDrawer";
 import { QualityInspector } from "./QualityInspector";
 import {
   buildDecisionMap,
+  collectAutofixTargets,
+  computeChangesVerdict,
   computeQualityGate,
   computeQualityKpis,
   DEFAULT_QUALITY_FILTERS,
   extractBoundedExcerpt,
   filterQualityFindings,
   findingId,
+  groupQualityFindings,
+  isAutofixableFinding,
   mapEditorDiagnosticsToQualityFindings,
   normalizeQualityCategory,
   providerLanguageLookup,
+  ruleDecisionId,
   summarizeCoverageState,
   type ExcerptLine,
+  type FilteredQualityItem,
   type QualityFilterState,
+  type QualityQueueView,
 } from "./quality-domain";
 import {
   MAX_QUALITY_FIX_BATCH,
@@ -79,6 +86,8 @@ interface ProjectUiState {
   scope: QualityScope | null;
   filters: QualityFilterState;
   selectedFingerprints: string[];
+  queueView?: QualityQueueView | null;
+  autoCheckOnSave?: boolean;
 }
 
 const savedReports = new Map<string, QualityRun[]>();
@@ -165,13 +174,25 @@ export function QualityScreen({
   );
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [explicitQueueView, setExplicitQueueView] =
+    useState<QualityQueueView | null>(() =>
+      project ? (getUiState(project.id).queueView ?? null) : null,
+    );
+  const [autoCheckOnSave, setAutoCheckOnSave] = useState<boolean>(() =>
+    project ? Boolean(getUiState(project.id).autoCheckOnSave) : false,
+  );
+  const [collapsedGroups, setCollapsedGroups] = useState<
+    Record<string, boolean>
+  >({});
 
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<QualityProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mutationTime, setMutationTime] = useState(0);
-  const [checksOpen, setChecksOpen] = useState(false);
   const [warningsExpanded, setWarningsExpanded] = useState(false);
+  const [recheckingTools, setRecheckingTools] = useState(false);
+  const [autofixPending, setAutofixPending] = useState(false);
+  const [autofixNotice, setAutofixNotice] = useState<string | null>(null);
 
   const [trustOpen, setTrustOpen] = useState(false);
   const [unsavedOpen, setUnsavedOpen] = useState(false);
@@ -187,6 +208,9 @@ export function QualityScreen({
 
   const [ignoreOpen, setIgnoreOpen] = useState(false);
   const [ignoreReason, setIgnoreReason] = useState("");
+  const [ignoreScope, setIgnoreScope] = useState<"instance" | "rule">(
+    "instance",
+  );
   const [decisionPending, setDecisionPending] = useState(false);
   const [excerpt, setExcerpt] = useState<ExcerptLine[]>([]);
   const [editorDiagsExpanded, setEditorDiagsExpanded] = useState(false);
@@ -219,6 +243,8 @@ export function QualityScreen({
       scope: explicitScope,
       filters,
       selectedFingerprints,
+      queueView: explicitQueueView,
+      autoCheckOnSave,
     });
   }, [
     project,
@@ -227,6 +253,8 @@ export function QualityScreen({
     explicitScope,
     filters,
     selectedFingerprints,
+    explicitQueueView,
+    autoCheckOnSave,
   ]);
 
   useEffect(() => {
@@ -240,9 +268,13 @@ export function QualityScreen({
     setExplicitScope(cachedUi.scope);
     setFilters(cachedUi.filters);
     setSelectedFingerprints(cachedUi.selectedFingerprints);
+    setExplicitQueueView(cachedUi.queueView ?? null);
+    setAutoCheckOnSave(Boolean(cachedUi.autoCheckOnSave));
+    setCollapsedGroups({});
     setSelectedIndex(null);
     setMobileDetailOpen(false);
     setError(null);
+    setAutofixNotice(null);
     setMutationTime(0);
     setCapabilities(null);
     setWarningsExpanded(false);
@@ -384,16 +416,40 @@ export function QualityScreen({
     [capabilities, report],
   );
 
+  const effectiveQueueView: QualityQueueView =
+    explicitQueueView ?? (filteredFindings.length > 10 ? "file" : "flat");
+
+  const groupedFindings = useMemo(
+    () => groupQualityFindings(filteredFindings, effectiveQueueView),
+    [filteredFindings, effectiveQueueView],
+  );
+
+  const visibleEntries = useMemo(() => {
+    const out: FilteredQualityItem[] = [];
+    for (const group of groupedFindings) {
+      if (effectiveQueueView !== "flat" && collapsedGroups[group.key]) {
+        continue;
+      }
+      for (const item of group.items) {
+        out.push(item);
+        if (out.length >= 250) return out;
+      }
+    }
+    return out;
+  }, [groupedFindings, effectiveQueueView, collapsedGroups]);
+
   const activeEntry =
     selectedIndex === null
-      ? filteredFindings[0]
+      ? (visibleEntries[0] ?? filteredFindings[0])
       : filteredFindings.find((entry) => entry.index === selectedIndex);
   const issue = activeEntry?.finding ?? null;
   const issueDecision = activeEntry?.decision;
+  const issueDecisionScope = activeEntry?.decisionScope;
 
   useEffect(() => {
     setIgnoreOpen(false);
     setIgnoreReason("");
+    setIgnoreScope("instance");
     if (!project || !issue || browserPreview) {
       setExcerpt([]);
       return;
@@ -417,11 +473,39 @@ export function QualityScreen({
   }, [project?.id, issue?.path, issue?.line, browserPreview, service]);
 
   const ready = coverage.readyProviders;
+  const readyProviderSet = useMemo(
+    () => new Set(ready.map((provider) => provider.id)),
+    [ready],
+  );
   const installableProviders =
     capabilities?.providers.filter(
       (provider) => !provider.available && provider.installable,
     ) ?? [];
   const hasBuildProviders = ready.some((provider) => provider.requiresBuild);
+  const verdict = useMemo(
+    () => computeChangesVerdict({ run: report, kpis, coverage, stale }),
+    [report, kpis, coverage, stale],
+  );
+  const visibleAutofix = useMemo(
+    () =>
+      collectAutofixTargets(
+        filteredFindings.map((entry) => entry.finding),
+        readyProviderSet,
+      ),
+    [filteredFindings, readyProviderSet],
+  );
+  const selectedAutofix = useMemo(() => {
+    if (selectedFingerprints.length === 0) {
+      return { providers: [], paths: [], eligibleCount: 0 };
+    }
+    const selectedSet = new Set(selectedFingerprints);
+    return collectAutofixTargets(
+      filteredFindings
+        .filter((entry) => selectedSet.has(findingId(entry.finding)))
+        .map((entry) => entry.finding),
+      readyProviderSet,
+    );
+  }, [filteredFindings, selectedFingerprints, readyProviderSet]);
 
   const availableLanguages = useMemo(() => {
     const langs = new Set<string>();
@@ -611,18 +695,121 @@ export function QualityScreen({
     }
   }
 
+  async function refreshCapabilities() {
+    if (!project || recheckingTools) return;
+    setRecheckingTools(true);
+    setError(null);
+    try {
+      const updated = await service.getQualityCapabilities(project.id);
+      setCapabilities(updated);
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setRecheckingTools(false);
+    }
+  }
+
+  async function runUnifiedOnboarding() {
+    if (!project || running) return;
+    setError(null);
+    try {
+      if (!trusted) {
+        await onTrust();
+      }
+      if (installableProviders.length > 0) {
+        setSetupOpen(true);
+        return;
+      }
+      if (ready.length > 0) {
+        if (hasBuildProviders) {
+          setBuildConsentOpen(true);
+        } else if (unsavedCount > 0) {
+          setPendingAllowBuild(false);
+          setUnsavedOpen(true);
+        } else {
+          await runScan(false);
+        }
+        return;
+      }
+      setSubView("overview");
+    } catch (failure) {
+      setError(String(failure));
+    }
+  }
+
+  async function applySafeAutofix(
+    providers: string[],
+    paths: string[],
+    label: string,
+  ) {
+    if (
+      !project ||
+      !service.applyQualityAutofix ||
+      running ||
+      autofixPending ||
+      providers.length === 0 ||
+      paths.length === 0
+    ) {
+      return;
+    }
+    if (!trusted) {
+      setTrustOpen(true);
+      return;
+    }
+    if (unsavedCount > 0) {
+      setError(
+        "Save unsaved files before running deterministic safe auto-fix.",
+      );
+      return;
+    }
+    setAutofixPending(true);
+    setConfirmAutofix(null);
+    setError(null);
+    setAutofixNotice(`Applying safe fixes for ${label}…`);
+    try {
+      const res = await service.applyQualityAutofix(
+        project.id,
+        providers,
+        paths,
+      );
+      if (res.modifiedFiles.length > 0) {
+        setAutofixNotice(
+          `Applied safe fixes to ${res.modifiedFiles.length} file(s); re-verifying…`,
+        );
+        await runScan(false);
+        setAutofixNotice(
+          `Safe auto-fix updated ${res.modifiedFiles.length} file(s) · verification complete.`,
+        );
+      } else {
+        setAutofixNotice(
+          res.warnings[0] ?? `No automatic safe edits applied for ${label}.`,
+        );
+      }
+    } catch (failure) {
+      setAutofixNotice(null);
+      setError(String(failure));
+    } finally {
+      setAutofixPending(false);
+    }
+  }
+
   async function updateDecision(
     finding: QualityFinding,
     status: "open" | "ignored",
     reason: string,
+    scope: "instance" | "rule" = "instance",
   ) {
     if (!project) return;
     setDecisionPending(true);
     setError(null);
+    const key =
+      scope === "rule"
+        ? ruleDecisionId(finding.provider, finding.rule)
+        : findingId(finding);
     try {
       const updated = await service.saveQualityDecision(
         project.id,
-        findingId(finding),
+        key,
         status,
         reason,
       );
@@ -630,6 +817,7 @@ export function QualityScreen({
       setDecisionsList(updated);
       setIgnoreOpen(false);
       setIgnoreReason("");
+      setIgnoreScope("instance");
     } catch (failure) {
       setError(String(failure));
     } finally {
@@ -677,6 +865,118 @@ export function QualityScreen({
       );
     }
   }
+
+  const [confirmAutofix, setConfirmAutofix] = useState<{
+    providers: string[];
+    paths: string[];
+    label: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (
+      !autoCheckOnSave ||
+      !project ||
+      browserPreview ||
+      !trusted ||
+      running ||
+      autofixPending ||
+      unsavedCount > 0 ||
+      ready.length === 0 ||
+      !latestReport ||
+      mutationTime <= latestReport.completedAt
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runScan(false);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [
+    autoCheckOnSave,
+    project,
+    browserPreview,
+    trusted,
+    running,
+    autofixPending,
+    unsavedCount,
+    ready.length,
+    latestReport,
+    mutationTime,
+  ]);
+
+  useEffect(() => {
+    if (
+      subView !== "issues" ||
+      visibleEntries.length === 0 ||
+      remediateOpen ||
+      setupOpen ||
+      trustOpen ||
+      unsavedOpen ||
+      buildConsentOpen
+    ) {
+      return;
+    }
+    function handleKey(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = event.key;
+      if (
+        key === "j" ||
+        key === "ArrowDown" ||
+        key === "k" ||
+        key === "ArrowUp"
+      ) {
+        event.preventDefault();
+        const currPos = issue
+          ? visibleEntries.findIndex((e) => e.index === activeEntry?.index)
+          : -1;
+        const delta = key === "j" || key === "ArrowDown" ? 1 : -1;
+        const nextPos =
+          currPos < 0
+            ? 0
+            : Math.max(0, Math.min(visibleEntries.length - 1, currPos + delta));
+        const nextItem = visibleEntries[nextPos];
+        if (nextItem) {
+          setSelectedIndex(nextItem.index);
+          setMobileDetailOpen(true);
+        }
+        return;
+      }
+      if (!issue) return;
+      if (key === "o") {
+        event.preventDefault();
+        onOpenFile(issue.path, issue.line);
+      } else if (key === "x") {
+        event.preventDefault();
+        toggleSelection(issue);
+      } else if (key === "i") {
+        event.preventDefault();
+        setIgnoreOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [
+    subView,
+    visibleEntries,
+    remediateOpen,
+    setupOpen,
+    trustOpen,
+    unsavedOpen,
+    buildConsentOpen,
+    issue,
+    activeEntry?.index,
+    onOpenFile,
+  ]);
 
   if (!project || browserPreview) {
     return (
@@ -768,6 +1068,14 @@ export function QualityScreen({
                 <span className="qs-led" aria-hidden="true" />
                 {statusBadgeText}
               </span>
+              {report && !running && (
+                <span
+                  className={`qs-verdict-pill is-${verdict.state}`}
+                  title={verdict.detail}
+                >
+                  {verdict.label}
+                </span>
+              )}
             </div>
             <h1 className="qs-title">Code Quality</h1>
           </div>
@@ -808,9 +1116,25 @@ export function QualityScreen({
           <div className="qs-command-actions">
             <button
               type="button"
-              className={`button button-quiet qs-compact-btn qs-checks-toggle ${checksOpen ? "is-open" : ""}`}
-              aria-expanded={checksOpen}
-              onClick={() => setChecksOpen((open) => !open)}
+              className={`qs-auto-toggle ${autoCheckOnSave ? "is-active" : ""}`}
+              aria-pressed={autoCheckOnSave}
+              title="Opt-in: auto-run fast lint checks on Changes when saved files change"
+              onClick={() => setAutoCheckOnSave((v) => !v)}
+            >
+              <span
+                className={`qs-led ${autoCheckOnSave ? "is-ready" : ""}`}
+                aria-hidden="true"
+              />
+              <span>Auto: {autoCheckOnSave ? "ON" : "OFF"}</span>
+            </button>
+            <button
+              type="button"
+              className={`button button-quiet qs-compact-btn qs-checks-toggle ${subView === "overview" ? "is-open" : ""}`}
+              onClick={() =>
+                setSubView((view) =>
+                  view === "overview" ? "issues" : "overview",
+                )
+              }
             >
               <span
                 className={`qs-led ${
@@ -827,24 +1151,6 @@ export function QualityScreen({
               <span>
                 Checks {coverage.readyCount}/{coverage.totalCount}
               </span>
-            </button>
-            {installableProviders.length > 0 && (
-              <button
-                type="button"
-                className="button button-quiet qs-compact-btn"
-                disabled={running}
-                onClick={() => setSetupOpen(true)}
-              >
-                Setup ↗
-              </button>
-            )}
-            <button
-              type="button"
-              className="button button-quiet qs-compact-btn"
-              disabled={running}
-              onClick={() => void importSarif()}
-            >
-              Import SARIF
             </button>
             <button
               type="button"
@@ -867,7 +1173,9 @@ export function QualityScreen({
           </div>
         </div>
 
-        {(running || (!capabilities && !error) || analyzeDisabledReason) && (
+        {(running ||
+          (!capabilities && !error) ||
+          (analyzeDisabledReason && (Boolean(report) || trusted))) && (
           <div
             className={`qs-command-footer ${
               running || (!capabilities && !error)
@@ -906,9 +1214,9 @@ export function QualityScreen({
                   <button
                     type="button"
                     className="qs-mini-btn"
-                    onClick={() => setChecksOpen(true)}
+                    onClick={() => setSubView("overview")}
                   >
-                    View Checks
+                    Open Checks
                   </button>
                 )}
               </div>
@@ -919,21 +1227,6 @@ export function QualityScreen({
           </div>
         )}
       </header>
-
-      {checksOpen && capabilities && (
-        <QualityChecksDrawer
-          languages={capabilities.languages}
-          roots={capabilities.roots}
-          providers={capabilities.providers}
-          uncoveredLanguages={coverage.uncoveredLanguages}
-          running={running}
-          onOpenSetup={() => setSetupOpen(true)}
-          onImportSarif={() => void importSarif()}
-          onRemoveManaged={
-            service.removeQualityTools ? removeManagedTool : undefined
-          }
-        />
-      )}
 
       {/* Single-slot prioritized tactical gate banner */}
       {error ? (
@@ -946,7 +1239,7 @@ export function QualityScreen({
             <p>{error}</p>
           </div>
         </div>
-      ) : !trusted && ready.length > 0 ? (
+      ) : !trusted && report ? (
         <div className="qs-gate-card is-warn">
           <span className="qs-gate-mark" aria-hidden="true">
             !
@@ -984,7 +1277,8 @@ export function QualityScreen({
             Analyze changes ↗
           </button>
         </div>
-      ) : capabilities &&
+      ) : report &&
+        capabilities &&
         (coverage.tier === "uncovered" || coverage.tier === "partial_role") ? (
         <div
           className={`qs-gate-card ${coverage.tier === "partial_role" ? "is-setup" : "is-warn"}`}
@@ -1010,9 +1304,9 @@ export function QualityScreen({
             <button
               type="button"
               className="button button-quiet qs-compact-btn"
-              onClick={() => setChecksOpen((o) => !o)}
+              onClick={() => setSubView("overview")}
             >
-              {checksOpen ? "Hide Checks" : "Open Checks"}
+              Checks &amp; Coverage
             </button>
           </div>
         </div>
@@ -1105,7 +1399,7 @@ export function QualityScreen({
           className={`qs-subtab ${subView === "overview" ? "is-active" : ""}`}
           onClick={() => setSubView("overview")}
         >
-          <span className="qs-scope-code">02</span> Gate &amp; Coverage
+          <span className="qs-scope-code">02</span> Checks &amp; Coverage
         </button>
         <button
           type="button"
@@ -1355,51 +1649,69 @@ export function QualityScreen({
       )}
 
       {subView === "overview" && (
-        <div className="qs-overview-grid">
-          <section className="qs-blueprint-panel">
-            <span className="qs-kicker">
-              ADVISORY QUALITY GATE // {gate.state.toUpperCase()}
-            </span>
-            <h2>{gate.headline}</h2>
-            <ul className="qs-spec-list">
-              {gate.criteria.map((c, idx) => (
-                <li key={idx}>{c}</li>
-              ))}
-            </ul>
-          </section>
-          <section className="qs-blueprint-panel">
-            <span className="qs-kicker">WORKSPACE TELEMETRY &amp; SCOPE</span>
-            <dl className="qs-detail-grid">
-              <div className="is-wide">
-                <dt>DETECTED LANGUAGES</dt>
-                <dd>
-                  {capabilities?.languages.join(" · ") || "None detected"}
-                </dd>
-              </div>
-              <div className="is-wide">
-                <dt>SUBPROJECT ROOTS</dt>
-                <dd>{capabilities?.roots?.join(" · ") || "."}</dd>
-              </div>
-              <div>
-                <dt>GIT WORKSPACE</dt>
-                <dd>
-                  {capabilities?.isGitRepo
-                    ? `${capabilities.changedFiles?.length ?? 0} uncommitted path(s)`
-                    : "Non-Git workspace"}
-                </dd>
-              </div>
-              <div>
-                <dt>ACTIVE DEFAULT SCOPE</dt>
-                <dd>
-                  {!hasBaseline
-                    ? "Project (until first baseline completes)"
-                    : hasMeaningfulChanges
-                      ? "Changes (baseline + Git edits active)"
-                      : "Project"}
-                </dd>
-              </div>
-            </dl>
-          </section>
+        <div className="qs-overview-stack">
+          <div className="qs-overview-grid">
+            <section className="qs-blueprint-panel">
+              <span className="qs-kicker">
+                ADVISORY QUALITY GATE // {gate.state.toUpperCase()}
+              </span>
+              <h2>{gate.headline}</h2>
+              <ul className="qs-spec-list">
+                {gate.criteria.map((c, idx) => (
+                  <li key={idx}>{c}</li>
+                ))}
+              </ul>
+            </section>
+            <section className="qs-blueprint-panel">
+              <span className="qs-kicker">WORKSPACE TELEMETRY &amp; SCOPE</span>
+              <dl className="qs-detail-grid">
+                <div className="is-wide">
+                  <dt>DETECTED LANGUAGES</dt>
+                  <dd>
+                    {capabilities?.languages.join(" · ") || "None detected"}
+                  </dd>
+                </div>
+                <div className="is-wide">
+                  <dt>SUBPROJECT ROOTS</dt>
+                  <dd>{capabilities?.roots?.join(" · ") || "."}</dd>
+                </div>
+                <div>
+                  <dt>GIT WORKSPACE</dt>
+                  <dd>
+                    {capabilities?.isGitRepo
+                      ? `${capabilities.changedFiles?.length ?? 0} uncommitted path(s)`
+                      : "Non-Git workspace"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>ACTIVE DEFAULT SCOPE</dt>
+                  <dd>
+                    {!hasBaseline
+                      ? "Project (until first baseline completes)"
+                      : hasMeaningfulChanges
+                        ? "Changes (baseline + Git edits active)"
+                        : "Project"}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+          </div>
+          {capabilities && (
+            <QualityChecksDrawer
+              languages={capabilities.languages}
+              roots={capabilities.roots}
+              providers={capabilities.providers}
+              uncoveredLanguages={coverage.uncoveredLanguages}
+              running={running}
+              refreshing={recheckingTools}
+              onRefreshCapabilities={() => void refreshCapabilities()}
+              onOpenSetup={() => setSetupOpen(true)}
+              onImportSarif={() => void importSarif()}
+              onRemoveManaged={
+                service.removeQualityTools ? removeManagedTool : undefined
+              }
+            />
+          )}
         </div>
       )}
 
@@ -1534,89 +1846,200 @@ export function QualityScreen({
               </ul>
             )}
 
-            <div
-              className="qs-kpi-strip"
-              role="group"
-              aria-label="Quick filters"
-            >
-              <button
-                type="button"
-                className={`qs-kpi-pill ${
-                  filters.priority === "all" &&
-                  filters.change === "all" &&
-                  filters.decision === "open"
-                    ? "is-active"
-                    : ""
-                }`}
-                onClick={() =>
-                  setFilters((f) => ({
-                    ...f,
-                    priority: "all",
-                    change: "all",
-                    decision: "open",
-                  }))
-                }
-              >
-                <span>Open</span>
-                <strong>{kpis.openTotal}</strong>
-              </button>
-              {report.comparedTo && (
+            {autofixNotice && (
+              <div className="qs-autofix-banner" role="status">
+                <span>{autofixNotice}</span>
                 <button
                   type="button"
-                  className={`qs-kpi-pill is-new ${filters.change === "new" ? "is-active" : ""}`}
+                  className="qs-dismiss-btn"
+                  aria-label="Dismiss"
+                  onClick={() => setAutofixNotice(null)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
+            {confirmAutofix && (
+              <div
+                className="qs-autofix-banner"
+                role="region"
+                aria-label="Confirm batch auto-fix"
+              >
+                <span>
+                  Apply deterministic safe auto-fixes across{" "}
+                  <strong>{confirmAutofix.paths.length}</strong> file(s) (
+                  {confirmAutofix.providers.join(", ")}) and re-verify?
+                </span>
+                <div className="qs-actions-row">
+                  <button
+                    type="button"
+                    className="button button-quiet qs-compact-btn"
+                    disabled={autofixPending}
+                    onClick={() => setConfirmAutofix(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-primary anime-cta-chamfer qs-compact-btn"
+                    disabled={autofixPending}
+                    onClick={() =>
+                      void applySafeAutofix(
+                        confirmAutofix.providers,
+                        confirmAutofix.paths,
+                        confirmAutofix.label,
+                      )
+                    }
+                  >
+                    Confirm safe auto-fix ↗
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="qs-toolbar-row">
+              <div
+                className="qs-kpi-strip"
+                role="group"
+                aria-label="Quick filters"
+              >
+                <button
+                  type="button"
+                  className={`qs-kpi-pill ${
+                    filters.priority === "all" &&
+                    filters.change === "all" &&
+                    filters.decision === "open"
+                      ? "is-active"
+                      : ""
+                  }`}
                   onClick={() =>
                     setFilters((f) => ({
                       ...f,
-                      change: f.change === "new" ? "all" : "new",
+                      priority: "all",
+                      change: "all",
                       decision: "open",
                     }))
                   }
                 >
-                  <span>New</span>
-                  <strong>{kpis.introducedCount}</strong>
+                  <span>Open</span>
+                  <strong>{kpis.openTotal}</strong>
                 </button>
-              )}
-              <button
-                type="button"
-                className={`qs-kpi-pill is-error ${filters.priority === "error" ? "is-active" : ""}`}
-                onClick={() =>
-                  setFilters((f) => ({
-                    ...f,
-                    priority: f.priority === "error" ? "all" : "error",
-                    decision: "open",
-                  }))
-                }
-              >
-                <span>Errors</span>
-                <strong>{kpis.errorCount}</strong>
-              </button>
-              <button
-                type="button"
-                className={`qs-kpi-pill is-warn ${filters.priority === "warning" ? "is-active" : ""}`}
-                onClick={() =>
-                  setFilters((f) => ({
-                    ...f,
-                    priority: f.priority === "warning" ? "all" : "warning",
-                    decision: "open",
-                  }))
-                }
-              >
-                <span>Warnings</span>
-                <strong>{kpis.warningCount}</strong>
-              </button>
-              <button
-                type="button"
-                className={`qs-kpi-pill ${filters.decision === "ignored" ? "is-active" : ""}`}
-                onClick={() =>
-                  setFilters((f) => ({
-                    ...f,
-                    decision: f.decision === "ignored" ? "open" : "ignored",
-                  }))
-                }
-              >
-                <span>Ignored</span>
-                <strong>{kpis.ignoredCount}</strong>
-              </button>
+                {report.comparedTo && (
+                  <button
+                    type="button"
+                    className={`qs-kpi-pill is-new ${filters.change === "new" ? "is-active" : ""}`}
+                    onClick={() =>
+                      setFilters((f) => ({
+                        ...f,
+                        change: f.change === "new" ? "all" : "new",
+                        decision: "open",
+                      }))
+                    }
+                  >
+                    <span>New</span>
+                    <strong>{kpis.introducedCount}</strong>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`qs-kpi-pill is-error ${filters.priority === "error" ? "is-active" : ""}`}
+                  onClick={() =>
+                    setFilters((f) => ({
+                      ...f,
+                      priority: f.priority === "error" ? "all" : "error",
+                      decision: "open",
+                    }))
+                  }
+                >
+                  <span>Errors</span>
+                  <strong>{kpis.errorCount}</strong>
+                </button>
+                <button
+                  type="button"
+                  className={`qs-kpi-pill is-warn ${filters.priority === "warning" ? "is-active" : ""}`}
+                  onClick={() =>
+                    setFilters((f) => ({
+                      ...f,
+                      priority: f.priority === "warning" ? "all" : "warning",
+                      decision: "open",
+                    }))
+                  }
+                >
+                  <span>Warnings</span>
+                  <strong>{kpis.warningCount}</strong>
+                </button>
+                <button
+                  type="button"
+                  className={`qs-kpi-pill ${filters.decision === "ignored" ? "is-active" : ""}`}
+                  onClick={() =>
+                    setFilters((f) => ({
+                      ...f,
+                      decision: f.decision === "ignored" ? "open" : "ignored",
+                    }))
+                  }
+                >
+                  <span>Ignored</span>
+                  <strong>{kpis.ignoredCount}</strong>
+                </button>
+              </div>
+
+              <div className="qs-actions-row">
+                {trusted &&
+                  service.applyQualityAutofix &&
+                  visibleAutofix.eligibleCount > 0 && (
+                    <button
+                      type="button"
+                      className="button button-quiet qs-compact-btn"
+                      disabled={running || autofixPending || unsavedCount > 0}
+                      title={
+                        unsavedCount > 0
+                          ? "Save unsaved buffers before running auto-fix"
+                          : `Run safe auto-fixers (${visibleAutofix.providers.join(", ")}) on ${visibleAutofix.paths.length} file(s)`
+                      }
+                      onClick={() => {
+                        if (visibleAutofix.paths.length === 1) {
+                          void applySafeAutofix(
+                            visibleAutofix.providers,
+                            visibleAutofix.paths,
+                            visibleAutofix.paths[0],
+                          );
+                        } else {
+                          setConfirmAutofix({
+                            providers: visibleAutofix.providers,
+                            paths: visibleAutofix.paths,
+                            label: `${visibleAutofix.paths.length} files`,
+                          });
+                        }
+                      }}
+                    >
+                      Safe auto-fix ({visibleAutofix.eligibleCount})
+                    </button>
+                  )}
+                <div
+                  className="qs-view-switch"
+                  role="group"
+                  aria-label="Queue grouping"
+                >
+                  {(
+                    [
+                      ["file", "By File"],
+                      ["rule", "By Rule"],
+                      ["flat", "Flat"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`qs-view-btn ${effectiveQueueView === mode ? "is-active" : ""}`}
+                      aria-pressed={effectiveQueueView === mode}
+                      onClick={() => setExplicitQueueView(mode)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             <div className="qs-filter-toolbar">
@@ -1757,6 +2180,34 @@ export function QualityScreen({
                         >
                           Clear
                         </button>
+                        {trusted &&
+                          service.applyQualityAutofix &&
+                          selectedAutofix.eligibleCount > 0 && (
+                            <button
+                              type="button"
+                              className="qs-mini-btn is-amber"
+                              disabled={
+                                running || autofixPending || unsavedCount > 0
+                              }
+                              onClick={() => {
+                                if (selectedAutofix.paths.length === 1) {
+                                  void applySafeAutofix(
+                                    selectedAutofix.providers,
+                                    selectedAutofix.paths,
+                                    selectedAutofix.paths[0],
+                                  );
+                                } else {
+                                  setConfirmAutofix({
+                                    providers: selectedAutofix.providers,
+                                    paths: selectedAutofix.paths,
+                                    label: `${selectedAutofix.paths.length} selected files`,
+                                  });
+                                }
+                              }}
+                            >
+                              Safe fix ({selectedAutofix.eligibleCount})
+                            </button>
+                          )}
                         <button
                           type="button"
                           className="qs-mini-btn is-cyan"
@@ -1774,63 +2225,182 @@ export function QualityScreen({
                 </div>
 
                 <div className="qs-queue-list">
-                  {filteredFindings
-                    .slice(0, 250)
-                    .map(({ finding, index, decision }) => {
-                      const fp = findingId(finding);
-                      const checked = selectedFingerprints.includes(fp);
-                      const isActive = issue === finding;
-                      const cat = normalizeQualityCategory(finding);
+                  {(() => {
+                    let remaining = 250;
+                    return groupedFindings.map((group) => {
+                      if (remaining <= 0) return null;
+                      const isCollapsed =
+                        effectiveQueueView !== "flat" &&
+                        Boolean(collapsedGroups[group.key]);
+                      const slice = isCollapsed
+                        ? []
+                        : group.items.slice(0, remaining);
+                      remaining -= slice.length;
+                      const groupAutofix = collectAutofixTargets(
+                        group.items.map((item) => item.finding),
+                        readyProviderSet,
+                      );
+                      const groupFps = group.items.map((item) =>
+                        findingId(item.finding),
+                      );
+                      const groupAllSelected =
+                        groupFps.length > 0 &&
+                        groupFps.every((fp) =>
+                          selectedFingerprints.includes(fp),
+                        );
                       return (
-                        <div
-                          key={`${fp}-${index}`}
-                          className={`qs-issue-row is-prio-${finding.priority === "error" ? "error" : "warning"} ${isActive ? "is-active" : ""}`}
-                        >
-                          <label className="qs-issue-check">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${finding.rule} at ${finding.path}:${finding.line}`}
-                              checked={checked}
-                              onChange={() => toggleSelection(finding)}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            className={`qs-issue-btn ${isActive ? "is-active" : ""}`}
-                            onClick={() => {
-                              setSelectedIndex(index);
-                              setMobileDetailOpen(true);
-                            }}
-                          >
-                            <span className="qs-issue-badges">
-                              <span
-                                className={`qs-prio-badge is-${finding.priority === "error" ? "error" : "warning"}`}
+                        <div key={group.key} className="qs-group-block">
+                          {effectiveQueueView !== "flat" && (
+                            <div className="qs-group-head">
+                              <button
+                                type="button"
+                                className="qs-group-toggle"
+                                aria-expanded={!isCollapsed}
+                                onClick={() =>
+                                  setCollapsedGroups((prev) => ({
+                                    ...prev,
+                                    [group.key]: !isCollapsed,
+                                  }))
+                                }
                               >
-                                {finding.priority === "error" ? "ERR" : "WARN"}
-                              </span>
-                              <span className="qs-tag">
-                                {cat.toUpperCase()}
-                              </span>
-                              {finding.change === "introduced" && (
-                                <span className="qs-tag is-new">NEW</span>
-                              )}
-                              {decision?.status === "ignored" && (
-                                <span className="qs-tag is-ignored">
-                                  IGNORED
+                                <span aria-hidden="true">
+                                  {isCollapsed ? "▸" : "▾"}
                                 </span>
-                              )}
-                            </span>
-                            <span className="qs-issue-title">
-                              {finding.message}
-                            </span>
-                            <span className="qs-issue-meta">
-                              {finding.path}:{finding.line} · {finding.provider}{" "}
-                              · {finding.rule}
-                            </span>
-                          </button>
+                                <span className="qs-group-label">
+                                  {group.label}
+                                </span>
+                                <span className="qs-group-sub">
+                                  ({group.items.length} · {group.sublabel})
+                                </span>
+                              </button>
+                              <div className="qs-group-meta">
+                                {group.newCount > 0 && (
+                                  <span className="qs-tag is-new">
+                                    +{group.newCount} NEW
+                                  </span>
+                                )}
+                                {group.errorCount > 0 && (
+                                  <span className="qs-prio-badge is-error">
+                                    {group.errorCount} ERR
+                                  </span>
+                                )}
+                                {trusted &&
+                                  service.applyQualityAutofix &&
+                                  groupAutofix.eligibleCount > 0 && (
+                                    <button
+                                      type="button"
+                                      className="qs-mini-btn is-cyan"
+                                      disabled={
+                                        running ||
+                                        autofixPending ||
+                                        unsavedCount > 0
+                                      }
+                                      onClick={() => {
+                                        if (groupAutofix.paths.length === 1) {
+                                          void applySafeAutofix(
+                                            groupAutofix.providers,
+                                            groupAutofix.paths,
+                                            group.label,
+                                          );
+                                        } else {
+                                          setConfirmAutofix({
+                                            providers: groupAutofix.providers,
+                                            paths: groupAutofix.paths,
+                                            label: group.label,
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      Safe fix
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  className="qs-mini-btn"
+                                  onClick={() =>
+                                    setSelectedFingerprints((prev) =>
+                                      groupAllSelected
+                                        ? prev.filter(
+                                            (fp) => !groupFps.includes(fp),
+                                          )
+                                        : Array.from(
+                                            new Set([...prev, ...groupFps]),
+                                          ),
+                                    )
+                                  }
+                                >
+                                  {groupAllSelected ? "Unselect" : "Select"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          {slice.map(
+                            ({ finding, index, decision, decisionScope }) => {
+                              const fp = findingId(finding);
+                              const checked = selectedFingerprints.includes(fp);
+                              const isActive = issue === finding;
+                              const cat = normalizeQualityCategory(finding);
+                              return (
+                                <div
+                                  key={`${fp}-${index}`}
+                                  className={`qs-issue-row is-prio-${finding.priority === "error" ? "error" : "warning"} ${isActive ? "is-active" : ""}`}
+                                >
+                                  <label className="qs-issue-check">
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Select ${finding.rule} at ${finding.path}:${finding.line}`}
+                                      checked={checked}
+                                      onChange={() => toggleSelection(finding)}
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    className={`qs-issue-btn ${isActive ? "is-active" : ""}`}
+                                    onClick={() => {
+                                      setSelectedIndex(index);
+                                      setMobileDetailOpen(true);
+                                    }}
+                                  >
+                                    <span className="qs-issue-badges">
+                                      <span
+                                        className={`qs-prio-badge is-${finding.priority === "error" ? "error" : "warning"}`}
+                                      >
+                                        {finding.priority === "error"
+                                          ? "ERR"
+                                          : "WARN"}
+                                      </span>
+                                      <span className="qs-tag">
+                                        {cat.toUpperCase()}
+                                      </span>
+                                      {finding.change === "introduced" && (
+                                        <span className="qs-tag is-new">
+                                          NEW
+                                        </span>
+                                      )}
+                                      {decision?.status === "ignored" && (
+                                        <span className="qs-tag is-ignored">
+                                          {decisionScope === "rule"
+                                            ? "MUTED"
+                                            : "IGNORED"}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="qs-issue-title">
+                                      {finding.message}
+                                    </span>
+                                    <span className="qs-issue-meta">
+                                      {finding.path}:{finding.line} ·{" "}
+                                      {finding.provider} · {finding.rule}
+                                    </span>
+                                  </button>
+                                </div>
+                              );
+                            },
+                          )}
                         </div>
                       );
-                    })}
+                    });
+                  })()}
 
                   {filteredFindings.length > 250 && (
                     <p className="qs-queue-empty">
@@ -1872,16 +2442,33 @@ export function QualityScreen({
               <QualityInspector
                 issue={issue}
                 decision={issueDecision}
+                decisionScope={issueDecisionScope}
                 excerpt={excerpt}
                 trusted={trusted}
                 rookBusy={rookBusy}
                 rookModelConfigured={rookModelConfigured}
                 ignoreOpen={ignoreOpen}
                 ignoreReason={ignoreReason}
+                ignoreScope={ignoreScope}
                 decisionPending={decisionPending}
+                autofixable={Boolean(
+                  issue &&
+                    service.applyQualityAutofix &&
+                    isAutofixableFinding(issue, readyProviderSet),
+                )}
+                autofixBusy={autofixPending}
+                unsavedCount={unsavedCount}
                 onMobileBack={() => setMobileDetailOpen(false)}
                 onOpenFile={onOpenFile}
                 onAskRook={onAskRook}
+                onApplySafeAutofix={() => {
+                  if (!issue) return;
+                  void applySafeAutofix(
+                    [issue.provider],
+                    [issue.path],
+                    issue.path,
+                  );
+                }}
                 onStartFixSingle={() => {
                   setRemediatePreset("single");
                   setRemediateOpen(true);
@@ -1889,7 +2476,10 @@ export function QualityScreen({
                 onOpenRookModelPicker={onOpenRookModelPicker}
                 onToggleIgnore={() => setIgnoreOpen((v) => !v)}
                 onIgnoreReasonChange={setIgnoreReason}
-                onSaveDecision={(f, s, r) => void updateDecision(f, s, r)}
+                onIgnoreScopeChange={setIgnoreScope}
+                onSaveDecision={(f, s, r, scope) =>
+                  void updateDecision(f, s, r, scope)
+                }
               />
             </div>
           </div>
@@ -1900,45 +2490,91 @@ export function QualityScreen({
                 ⌖
               </span>
               <div>
-                <span className="eyebrow">01 / BLUEPRINT BRIEFING</span>
-                <h2>Ready to inspect {project.name}</h2>
+                <span className="eyebrow">01 / MISSION ONBOARDING</span>
+                <h2>Set up &amp; scan {project.name}</h2>
                 <p>
-                  Start from saved files on disk. Initial findings establish
-                  your baseline instead of treating existing code as
-                  regressions.
+                  {!trusted
+                    ? "Approve local execution, install any missing managed tools, and run your baseline in one step."
+                    : coverage.detail}
                 </p>
               </div>
-              {ready.length > 0 && trusted && (
+              <div className="qs-actions-row">
+                <button
+                  type="button"
+                  className="button button-quiet qs-compact-btn"
+                  disabled={running || recheckingTools}
+                  onClick={() => void refreshCapabilities()}
+                >
+                  {recheckingTools ? "Checking PATH…" : "Re-check tools"}
+                </button>
                 <button
                   type="button"
                   className="button button-primary anime-cta-chamfer"
                   disabled={running}
-                  onClick={startAnalysisFlow}
+                  onClick={() => void runUnifiedOnboarding()}
                 >
-                  {effectiveScope === "changes"
-                    ? "Analyze changes ↗"
-                    : "Analyze project ↗"}
+                  {!trusted
+                    ? installableProviders.length > 0
+                      ? "Trust, setup & scan ↗"
+                      : ready.length > 0
+                        ? "Trust & analyze project ↗"
+                        : "Trust & configure checks ↗"
+                    : installableProviders.length > 0
+                      ? "Install managed & scan ↗"
+                      : ready.length > 0
+                        ? "Analyze project ↗"
+                        : "Open Checks & Setup ↗"}
                 </button>
-              )}
+              </div>
             </div>
+            {capabilities && capabilities.providers.length > 0 && (
+              <div className="qs-onboarding-checklist">
+                {capabilities.providers.map((p) => (
+                  <div key={p.id} className="qs-onboarding-item">
+                    <span>
+                      <strong>{p.id}</strong> · {p.language}
+                    </span>
+                    <span
+                      className={`qs-status-pill ${
+                        p.available
+                          ? p.requiresBuild
+                            ? "is-warn"
+                            : "is-ready"
+                          : p.installable
+                            ? "is-setup"
+                            : "is-missing"
+                      }`}
+                    >
+                      {p.available
+                        ? "READY"
+                        : p.installable
+                          ? `MANAGED ${p.managedVersion ?? ""}`.trim()
+                          : "EXTERNAL CLI"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="qs-briefing-pillars">
               <div className="qs-pillar">
                 <span>01 BOUNDED DISCOVERY</span>
                 <p>
-                  Discovers subproject manifests across{" "}
-                  {capabilities?.roots?.length ?? 1} root(s) while skipping
-                  build caches and vendor trees.
+                  Discovers manifests across {capabilities?.roots?.length ?? 1}{" "}
+                  root(s) while skipping build caches and vendor trees.
                 </p>
               </div>
               <div className="qs-pillar">
-                <span>02 LOCAL SUBSYSTEMS</span>
-                <p>{coverage.detail}</p>
+                <span>02 DETERMINISTIC AUTO-FIX</span>
+                <p>
+                  Fixes safe Biome, Ruff, and ESLint findings in under a second
+                  and re-verifies before routing complex issues to Rook.
+                </p>
               </div>
               <div className="qs-pillar is-cyan">
-                <span>03 ROOK VERIFICATION</span>
+                <span>03 CHANGES VERDICT</span>
                 <p>
-                  Send up to 15 related issues to Rook, then verify resolved
-                  fixes by re-running local analyzers.
+                  Establishes a project baseline so uncommitted edits show crisp
+                  PASS or HOLD status right before committing.
                 </p>
               </div>
             </div>

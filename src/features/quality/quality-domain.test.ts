@@ -7,14 +7,18 @@ import type {
 } from "../../services/contracts";
 import {
   buildDecisionMap,
+  collectAutofixTargets,
+  computeChangesVerdict,
   computeQualityGate,
   computeQualityKpis,
   DEFAULT_QUALITY_FILTERS,
   extractBoundedExcerpt,
   filterQualityFindings,
   findingId,
+  groupQualityFindings,
   mapEditorDiagnosticsToQualityFindings,
   providerLanguageLookup,
+  ruleDecisionId,
   summarizeCoverageState,
 } from "./quality-domain";
 
@@ -230,6 +234,78 @@ describe("quality-domain", () => {
       warningCount: 0,
       ignoredCount: 1,
       resolvedCount: 3,
+    });
+  });
+
+  it("supports rule-wide mutes, grouping by file/rule, changes verdicts, and safe autofix targeting", () => {
+    const ruleMuted = buildDecisionMap([
+      {
+        fingerprint: ruleDecisionId("ruff", "F401"),
+        status: "ignored",
+        reason: "ignore rule globally",
+        updatedAt: 20,
+      },
+    ]);
+    const langs = providerLanguageLookup([
+      { id: "ruff", language: "Python", available: true, description: "" },
+      {
+        id: "eslint",
+        language: "JavaScript / TypeScript",
+        available: true,
+        description: "",
+      },
+    ]);
+    const filtered = filterQualityFindings(
+      sampleFindings,
+      DEFAULT_QUALITY_FILTERS,
+      ruleMuted,
+      langs,
+    );
+    expect(filtered.map((item) => item.finding.rule)).toEqual(["no-undef"]);
+
+    const groupedByFile = groupQualityFindings(
+      sampleFindings.map((finding, index) => ({ finding, index })),
+      "file",
+    );
+    expect(groupedByFile.map((g) => g.label)).toEqual(["b.ts", "a.py"]);
+
+    const verdict = computeChangesVerdict({
+      run: {
+        id: "r2",
+        completedAt: 10,
+        status: "completed",
+        findings: [sampleFindings[1]],
+        providers: [],
+        warnings: [],
+        sourceDigest: "d",
+        comparedTo: "r1",
+        scope: "changes",
+      },
+      kpis: {
+        openTotal: 1,
+        introducedCount: 1,
+        errorCount: 1,
+        warningCount: 0,
+        ignoredCount: 0,
+        resolvedCount: 0,
+      },
+      coverage: summarizeCoverageState({
+        languages: ["Python"],
+        providers: [
+          { id: "ruff", language: "Python", available: true, description: "" },
+        ],
+        truncated: false,
+        sourceDigest: "d",
+      }),
+      stale: false,
+    });
+    expect(verdict.state).toBe("hold");
+
+    const autofix = collectAutofixTargets(sampleFindings, new Set(["ruff"]));
+    expect(autofix).toEqual({
+      providers: ["ruff"],
+      paths: ["a.py"],
+      eligibleCount: 1,
     });
   });
 });
