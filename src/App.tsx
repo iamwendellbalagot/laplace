@@ -14,6 +14,7 @@ import type {
   EditorDiagnostic,
   ProjectSummary,
   ProjectSymbolEntry,
+  QualityRun,
   ReviewDiffBaseline,
   RookContextChip,
   RookMode,
@@ -91,7 +92,9 @@ import {
 } from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { SecurityScreen } from "./features/security/SecurityScreen";
+import { checkRookModelAvailability } from "./features/editor/file-xray";
 import { QualityScreen } from "./features/quality/QualityScreen";
+import type { QualityRemediationLaunchRequest } from "./features/quality/quality-remediation";
 import type { SecurityRemediationLaunchRequest } from "./features/security/security-remediation";
 import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
 import {
@@ -380,6 +383,14 @@ export function App({ service, browserPreview = false }: AppProps) {
   const rookPermissionPending = useRookStore((s) => s.permissionPending);
   const rookActiveWorktree = useRookStore((s) => s.activeWorktree);
   const securityBatch = useRookStore((s) => s.securityBatch);
+  const qualityBatch = useRookStore((s) => s.qualityBatch);
+  const rookCurrentModel = useRookStore((s) => s.currentModel);
+  const rookProviders = useRookStore((s) => s.providers);
+  const [latestQuality, setLatestQuality] = useState<{
+    projectId: string;
+    run: QualityRun | null;
+    stale: boolean;
+  } | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [windowSwitcherOpen, setWindowSwitcherOpen] = useState(false);
@@ -1364,16 +1375,26 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
   }
 
-  async function launchSecurityRemediation(
-    request: SecurityRemediationLaunchRequest,
-  ) {
+  async function prepareAndLaunchRemediation(params: {
+    target: "direct" | "worktree";
+    worktreePrefix: string;
+    checkpointLabel: string;
+    summaryText: string;
+    promptText: string;
+    onBeforePrompt: (info: {
+      projectId: string;
+      effectiveTarget: "direct" | "worktree";
+      worktreePath?: string;
+    }) => void;
+    onRollback: () => void;
+  }) {
     if (!activeProject || browserPreview) return;
     if (rookStarting.current || Boolean(useRookStore.getState().runId)) {
       throw new Error("Wait for the active Rook turn to finish first.");
     }
     const targetProject = activeProject;
     const effectiveTarget: "direct" | "worktree" =
-      request.target === "worktree" && targetProject.isGitRepository
+      params.target === "worktree" && targetProject.isGitRepository
         ? "worktree"
         : "direct";
     const store = useRookStore.getState();
@@ -1387,7 +1408,7 @@ export function App({ service, browserPreview = false }: AppProps) {
 
     let wt = store.activeWorktree;
     if (effectiveTarget === "worktree" && !wt) {
-      const changeId = `sec-${crypto.randomUUID().slice(0, 8)}`;
+      const changeId = `${params.worktreePrefix}-${crypto.randomUUID().slice(0, 8)}`;
       wt = await service.createCandidateWorktree(targetProject.id, changeId);
       useRookStore.getState().setActiveWorktree(wt);
       useRookStore.getState().setWorktreeSnapshot(null);
@@ -1443,42 +1464,83 @@ export function App({ service, browserPreview = false }: AppProps) {
 
     if (targetProject.isGitRepository) {
       await service
-        .saveWorkspaceCheckpoint(
-          targetProject.id,
-          "Before Security Remediation",
-        )
+        .saveWorkspaceCheckpoint(targetProject.id, params.checkpointLabel)
         .catch(() => undefined);
     }
 
-    const batchRecord = {
+    params.onBeforePrompt({
       projectId: targetProject.id,
-      scanId: request.scanId,
-      preset: request.preset,
-      findingIds: request.findingIds,
-      target: effectiveTarget,
+      effectiveTarget,
       worktreePath: effectiveTarget === "worktree" ? wt?.path : undefined,
-      startedAt: new Date().toISOString(),
-      status: "running" as const,
-    };
+    });
     const appStore = useRookStore.getState();
-    appStore.setSecurityBatch(batchRecord);
     appStore.setPendingPlanTurn(null);
     appStore.setMessages((items) => [
       ...items,
-      { role: "user", text: request.summaryText },
+      { role: "user", text: params.summaryText },
     ]);
 
     try {
-      await service.promptRookAsk(sessionId, request.promptText, undefined);
+      await service.promptRookAsk(sessionId, params.promptText, undefined);
       focusDockedRook();
     } catch (failure) {
+      params.onRollback();
       const rollback = useRookStore.getState();
-      rollback.setSecurityBatch(null);
       rollback.setMessages((items) =>
         items.at(-1)?.role === "user" ? items.slice(0, -1) : items,
       );
       throw failure;
     }
+  }
+
+  async function launchSecurityRemediation(
+    request: SecurityRemediationLaunchRequest,
+  ) {
+    await prepareAndLaunchRemediation({
+      target: request.target,
+      worktreePrefix: "sec",
+      checkpointLabel: "Before Security Remediation",
+      summaryText: request.summaryText,
+      promptText: request.promptText,
+      onBeforePrompt: ({ projectId, effectiveTarget, worktreePath }) => {
+        useRookStore.getState().setSecurityBatch({
+          projectId,
+          scanId: request.scanId,
+          preset: request.preset,
+          findingIds: request.findingIds,
+          target: effectiveTarget,
+          worktreePath,
+          startedAt: new Date().toISOString(),
+          status: "running",
+        });
+      },
+      onRollback: () => useRookStore.getState().setSecurityBatch(null),
+    });
+  }
+
+  async function launchQualityRemediation(
+    request: QualityRemediationLaunchRequest,
+  ) {
+    await prepareAndLaunchRemediation({
+      target: request.target,
+      worktreePrefix: "qual",
+      checkpointLabel: "Before Code Quality Fix",
+      summaryText: request.summaryText,
+      promptText: request.promptText,
+      onBeforePrompt: ({ projectId, effectiveTarget, worktreePath }) => {
+        useRookStore.getState().setQualityBatch({
+          projectId,
+          runId: request.runId,
+          preset: request.preset,
+          findingFingerprints: request.findingFingerprints,
+          target: effectiveTarget,
+          worktreePath,
+          startedAt: new Date().toISOString(),
+          status: "running",
+        });
+      },
+      onRollback: () => useRookStore.getState().setQualityBatch(null),
+    });
   }
 
   async function startNewRookChat() {
@@ -1888,6 +1950,18 @@ export function App({ service, browserPreview = false }: AppProps) {
                 ...currentBatch,
                 status: "settled",
                 runId: runId ?? currentBatch.runId,
+              });
+            }
+            const currentQualityBatch = useRookStore.getState().qualityBatch;
+            if (
+              currentQualityBatch &&
+              currentQualityBatch.status === "running" &&
+              currentQualityBatch.projectId === projectId
+            ) {
+              useRookStore.getState().setQualityBatch({
+                ...currentQualityBatch,
+                status: "settled",
+                rookRunId: runId ?? currentQualityBatch.rookRunId,
               });
             }
             const activeWt =
@@ -2959,6 +3033,29 @@ export function App({ service, browserPreview = false }: AppProps) {
     navHistoryIndex,
   ]);
 
+  useEffect(() => {
+    if (!activeProject || browserPreview) {
+      setLatestQuality(null);
+      return;
+    }
+    let alive = true;
+    void service
+      .listQualityScans(activeProject.id)
+      .then((runs) => {
+        if (alive) {
+          setLatestQuality({
+            projectId: activeProject.id,
+            run: runs[0] ?? null,
+            stale: false,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [activeProject?.id, browserPreview, service]);
+
   async function savePreferences(next: UiPreferences) {
     if (browserPreview) {
       setPreferences(next);
@@ -3280,6 +3377,25 @@ export function App({ service, browserPreview = false }: AppProps) {
       },
     ];
 
+    if (activeProject && !browserPreview) {
+      items.push(
+        {
+          id: "open-code-quality",
+          label: "Code Quality: Open Workbench",
+          description: "Inspect local analyzer findings and verify fixes",
+          category: "action",
+          run: () => navigateTracked("quality"),
+        },
+        {
+          id: "quality-cancel-scan",
+          label: "Code Quality: Cancel Running Analysis",
+          description: "Stop any active local quality analyzer processes",
+          category: "action",
+          run: () => void service.cancelQualityScan(activeProject.id),
+        },
+      );
+    }
+
     if (activeProject?.isGitRepository) {
       items.push(
         {
@@ -3511,6 +3627,16 @@ export function App({ service, browserPreview = false }: AppProps) {
             navigateTracked("editor");
           }}
           onOpenQuality={() => navigateTracked("quality")}
+          latestQualityRun={
+            latestQuality?.projectId === activeProject.id
+              ? latestQuality.run
+              : null
+          }
+          latestQualityStale={
+            latestQuality?.projectId === activeProject.id
+              ? latestQuality.stale
+              : false
+          }
           onRunQuickRecipe={async (name) => {
             const execution = await service.runProjectRecipe(
               activeProject.id,
@@ -3564,6 +3690,10 @@ export function App({ service, browserPreview = false }: AppProps) {
             doc.content !== doc.savedContent,
         )
       : [];
+    const modelError = checkRookModelAvailability(
+      rookCurrentModel,
+      rookProviders,
+    );
     nonEditorView = (
       <QualityScreen
         service={service}
@@ -3572,14 +3702,25 @@ export function App({ service, browserPreview = false }: AppProps) {
         trusted={workspaceTrusted}
         rookWorktreeActive={Boolean(rookActiveWorktree)}
         rookBusy={Boolean(rookRunId)}
+        rookModelConfigured={!modelError}
+        rookModelName={rookCurrentModel?.name ?? null}
+        qualityBatch={qualityBatch}
         unsavedCount={dirtyQualityDocs.length}
+        editorDiagnostics={editorDiagnostics}
+        activeFilePath={
+          documents.find((doc) => doc.key === activeDocumentKey)?.path ?? null
+        }
         onSaveAllDirty={() => saveDocuments(dirtyQualityDocs)}
         onTrust={async () => {
           if (!activeProject) return;
           await service.trustWorkspace(activeProject.id);
           setWorkspaceTrusted(true);
         }}
-        onOpenFile={(path, line) => void openProjectFile(path, { line })}
+        onOpenFile={(path, line) => {
+          navigateTo("editor");
+          void openProjectFile(path, { line });
+        }}
+        onOpenProject={() => void openProject()}
         onAskRook={(prompt) => {
           useRookStore.getState().setDraft(prompt);
           if (activeProject)
@@ -3587,13 +3728,28 @@ export function App({ service, browserPreview = false }: AppProps) {
           focusDockedRook();
           if (rookMode !== "ask") void switchRookMode("ask");
         }}
-        onFixWithRook={(prompt) => {
-          useRookStore.getState().setDraft(prompt);
-          if (activeProject)
-            rookDraftByProject.current[activeProject.id] = prompt;
+        onLaunchRemediation={launchQualityRemediation}
+        onApplyRookWorktree={applyActiveWorktree}
+        onFocusRook={focusDockedRook}
+        onOpenRookModelPicker={() => {
           focusDockedRook();
-          if (rookMode !== "build") void switchRookMode("build");
+          useRookStore.getState().requestOpenModelPicker();
         }}
+        onMarkRemediationReScanned={() => {
+          const current = useRookStore.getState().qualityBatch;
+          if (current) {
+            useRookStore.getState().setQualityBatch({
+              ...current,
+              status: "re_scanned",
+            });
+          }
+        }}
+        onDismissRemediationBanner={() =>
+          useRookStore.getState().setQualityBatch(null)
+        }
+        onLatestRunChange={(projectId, run, stale) =>
+          setLatestQuality({ projectId, run, stale })
+        }
       />
     );
   } else if (page === "security") {
@@ -4319,6 +4475,24 @@ export function App({ service, browserPreview = false }: AppProps) {
           )}
           <span className="status-separator" />
           <span>Local-first</span>
+          {activeProject &&
+            latestQuality?.projectId === activeProject.id &&
+            latestQuality.run && (
+              <>
+                <span className="status-separator" />
+                <button
+                  type="button"
+                  className="statusbar-quality-link"
+                  title="Open Code Quality workbench"
+                  onClick={() => navigateTracked("quality")}
+                >
+                  Quality:{" "}
+                  {latestQuality.stale
+                    ? "stale"
+                    : `${latestQuality.run.findings.length} open`}
+                </button>
+              </>
+            )}
         </div>
         <div className="statusbar-group statusbar-secondary">
           {shortcutLeader === "ctrl-b" ? (

@@ -82,6 +82,9 @@ import {
   type SecurityScanRecord,
   type SecurityScanScope,
   type QualityCapabilities,
+  type QualityDecision,
+  type QualityDecisionStatus,
+  type QualityProgressEvent,
   type QualityRun,
 } from "./contracts";
 
@@ -92,9 +95,26 @@ export interface AppService {
     reportPath: string,
   ): Promise<QualityRun>;
   getQualityCapabilities(projectId: string): Promise<QualityCapabilities>;
-  startQualityScan(projectId: string): Promise<QualityRun>;
+  startQualityScan(
+    projectId: string,
+    options?: { scope?: "project" | "changes"; allowBuildChecks?: boolean },
+  ): Promise<QualityRun>;
   listQualityScans(projectId: string): Promise<QualityRun[]>;
   cancelQualityScan(projectId: string): Promise<void>;
+  listQualityDecisions(projectId: string): Promise<QualityDecision[]>;
+  saveQualityDecision(
+    projectId: string,
+    fingerprint: string,
+    status: QualityDecisionStatus,
+    reason: string,
+  ): Promise<QualityDecision[]>;
+  pruneQualityHistory(
+    projectId: string,
+    keepCount: number,
+  ): Promise<QualityRun[]>;
+  listenQualityProgress(
+    listener: (event: QualityProgressEvent) => void,
+  ): Promise<UnlistenFn>;
   getSecurityCapabilities(projectId: string): Promise<SecurityCapabilities>;
   startSecurityScan(
     projectId: string,
@@ -521,8 +541,15 @@ export class TauriAppService implements AppService {
     }
   }
 
-  async startQualityScan(projectId: string): Promise<QualityRun> {
-    const request = this.workspaceRequest(projectId);
+  async startQualityScan(
+    projectId: string,
+    options?: { scope?: "project" | "changes"; allowBuildChecks?: boolean },
+  ): Promise<QualityRun> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      allowBuildChecks: Boolean(options?.allowBuildChecks),
+      ...(options?.scope ? { scope: options.scope } : {}),
+    };
     try {
       return await invoke<QualityRun>("start_quality_scan", { request });
     } catch (error) {
@@ -546,6 +573,61 @@ export class TauriAppService implements AppService {
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }
+  }
+
+  async listQualityDecisions(projectId: string): Promise<QualityDecision[]> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<QualityDecision[]>("list_quality_decisions", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async saveQualityDecision(
+    projectId: string,
+    fingerprint: string,
+    status: QualityDecisionStatus,
+    reason: string,
+  ): Promise<QualityDecision[]> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      fingerprint,
+      status,
+      reason,
+    };
+    try {
+      return await invoke<QualityDecision[]>("save_quality_decision", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async pruneQualityHistory(
+    projectId: string,
+    keepCount: number,
+  ): Promise<QualityRun[]> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      keepCount,
+    };
+    try {
+      return await invoke<QualityRun[]>("prune_quality_history", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  listenQualityProgress(
+    listener: (event: QualityProgressEvent) => void,
+  ): Promise<UnlistenFn> {
+    return listen<QualityProgressEvent>("quality:progress", (event) =>
+      listener(event.payload),
+    );
   }
 
   async getSecurityCapabilities(

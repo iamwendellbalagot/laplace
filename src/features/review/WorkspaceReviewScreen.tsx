@@ -92,6 +92,8 @@ export function WorkspaceReviewScreen({
   onOpenInEditor,
   onOpenVerify,
   onOpenQuality,
+  latestQualityRun,
+  latestQualityStale,
   onRunQuickRecipe,
   onRunQuickCheck,
   onSendNotesToRook,
@@ -113,6 +115,8 @@ export function WorkspaceReviewScreen({
   onOpenInEditor: (relativePath: string) => void;
   onOpenVerify: () => void;
   onOpenQuality: () => void;
+  latestQualityRun?: import("../../services/contracts").QualityRun | null;
+  latestQualityStale?: boolean;
   onRunQuickRecipe?: (recipeName: string) => Promise<void>;
   onRunQuickCheck?: (program: string, args: string[]) => Promise<void>;
   onSendNotesToRook: (prompt: string) => void;
@@ -1679,8 +1683,9 @@ export function WorkspaceReviewScreen({
                 Open Code Quality ↗
               </button>
               <p>
-                Inspect local analyzer findings separately from build and test
-                verification.
+                {latestQualityRun
+                  ? `Advisory quality: ${latestQualityRun.findings.length} open${latestQualityRun.comparedTo ? ` (${latestQualityRun.introducedCount ?? 0} new)` : ""} · ${latestQualityStale ? "stale" : latestQualityRun.status}`
+                  : "Inspect local analyzer findings separately from build and test verification."}
               </p>
               {snapshot.hasFreshPassingCheck ? (
                 <p className="verify-status-pill verify-status-passed">

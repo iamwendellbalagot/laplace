@@ -70,6 +70,18 @@ export interface SecurityRemediationBatch {
   runId?: string;
 }
 
+export interface QualityRemediationBatch {
+  projectId: string;
+  runId: string;
+  preset: "single" | "selected";
+  findingFingerprints: string[];
+  target: "direct" | "worktree";
+  worktreePath?: string;
+  startedAt: string;
+  status: "running" | "settled" | "re_scanned";
+  rookRunId?: string;
+}
+
 interface RookStoreState {
   session?: string;
   mode: RookMode;
@@ -82,6 +94,7 @@ interface RookStoreState {
   activeWorktree: WorktreeRecord | null;
   worktreeSnapshot: WorktreeExperimentSnapshot | null;
   securityBatch: SecurityRemediationBatch | null;
+  qualityBatch: QualityRemediationBatch | null;
   providers: RookProvider[];
   providerControlsAvailable: boolean;
   models: RookModel[];
@@ -118,6 +131,14 @@ interface RookStoreState {
       | ((
           prev: SecurityRemediationBatch | null,
         ) => SecurityRemediationBatch | null),
+  ) => void;
+  setQualityBatch: (
+    update:
+      | QualityRemediationBatch
+      | null
+      | ((
+          prev: QualityRemediationBatch | null,
+        ) => QualityRemediationBatch | null),
   ) => void;
   setProviders: (
     update: RookProvider[] | ((prev: RookProvider[]) => RookProvider[]),
@@ -163,6 +184,7 @@ export const useRookStore = create<RookStoreState>((set) => ({
   activeWorktree: null,
   worktreeSnapshot: null,
   securityBatch: null,
+  qualityBatch: null,
   providers: [],
   providerControlsAvailable: false,
   models: [],
@@ -193,6 +215,11 @@ export const useRookStore = create<RookStoreState>((set) => ({
     set((state) => ({
       securityBatch:
         typeof update === "function" ? update(state.securityBatch) : update,
+    })),
+  setQualityBatch: (update) =>
+    set((state) => ({
+      qualityBatch:
+        typeof update === "function" ? update(state.qualityBatch) : update,
     })),
   setProviders: (update) =>
     set((state) => ({
@@ -271,5 +298,6 @@ export const useRookStore = create<RookStoreState>((set) => ({
       activeWorktree: null,
       worktreeSnapshot: null,
       securityBatch: null,
+      qualityBatch: null,
     }),
 }));

@@ -8,6 +8,7 @@ const MAX_FILES: usize = 12_000;
 const MAX_REPORT: usize = 8 * 1024 * 1024;
 const MAX_FINDINGS: usize = 5_000;
 const TIME_LIMIT: Duration = Duration::from_secs(120);
+const QUALITY_PROGRESS_EVENT: &str = "quality:progress";
 
 #[derive(Default)]
 pub(crate) struct QualityJobs(Mutex<Option<(PathBuf, Arc<AtomicBool>)>>);
@@ -18,6 +19,10 @@ pub(crate) struct QualityRequest {
     schema_version: u16,
     operation_id: String,
     project_id: String,
+    #[serde(default)]
+    allow_build_checks: bool,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +34,27 @@ pub(crate) struct QualityImportRequest {
     report_path: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QualityDecisionRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    fingerprint: String,
+    status: String,
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QualityPruneRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    keep_count: usize,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Provider {
@@ -36,6 +62,10 @@ struct Provider {
     language: String,
     available: bool,
     description: String,
+    #[serde(default)]
+    requires_build: bool,
+    #[serde(default)]
+    install_hint: String,
 }
 
 #[derive(Serialize)]
@@ -45,6 +75,26 @@ pub(crate) struct QualityCapabilities {
     providers: Vec<Provider>,
     truncated: bool,
     source_digest: String,
+    roots: Vec<String>,
+    is_git_repo: bool,
+    changed_files: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct RelatedLocation {
+    path: String,
+    line: u64,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+fn default_category() -> String {
+    "correctness".to_owned()
+}
+
+fn default_scope() -> String {
+    "project".to_owned()
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -58,6 +108,18 @@ struct Finding {
     priority: String,
     #[serde(default)]
     change: Option<String>,
+    #[serde(default)]
+    column: Option<u64>,
+    #[serde(default)]
+    end_line: Option<u64>,
+    #[serde(default = "default_category")]
+    category: String,
+    #[serde(default)]
+    fingerprint: String,
+    #[serde(default)]
+    related_locations: Vec<RelatedLocation>,
+    #[serde(default)]
+    documentation_url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -78,32 +140,82 @@ pub(crate) struct QualityRun {
     resolved_count: usize,
     #[serde(default)]
     introduced_count: usize,
+    #[serde(default = "default_scope")]
+    scope: String,
+    #[serde(default)]
+    changed_files: Vec<String>,
+    #[serde(default)]
+    duration_ms: u64,
 }
 
-fn validate(request: &QualityRequest) -> Result<PathBuf, IpcError> {
-    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
-    {
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QualityDecision {
+    fingerprint: String,
+    status: String,
+    reason: String,
+    updated_at: i64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct QualityProgressEvent {
+    operation_id: String,
+    project_id: String,
+    stage: String,
+    provider_id: Option<String>,
+    completed_providers: usize,
+    total_providers: usize,
+    elapsed_ms: u64,
+}
+
+struct TempPathGuard(PathBuf);
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = fs::remove_dir_all(&self.0);
+        } else if self.0.exists() {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
+
+fn validate_root(
+    schema_version: u16,
+    operation_id: &str,
+    project_id: &str,
+) -> Result<PathBuf, IpcError> {
+    if schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(operation_id) {
         return Err(terminal_error(
             "invalid_quality_request",
             "Invalid quality request.",
-            &request.operation_id,
+            operation_id,
         ));
     }
-    let root = fs::canonicalize(&request.project_id).map_err(|_| {
+    let root = fs::canonicalize(project_id).map_err(|_| {
         terminal_error(
             "workspace_unavailable",
             "The project is no longer available.",
-            &request.operation_id,
+            operation_id,
         )
     })?;
     if !root.is_dir() {
         return Err(terminal_error(
             "workspace_not_directory",
             "Quality analysis requires a project folder.",
-            &request.operation_id,
+            operation_id,
         ));
     }
     Ok(root)
+}
+
+fn validate(request: &QualityRequest) -> Result<PathBuf, IpcError> {
+    validate_root(
+        request.schema_version,
+        &request.operation_id,
+        &request.project_id,
+    )
 }
 
 fn excluded(name: &str) -> bool {
@@ -143,16 +255,35 @@ fn language(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn source_inventory(root: &Path) -> (Vec<PathBuf>, bool) {
+fn is_root_manifest(name: &str) -> bool {
+    matches!(
+        name,
+        "package.json"
+            | "pyproject.toml"
+            | "Cargo.toml"
+            | "go.mod"
+            | "pom.xml"
+            | "build.gradle"
+            | "build.gradle.kts"
+            | "composer.json"
+            | "pubspec.yaml"
+            | "Gemfile"
+            | "Package.swift"
+    ) || name.ends_with(".csproj")
+        || name.ends_with(".sln")
+}
+
+fn source_inventory_with_roots(root: &Path) -> (Vec<PathBuf>, Vec<String>, bool) {
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut files = Vec::new();
+    let mut roots = std::collections::BTreeSet::new();
     let mut truncated = false;
     while let Some((dir, depth)) = pending.pop() {
         if depth > 24 {
             truncated = true;
             continue;
         }
-        let Ok(entries) = fs::read_dir(dir) else {
+        let Ok(entries) = fs::read_dir(&dir) else {
             truncated = true;
             continue;
         };
@@ -169,12 +300,26 @@ fn source_inventory(root: &Path) -> (Vec<PathBuf>, bool) {
             if kind.is_symlink() {
                 continue;
             }
+            let name_os = entry.file_name();
+            let name = name_os.to_string_lossy();
             if kind.is_dir() {
-                if !excluded(&entry.file_name().to_string_lossy()) {
+                if !excluded(&name) {
                     pending.push((path, depth + 1));
                 }
-            } else if kind.is_file() && language(&path).is_some() {
-                files.push(path);
+            } else if kind.is_file() {
+                if is_root_manifest(&name) && roots.len() < 50 {
+                    if let Ok(rel_dir) = dir.strip_prefix(root) {
+                        let label = rel_dir.to_string_lossy().replace('\\', "/");
+                        roots.insert(if label.is_empty() {
+                            ".".to_owned()
+                        } else {
+                            label
+                        });
+                    }
+                }
+                if language(&path).is_some() {
+                    files.push(path);
+                }
             }
         }
         if truncated && files.len() >= MAX_FILES {
@@ -182,7 +327,7 @@ fn source_inventory(root: &Path) -> (Vec<PathBuf>, bool) {
         }
     }
     files.sort();
-    (files, truncated)
+    (files, roots.into_iter().collect(), truncated)
 }
 
 fn executable(root: &Path, name: &str) -> Option<PathBuf> {
@@ -200,9 +345,154 @@ fn executable(root: &Path, name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+fn git_changed_files(root: &Path) -> (bool, Vec<String>) {
+    let git_dir = root.join(".git");
+    if !git_dir.exists() {
+        return (false, Vec::new());
+    }
+    let output = Command::new("git")
+        .args(["-C"])
+        .arg(root)
+        .args(["status", "--porcelain=v1", "-z", "-uall"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(out) = output else {
+        return (false, Vec::new());
+    };
+    if !out.status.success() {
+        return (false, Vec::new());
+    }
+    let mut files = Vec::new();
+    let mut parts = out.stdout.split(|b| *b == 0);
+    while let Some(entry) = parts.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let status_bytes = &entry[..2];
+        let raw_path = String::from_utf8_lossy(&entry[3..]).replace('\\', "/");
+        // Rename/copy entries carry the original path as the next NUL record.
+        if status_bytes[0] == b'R' || status_bytes[0] == b'C' {
+            let _ = parts.next();
+        }
+        if !raw_path.is_empty() {
+            files.push(raw_path);
+        }
+        if files.len() >= 2_000 {
+            break;
+        }
+    }
+    (true, files)
+}
+
+fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bool, &'static str)] {
+    &[
+        (
+            "ruff",
+            "Python",
+            "Python correctness and style",
+            false,
+            "pip install ruff or brew install ruff",
+        ),
+        (
+            "eslint",
+            "JavaScript / TypeScript",
+            "JavaScript and TypeScript project rules",
+            false,
+            "npm install -D eslint",
+        ),
+        (
+            "biome",
+            "JavaScript / TypeScript",
+            "Biome JS/TS lint and correctness checks",
+            false,
+            "npm install -D @biomejs/biome",
+        ),
+        (
+            "phpstan",
+            "PHP",
+            "PHP static analysis",
+            false,
+            "composer require --dev phpstan/phpstan",
+        ),
+        (
+            "rubocop",
+            "Ruby",
+            "Ruby correctness and style",
+            false,
+            "gem install rubocop",
+        ),
+        (
+            "pmd",
+            "Java",
+            "Java defect and maintainability rules",
+            false,
+            "brew install pmd",
+        ),
+        (
+            "detekt",
+            "Kotlin",
+            "Kotlin static code analysis",
+            false,
+            "brew install detekt",
+        ),
+        (
+            "swiftlint",
+            "Swift",
+            "Swift quality rules",
+            false,
+            "brew install swiftlint",
+        ),
+        (
+            "staticcheck",
+            "Go",
+            "Go static analysis",
+            false,
+            "go install honnef.co/go/tools/cmd/staticcheck@latest",
+        ),
+        (
+            "cppcheck",
+            "C / C++",
+            "C and C++ static defect analysis",
+            false,
+            "brew install cppcheck",
+        ),
+        (
+            "dart",
+            "Dart / Flutter",
+            "Dart SDK static analysis",
+            false,
+            "Install Dart or Flutter SDK",
+        ),
+        (
+            "cargo",
+            "Rust",
+            "Clippy compiler diagnostics (runs build scripts)",
+            true,
+            "rustup component add clippy",
+        ),
+        (
+            "dotnet",
+            "C#",
+            ".NET SDK Roslyn analyzers (runs build)",
+            true,
+            "Install .NET SDK",
+        ),
+        (
+            "jscpd",
+            "Duplication",
+            "Cross-language copy/paste duplication signal (ranking signal only)",
+            false,
+            "npm install -D jscpd",
+        ),
+    ]
+}
+
 fn capabilities(root: &Path) -> QualityCapabilities {
-    let (files, truncated) = source_inventory(root);
-    let (source_digest, digest_truncated) = source_digest(root);
+    let (files, roots, truncated) = source_inventory_with_roots(root);
+    let (source_digest, digest_truncated) = source_digest_from_files(root, &files, truncated);
+    let (is_git_repo, changed_files) = git_changed_files(root);
     let languages: Vec<String> = files
         .iter()
         .filter_map(|p| language(p))
@@ -210,38 +500,54 @@ fn capabilities(root: &Path) -> QualityCapabilities {
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    let providers = [
-        ("ruff", "Python", "Python correctness and style"),
-        (
-            "eslint",
-            "JavaScript / TypeScript",
-            "JavaScript and TypeScript project rules",
-        ),
-        ("phpstan", "PHP", "PHP static analysis"),
-        ("rubocop", "Ruby", "Ruby correctness and style"),
-        ("pmd", "Java", "Java defect and maintainability rules"),
-        ("swiftlint", "Swift", "Swift quality rules"),
-        ("staticcheck", "Go", "Go static analysis"),
-    ]
-    .into_iter()
-    .filter(|(_, language, _)| languages.iter().any(|value| value == language))
-    .map(|(id, language, description)| Provider {
-        id: id.to_owned(),
-        language: language.to_owned(),
-        description: description.to_owned(),
-        available: executable(root, id).is_some(),
-    })
-    .collect();
+    let has_biome_config = root.join("biome.json").is_file() || root.join("biome.jsonc").is_file();
+    let has_biome_bin = executable(root, "biome").is_some();
+    let has_eslint_bin = executable(root, "eslint").is_some();
+    let has_jscpd_bin = executable(root, "jscpd").is_some();
+
+    let providers = provider_catalog()
+        .iter()
+        .filter(|(id, lang, _, _, _)| {
+            if *id == "biome" {
+                return languages.iter().any(|value| value == lang)
+                    && (has_biome_config || has_biome_bin);
+            }
+            if *id == "eslint" && (has_biome_config || has_biome_bin) && !has_eslint_bin {
+                return false;
+            }
+            if *id == "jscpd" {
+                return !files.is_empty() && has_jscpd_bin;
+            }
+            languages.iter().any(|value| value == lang)
+        })
+        .map(
+            |(id, lang, description, requires_build, install_hint)| Provider {
+                id: (*id).to_owned(),
+                language: (*lang).to_owned(),
+                description: (*description).to_owned(),
+                available: executable(root, id).is_some(),
+                requires_build: *requires_build,
+                install_hint: (*install_hint).to_owned(),
+            },
+        )
+        .collect();
     QualityCapabilities {
         languages,
         providers,
         truncated: truncated || digest_truncated,
         source_digest,
+        roots,
+        is_git_repo,
+        changed_files,
     }
 }
 
-fn source_digest(root: &Path) -> (String, bool) {
-    let (files, mut truncated) = source_inventory(root);
+fn source_digest_from_files(
+    root: &Path,
+    files: &[PathBuf],
+    initial_truncated: bool,
+) -> (String, bool) {
+    let mut truncated = initial_truncated;
     let mut digest = Sha256::new();
     let mut hashed_bytes = 0u64;
     for file in files {
@@ -250,7 +556,7 @@ fn source_digest(root: &Path) -> (String, bool) {
             continue;
         };
         digest.update(relative.to_string_lossy().as_bytes());
-        match fs::metadata(&file) {
+        match fs::metadata(file) {
             Ok(meta) => {
                 digest.update(meta.len().to_le_bytes());
                 if let Ok(modified) = meta.modified().and_then(|time| {
@@ -262,7 +568,7 @@ fn source_digest(root: &Path) -> (String, bool) {
                     truncated = true;
                 }
                 if meta.len() <= 2 * 1024 * 1024 && hashed_bytes + meta.len() <= 256 * 1024 * 1024 {
-                    match fs::read(&file) {
+                    match fs::read(file) {
                         Ok(bytes) => {
                             hashed_bytes += bytes.len() as u64;
                             digest.update(&bytes);
@@ -279,6 +585,11 @@ fn source_digest(root: &Path) -> (String, bool) {
     (format!("{:x}", digest.finalize()), truncated)
 }
 
+fn source_digest(root: &Path) -> (String, bool) {
+    let (files, _, truncated) = source_inventory_with_roots(root);
+    source_digest_from_files(root, &files, truncated)
+}
+
 fn configuration_file(name: &str) -> bool {
     matches!(
         name,
@@ -286,6 +597,8 @@ fn configuration_file(name: &str) -> bool {
             | "package-lock.json"
             | "pnpm-lock.yaml"
             | "yarn.lock"
+            | "biome.json"
+            | "biome.jsonc"
             | ".gitignore"
             | ".eslintignore"
             | ".prettierignore"
@@ -306,14 +619,17 @@ fn configuration_file(name: &str) -> bool {
             | "build.gradle.kts"
             | "settings.gradle"
             | "settings.gradle.kts"
+            | "detekt.yml"
             | "go.mod"
             | "go.sum"
             | "Cargo.toml"
             | "Cargo.lock"
             | ".swiftlint.yml"
             | "analysis_options.yaml"
+            | "Directory.Build.props"
     ) || name.starts_with("eslint.config.")
         || name.starts_with(".eslintrc")
+        || name.ends_with(".csproj")
 }
 
 fn hash_input(path: &Path, digest: &mut Sha256, remaining: u64) -> Option<u64> {
@@ -334,8 +650,13 @@ fn hash_input(path: &Path, digest: &mut Sha256, remaining: u64) -> Option<u64> {
     Some(size)
 }
 
-fn environment_digest(root: &Path, providers: &[Provider]) -> Option<String> {
+fn environment_digest(
+    root: &Path,
+    providers: &[Provider],
+    allow_build_checks: bool,
+) -> Option<String> {
     let mut digest = Sha256::new();
+    digest.update([u8::from(allow_build_checks)]);
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut configs = Vec::new();
     let mut entries_seen = 0usize;
@@ -372,7 +693,10 @@ fn environment_digest(root: &Path, providers: &[Provider]) -> Option<String> {
         digest.update(path.strip_prefix(root).ok()?.to_string_lossy().as_bytes());
         hashed_bytes += hash_input(&path, &mut digest, 256 * 1024 * 1024 - hashed_bytes)?;
     }
-    for provider in providers.iter().filter(|provider| provider.available) {
+    for provider in providers
+        .iter()
+        .filter(|provider| provider.available && (!provider.requires_build || allow_build_checks))
+    {
         let path = fs::canonicalize(executable(root, &provider.id)?).ok()?;
         digest.update(provider.id.as_bytes());
         digest.update(path.to_string_lossy().as_bytes());
@@ -381,12 +705,97 @@ fn environment_digest(root: &Path, providers: &[Provider]) -> Option<String> {
     Some(format!("{:x}", digest.finalize()))
 }
 
-fn issue_key(finding: &Finding) -> (String, String, String, String) {
-    (
-        finding.provider.clone(),
-        finding.path.clone(),
-        finding.rule.clone(),
-        finding.message.clone(),
+fn finding_fingerprint(provider: &str, path: &str, rule: &str, message: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(provider.as_bytes());
+    digest.update([0]);
+    digest.update(path.as_bytes());
+    digest.update([0]);
+    digest.update(rule.as_bytes());
+    digest.update([0]);
+    digest.update(message.trim().as_bytes());
+    format!("{:x}", digest.finalize())[..24].to_owned()
+}
+
+fn infer_category(provider: &str, rule: &str) -> &'static str {
+    let lower = rule.to_ascii_lowercase();
+    if provider == "jscpd" || lower.contains("duplicat") {
+        return "duplication";
+    }
+    if provider == "phpstan"
+        || lower.contains("type")
+        || lower.starts_with("ts")
+        || lower.starts_with("e0")
+        || lower.contains("undefined")
+    {
+        return "type";
+    }
+    if provider == "swiftlint"
+        || lower.starts_with("layout/")
+        || lower.starts_with("style/")
+        || lower.contains("format")
+        || lower.contains("indent")
+        || lower.contains("whitespace")
+    {
+        return "style";
+    }
+    if lower.contains("complex")
+        || lower.contains("too_many")
+        || lower.contains("design")
+        || lower.contains("maintain")
+        || lower.contains("dead")
+        || lower.contains("unused")
+    {
+        return "maintainability";
+    }
+    "correctness"
+}
+
+fn safe_doc_url(raw: Option<&str>) -> Option<String> {
+    let url = raw?.trim();
+    if url.len() <= 300 && url.starts_with("https://") && !url.chars().any(char::is_whitespace) {
+        Some(url.to_owned())
+    } else {
+        None
+    }
+}
+
+fn make_finding(
+    provider: &str,
+    rule: String,
+    message: String,
+    path: String,
+    line: u64,
+    priority: &str,
+) -> Finding {
+    let fingerprint = finding_fingerprint(provider, &path, &rule, &message);
+    let category = infer_category(provider, &rule).to_owned();
+    Finding {
+        provider: provider.to_owned(),
+        rule,
+        message,
+        path,
+        line,
+        priority: priority.to_owned(),
+        change: None,
+        column: None,
+        end_line: None,
+        category,
+        fingerprint,
+        related_locations: Vec::new(),
+        documentation_url: None,
+    }
+}
+
+fn issue_key(finding: &Finding) -> String {
+    if !finding.fingerprint.is_empty() {
+        return finding.fingerprint.clone();
+    }
+    finding_fingerprint(
+        &finding.provider,
+        &finding.path,
+        &finding.rule,
+        &finding.message,
     )
 }
 
@@ -426,6 +835,19 @@ fn compare_runs(current: &mut QualityRun, previous: &QualityRun) {
     current.compared_to = Some(previous.id.clone());
 }
 
+fn sanitize_sarif_uri(uri: &str) -> Result<&str, String> {
+    // Do not resolve URI schemes, encoded traversal, or remote sources from untrusted reports.
+    if uri.contains('%')
+        || uri.contains(':')
+        || uri.contains('?')
+        || uri.contains('#')
+        || uri.contains('\\')
+    {
+        return Err("SARIF report contained an unsupported source URI".to_owned());
+    }
+    Ok(uri)
+}
+
 fn parse_sarif(root: &Path, output: &[u8]) -> Result<(Vec<Finding>, Vec<Provider>), String> {
     let report: serde_json::Value =
         serde_json::from_slice(output).map_err(|_| "Invalid SARIF JSON")?;
@@ -454,11 +876,23 @@ fn parse_sarif(root: &Path, output: &[u8]) -> Result<(Vec<Finding>, Vec<Provider
         }) {
             return Err("SARIF tool reported incomplete execution".to_owned());
         }
+        let mut rule_docs = std::collections::HashMap::new();
+        if let Some(rules) = run["tool"]["driver"]["rules"].as_array() {
+            for r in rules {
+                if let Some(id) = r["id"].as_str() {
+                    if let Some(url) = safe_doc_url(r["helpUri"].as_str()) {
+                        rule_docs.insert(id.to_owned(), url);
+                    }
+                }
+            }
+        }
         providers.push(Provider {
             id: name.clone(),
             language: "Imported report".to_owned(),
             available: false,
             description: "Imported SARIF; coverage unknown".to_owned(),
+            requires_build: false,
+            install_hint: String::new(),
         });
         let results = run["results"]
             .as_array()
@@ -477,41 +911,59 @@ fn parse_sarif(root: &Path, output: &[u8]) -> Result<(Vec<Finding>, Vec<Provider
             let uri = location["artifactLocation"]["uri"]
                 .as_str()
                 .ok_or("SARIF result omitted a source URI")?;
-            // Do not resolve URI schemes, encoded traversal, or remote sources from untrusted reports.
-            if uri.contains('%')
-                || uri.contains(':')
-                || uri.contains('?')
-                || uri.contains('#')
-                || uri.contains('\\')
-            {
-                return Err("SARIF report contained an unsupported source URI".to_owned());
-            }
+            let uri = sanitize_sarif_uri(uri)?;
             let path =
                 safe_path(root, uri).ok_or("SARIF report referenced an inaccessible file")?;
             let message = entry["message"]["text"]
                 .as_str()
                 .ok_or("SARIF result omitted a message")?;
-            findings.push(Finding {
-                provider: name.clone(),
-                rule: entry["ruleId"]
-                    .as_str()
-                    .unwrap_or("sarif")
-                    .chars()
-                    .take(128)
-                    .collect(),
-                message: message.chars().take(1000).collect(),
+            let rule: String = entry["ruleId"]
+                .as_str()
+                .unwrap_or("sarif")
+                .chars()
+                .take(128)
+                .collect();
+            let line = location["region"]["startLine"]
+                .as_u64()
+                .ok_or("SARIF result omitted a line")?;
+            let priority = if entry["level"].as_str() == Some("error") {
+                "error"
+            } else {
+                "warning"
+            };
+            let mut finding = make_finding(
+                &name,
+                rule.clone(),
+                message.chars().take(1000).collect(),
                 path,
-                line: location["region"]["startLine"]
-                    .as_u64()
-                    .ok_or("SARIF result omitted a line")?,
-                priority: if entry["level"].as_str() == Some("error") {
-                    "error"
-                } else {
-                    "warning"
+                line,
+                priority,
+            );
+            finding.column = location["region"]["startColumn"].as_u64();
+            finding.end_line = location["region"]["endLine"].as_u64();
+            finding.documentation_url = rule_docs.get(&rule).cloned();
+            if let Some(related) = entry["relatedLocations"].as_array() {
+                for rel in related.iter().take(8) {
+                    let loc = &rel["physicalLocation"];
+                    if let (Some(rel_uri), Some(rel_line)) = (
+                        loc["artifactLocation"]["uri"].as_str(),
+                        loc["region"]["startLine"].as_u64(),
+                    ) {
+                        if let Ok(clean) = sanitize_sarif_uri(rel_uri) {
+                            if let Some(rel_path) = safe_path(root, clean) {
+                                finding.related_locations.push(RelatedLocation {
+                                    path: rel_path,
+                                    line: rel_line,
+                                    message: rel["message"]["text"]
+                                        .as_str()
+                                        .map(|m| m.chars().take(240).collect()),
+                                });
+                            }
+                        }
+                    }
                 }
-                .to_owned(),
-                change: None,
-            });
+            }
+            findings.push(finding);
         }
     }
     Ok((findings, providers))
@@ -537,7 +989,305 @@ fn safe_path(root: &Path, reported: &str) -> Option<String> {
     Some(relative.to_string_lossy().replace('\\', "/"))
 }
 
+fn xml_attr(tag: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')? + start;
+    Some(
+        tag[start..end]
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
+fn parse_cppcheck_xml(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> {
+    let xml = std::str::from_utf8(output).map_err(|_| "Cppcheck returned invalid UTF-8")?;
+    if xml.contains("<!DOCTYPE") || xml.contains("<!ENTITY") {
+        return Err("Cppcheck XML contained disallowed declarations".to_owned());
+    }
+    let mut findings = Vec::new();
+    let mut cursor = xml;
+    while let Some(err_start) = cursor.find("<error ") {
+        cursor = &cursor[err_start..];
+        let Some(tag_end) = cursor.find('>') else {
+            break;
+        };
+        let header = &cursor[..=tag_end];
+        let is_self_closing = header.ends_with("/>");
+        let block = if is_self_closing {
+            cursor = &cursor[tag_end + 1..];
+            header
+        } else {
+            let Some(close_rel) = cursor.find("</error>") else {
+                break;
+            };
+            let full = &cursor[..close_rel];
+            cursor = &cursor[close_rel + "</error>".len()..];
+            full
+        };
+        let Some(id) = xml_attr(header, "id") else {
+            continue;
+        };
+        if id == "missingInclude" || id == "missingIncludeSystem" {
+            continue;
+        }
+        let message = xml_attr(header, "msg").unwrap_or_else(|| id.clone());
+        let severity = xml_attr(header, "severity").unwrap_or_default();
+        let priority = if severity == "error" {
+            "error"
+        } else {
+            "warning"
+        };
+        if let Some(loc_pos) = block.find("<location ") {
+            let loc_slice = &block[loc_pos..];
+            if let Some(loc_end) = loc_slice.find('>') {
+                let loc_tag = &loc_slice[..=loc_end];
+                if let (Some(file), Some(line_str)) =
+                    (xml_attr(loc_tag, "file"), xml_attr(loc_tag, "line"))
+                {
+                    let line = line_str
+                        .parse::<u64>()
+                        .map_err(|_| "Cppcheck report omitted a valid line")?;
+                    let path =
+                        safe_path(root, &file).ok_or("Analyzer reported an inaccessible file")?;
+                    let mut finding = make_finding(
+                        "cppcheck",
+                        id.chars().take(128).collect(),
+                        message.chars().take(1000).collect(),
+                        path,
+                        line,
+                        priority,
+                    );
+                    finding.column = xml_attr(loc_tag, "column").and_then(|v| v.parse().ok());
+                    findings.push(finding);
+                    if findings.len() > MAX_FINDINGS {
+                        return Err("Analyzer exceeded the finding limit".to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(findings)
+}
+
+fn parse_jscpd_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> {
+    let data: serde_json::Value =
+        serde_json::from_slice(output).map_err(|_| "jscpd returned invalid JSON")?;
+    let duplicates = data["duplicates"]
+        .as_array()
+        .ok_or("jscpd report omitted duplicates")?;
+    if duplicates.len() > MAX_FINDINGS {
+        return Err("Analyzer exceeded the finding limit".to_owned());
+    }
+    let mut findings = Vec::new();
+    for dup in duplicates {
+        let first_file = dup["firstFile"]["name"]
+            .as_str()
+            .ok_or("jscpd duplicate omitted first file")?;
+        let second_file = dup["secondFile"]["name"]
+            .as_str()
+            .ok_or("jscpd duplicate omitted second file")?;
+        let path_a = safe_path(root, first_file).ok_or("Analyzer reported an inaccessible file")?;
+        let path_b =
+            safe_path(root, second_file).ok_or("Analyzer reported an inaccessible file")?;
+        let line_a = dup["firstFile"]["startLoc"]["line"]
+            .as_u64()
+            .or_else(|| dup["firstFile"]["start"].as_u64())
+            .unwrap_or(1);
+        let line_b = dup["secondFile"]["startLoc"]["line"]
+            .as_u64()
+            .or_else(|| dup["secondFile"]["start"].as_u64())
+            .unwrap_or(1);
+        let lines = dup["lines"].as_u64().unwrap_or(0);
+        let message = format!("Duplicated block ({lines} lines) shared with {path_b}:{line_b}");
+        let mut finding = make_finding(
+            "jscpd",
+            "duplication/block".to_owned(),
+            message,
+            path_a,
+            line_a,
+            "warning",
+        );
+        finding.category = "duplication".to_owned();
+        finding.end_line = dup["firstFile"]["endLoc"]["line"].as_u64();
+        finding.related_locations.push(RelatedLocation {
+            path: path_b,
+            line: line_b,
+            message: Some(format!("Matching block ({lines} lines)")),
+        });
+        findings.push(finding);
+    }
+    Ok(findings)
+}
+
+fn parse_biome_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> {
+    let data: serde_json::Value =
+        serde_json::from_slice(output).map_err(|_| "Biome returned invalid JSON")?;
+    let diagnostics = data["diagnostics"]
+        .as_array()
+        .ok_or("Biome returned an invalid report")?;
+    if diagnostics.len() > MAX_FINDINGS {
+        return Err("Analyzer exceeded the finding limit".to_owned());
+    }
+    let mut findings = Vec::new();
+    for entry in diagnostics {
+        let Some(file) = entry["location"]["path"]["file"].as_str() else {
+            continue;
+        };
+        let path = safe_path(root, file).ok_or("Analyzer reported an inaccessible file")?;
+        let rule = entry["category"]
+            .as_str()
+            .unwrap_or("biome")
+            .chars()
+            .take(128)
+            .collect::<String>();
+        let message = entry["description"]
+            .as_str()
+            .or_else(|| entry["message"].as_str())
+            .unwrap_or("Biome diagnostic")
+            .chars()
+            .take(1000)
+            .collect::<String>();
+        let severity = entry["severity"].as_str().unwrap_or("warning");
+        if severity == "information" || severity == "hint" {
+            continue;
+        }
+        let line = entry["location"]["span"]
+            .as_array()
+            .and_then(|s| s.first())
+            .and_then(|v| v.as_u64())
+            .map(|offset| line_for_byte_offset(&root.join(&path), offset))
+            .unwrap_or(1);
+        let priority = if severity == "error" || severity == "fatal" {
+            "error"
+        } else {
+            "warning"
+        };
+        findings.push(make_finding("biome", rule, message, path, line, priority));
+    }
+    Ok(findings)
+}
+
+fn line_for_byte_offset(path: &Path, offset: u64) -> u64 {
+    let Ok(bytes) = fs::read(path) else {
+        return 1;
+    };
+    let end = (offset as usize).min(bytes.len());
+    (bytes[..end].iter().filter(|b| **b == b'\n').count() as u64) + 1
+}
+
 fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Finding>, String> {
+    if provider == "detekt" || provider == "dotnet" {
+        let (mut findings, _) = parse_sarif(root, output)?;
+        for f in &mut findings {
+            f.provider = provider.to_owned();
+            f.fingerprint = finding_fingerprint(&f.provider, &f.path, &f.rule, &f.message);
+        }
+        return Ok(findings);
+    }
+    if provider == "cppcheck" {
+        return parse_cppcheck_xml(root, output);
+    }
+    if provider == "jscpd" {
+        return parse_jscpd_json(root, output);
+    }
+    if provider == "biome" {
+        return parse_biome_json(root, output);
+    }
+    if provider == "cargo" {
+        let mut findings = Vec::new();
+        for line in output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let item: serde_json::Value =
+                serde_json::from_slice(line).map_err(|_| "Clippy returned invalid JSON")?;
+            if item["reason"].as_str() != Some("compiler-message") {
+                continue;
+            }
+            let message = &item["message"];
+            if !matches!(message["level"].as_str(), Some("warning" | "error")) {
+                continue;
+            }
+            let Some(span) = message["spans"].as_array().and_then(|spans| {
+                spans
+                    .iter()
+                    .find(|span| span["is_primary"].as_bool() == Some(true))
+            }) else {
+                continue;
+            };
+            let raw_file = span["file_name"]
+                .as_str()
+                .ok_or("Clippy diagnostic omitted a source file")?;
+            let Some(path) = safe_path(root, raw_file) else {
+                // Skip diagnostics pointing into external Cargo registry crates.
+                continue;
+            };
+            let rule: String = message["code"]["code"]
+                .as_str()
+                .unwrap_or("rustc")
+                .chars()
+                .take(128)
+                .collect();
+            let msg: String = message["message"]
+                .as_str()
+                .ok_or("Clippy diagnostic omitted a message")?
+                .chars()
+                .take(1000)
+                .collect();
+            let line_num = span["line_start"]
+                .as_u64()
+                .ok_or("Clippy diagnostic omitted a line")?;
+            let priority = if message["level"].as_str() == Some("error") {
+                "error"
+            } else {
+                "warning"
+            };
+            let mut finding = make_finding(provider, rule, msg, path, line_num, priority);
+            finding.column = span["column_start"].as_u64();
+            finding.end_line = span["line_end"].as_u64();
+            findings.push(finding);
+            if findings.len() > MAX_FINDINGS {
+                return Err("Analyzer exceeded the finding limit".to_owned());
+            }
+        }
+        return Ok(findings);
+    }
+    if provider == "dart" {
+        let report =
+            std::str::from_utf8(output).map_err(|_| "Dart analyzer returned invalid UTF-8")?;
+        let mut findings = Vec::new();
+        for row in report.lines().filter(|row| !row.trim().is_empty()) {
+            let fields: Vec<&str> = row.splitn(8, '|').collect();
+            if fields.len() != 8 || !matches!(fields[0], "ERROR" | "WARNING" | "INFO") {
+                return Err("Dart analyzer returned an invalid machine report".to_owned());
+            }
+            let line = fields[4]
+                .parse::<u64>()
+                .map_err(|_| "Dart report omitted a valid line")?;
+            let mut finding = make_finding(
+                provider,
+                fields[2].chars().take(128).collect(),
+                fields[7].chars().take(1000).collect(),
+                safe_path(root, fields[3]).ok_or("Analyzer reported an inaccessible file")?,
+                line,
+                if fields[0] == "ERROR" {
+                    "error"
+                } else {
+                    "warning"
+                },
+            );
+            finding.column = fields[5].parse::<u64>().ok();
+            findings.push(finding);
+            if findings.len() > MAX_FINDINGS {
+                return Err("Analyzer exceeded the finding limit".to_owned());
+            }
+        }
+        return Ok(findings);
+    }
     if provider == "staticcheck" {
         let mut findings = Vec::new();
         for line in output
@@ -553,32 +1303,32 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
                     .ok_or("Staticcheck report omitted a file")?,
             )
             .ok_or("Analyzer reported an inaccessible file")?;
-            findings.push(Finding {
-                provider: provider.to_owned(),
-                rule: item["code"]
+            let mut finding = make_finding(
+                provider,
+                item["code"]
                     .as_str()
                     .ok_or("Staticcheck report omitted a rule")?
                     .chars()
                     .take(128)
                     .collect(),
-                message: item["message"]
+                item["message"]
                     .as_str()
                     .ok_or("Staticcheck report omitted a message")?
                     .chars()
                     .take(1000)
                     .collect(),
                 path,
-                line: item["location"]["line"]
+                item["location"]["line"]
                     .as_u64()
                     .ok_or("Staticcheck report omitted a line")?,
-                priority: if item["severity"].as_str() == Some("error") {
+                if item["severity"].as_str() == Some("error") {
                     "error"
                 } else {
                     "warning"
-                }
-                .to_owned(),
-                change: None,
-            });
+                },
+            );
+            finding.column = item["location"]["column"].as_u64();
+            findings.push(finding);
             if findings.len() > MAX_FINDINGS {
                 return Err("Analyzer exceeded the finding limit".to_owned());
             }
@@ -598,27 +1348,26 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
                 .as_array()
                 .ok_or("PHPStan returned invalid messages")?
             {
-                findings.push(Finding {
-                    provider: provider.to_owned(),
-                    rule: entry["identifier"]
+                findings.push(make_finding(
+                    provider,
+                    entry["identifier"]
                         .as_str()
                         .unwrap_or("phpstan")
                         .chars()
                         .take(128)
                         .collect(),
-                    message: entry["message"]
+                    entry["message"]
                         .as_str()
                         .ok_or("PHPStan report omitted a message")?
                         .chars()
                         .take(1000)
                         .collect(),
-                    path: path.clone(),
-                    line: entry["line"]
+                    path.clone(),
+                    entry["line"]
                         .as_u64()
                         .ok_or("PHPStan report omitted a line")?,
-                    priority: "error".to_owned(),
-                    change: None,
-                });
+                    "error",
+                ));
                 if findings.len() > MAX_FINDINGS {
                     return Err("Analyzer exceeded the finding limit".to_owned());
                 }
@@ -650,34 +1399,35 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
                 .as_array()
                 .ok_or("RuboCop returned invalid offenses")?
             {
-                findings.push(Finding {
-                    provider: provider.to_owned(),
-                    rule: entry["cop_name"]
+                let mut finding = make_finding(
+                    provider,
+                    entry["cop_name"]
                         .as_str()
                         .unwrap_or("rubocop")
                         .chars()
                         .take(128)
                         .collect(),
-                    message: entry["message"]
+                    entry["message"]
                         .as_str()
                         .ok_or("RuboCop report omitted a message")?
                         .chars()
                         .take(1000)
                         .collect(),
-                    path: path.clone(),
-                    line: entry["location"]["start_line"]
+                    path.clone(),
+                    entry["location"]["start_line"]
                         .as_u64()
                         .ok_or("RuboCop report omitted a line")?,
-                    priority: if entry["severity"].as_str() == Some("error")
+                    if entry["severity"].as_str() == Some("error")
                         || entry["severity"].as_str() == Some("fatal")
                     {
                         "error"
                     } else {
                         "warning"
-                    }
-                    .to_owned(),
-                    change: None,
-                });
+                    },
+                );
+                finding.column = entry["location"]["start_column"].as_u64();
+                finding.end_line = entry["location"]["last_line"].as_u64();
+                findings.push(finding);
                 if findings.len() > MAX_FINDINGS {
                     return Err("Analyzer exceeded the finding limit".to_owned());
                 }
@@ -711,32 +1461,34 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
                 .as_array()
                 .ok_or("PMD returned invalid violations")?
             {
-                findings.push(Finding {
-                    provider: provider.to_owned(),
-                    rule: entry["rule"]
+                let mut finding = make_finding(
+                    provider,
+                    entry["rule"]
                         .as_str()
                         .ok_or("PMD report omitted a rule")?
                         .chars()
                         .take(128)
                         .collect(),
-                    message: entry["description"]
+                    entry["description"]
                         .as_str()
                         .ok_or("PMD report omitted a description")?
                         .chars()
                         .take(1000)
                         .collect(),
-                    path: path.clone(),
-                    line: entry["beginline"]
+                    path.clone(),
+                    entry["beginline"]
                         .as_u64()
                         .ok_or("PMD report omitted a line")?,
-                    priority: if entry["priority"].as_u64().unwrap_or(5) <= 2 {
+                    if entry["priority"].as_u64().unwrap_or(5) <= 2 {
                         "error"
                     } else {
                         "warning"
-                    }
-                    .to_owned(),
-                    change: None,
-                });
+                    },
+                );
+                finding.column = entry["begincolumn"].as_u64();
+                finding.end_line = entry["endline"].as_u64();
+                finding.documentation_url = safe_doc_url(entry["externalInfoUrl"].as_str());
+                findings.push(finding);
                 if findings.len() > MAX_FINDINGS {
                     return Err("Analyzer exceeded the finding limit".to_owned());
                 }
@@ -754,38 +1506,38 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
         return entries
             .iter()
             .map(|entry| {
-                Ok(Finding {
-                    provider: provider.to_owned(),
-                    rule: entry["rule_id"]
+                let mut finding = make_finding(
+                    provider,
+                    entry["rule_id"]
                         .as_str()
                         .ok_or("SwiftLint report omitted a rule")?
                         .chars()
                         .take(128)
                         .collect(),
-                    message: entry["reason"]
+                    entry["reason"]
                         .as_str()
                         .ok_or("SwiftLint report omitted a reason")?
                         .chars()
                         .take(1000)
                         .collect(),
-                    path: safe_path(
+                    safe_path(
                         root,
                         entry["file"]
                             .as_str()
                             .ok_or("SwiftLint report omitted a file")?,
                     )
                     .ok_or("Analyzer reported an inaccessible file")?,
-                    line: entry["line"]
+                    entry["line"]
                         .as_u64()
                         .ok_or("SwiftLint report omitted a line")?,
-                    priority: if entry["severity"].as_str() == Some("Error") {
+                    if entry["severity"].as_str() == Some("Error") {
                         "error"
                     } else {
                         "warning"
-                    }
-                    .to_owned(),
-                    change: None,
-                })
+                    },
+                );
+                finding.column = entry["character"].as_u64();
+                Ok(finding)
             })
             .collect();
     }
@@ -797,10 +1549,13 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
     }
     let mut findings = Vec::new();
     for item in items {
-        let (path, line, rule, message, priority) = if provider == "ruff" {
+        let (path, line, col, end_line, doc_url, rule, message, priority) = if provider == "ruff" {
             (
                 item["filename"].as_str(),
                 item["location"]["row"].as_u64(),
+                item["location"]["column"].as_u64(),
+                item["end_location"]["row"].as_u64(),
+                safe_doc_url(item["url"].as_str()),
                 item["code"].as_str(),
                 item["message"].as_str(),
                 "warning",
@@ -820,25 +1575,26 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
                     .as_str()
                     .ok_or("ESLint report omitted a message")?;
                 let path = safe_path(root, path).ok_or("Analyzer reported an inaccessible file")?;
-                findings.push(Finding {
-                    provider: provider.to_owned(),
-                    rule: entry["ruleId"]
+                let mut finding = make_finding(
+                    provider,
+                    entry["ruleId"]
                         .as_str()
                         .unwrap_or("parser")
                         .chars()
                         .take(128)
                         .collect(),
-                    message: message.chars().take(1000).collect(),
+                    message.chars().take(1000).collect(),
                     path,
                     line,
-                    priority: if entry["severity"].as_u64() == Some(2) {
+                    if entry["severity"].as_u64() == Some(2) {
                         "error"
                     } else {
                         "warning"
-                    }
-                    .to_owned(),
-                    change: None,
-                });
+                    },
+                );
+                finding.column = entry["column"].as_u64();
+                finding.end_line = entry["endLine"].as_u64();
+                findings.push(finding);
                 if findings.len() > MAX_FINDINGS {
                     return Err("Analyzer exceeded the finding limit".to_owned());
                 }
@@ -847,25 +1603,39 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
         };
         let path = safe_path(root, path.ok_or("Analyzer report omitted a file path")?)
             .ok_or("Analyzer reported an inaccessible file")?;
-        findings.push(Finding {
-            provider: provider.to_owned(),
-            rule: rule
-                .ok_or("Analyzer report omitted a rule")?
+        let mut finding = make_finding(
+            provider,
+            rule.ok_or("Analyzer report omitted a rule")?
                 .chars()
                 .take(128)
                 .collect(),
-            message: message
+            message
                 .ok_or("Analyzer report omitted a message")?
                 .chars()
                 .take(1000)
                 .collect(),
             path,
-            line: line.ok_or("Analyzer report omitted a line")?,
-            priority: priority.to_owned(),
-            change: None,
-        });
+            line.ok_or("Analyzer report omitted a line")?,
+            priority,
+        );
+        finding.column = col;
+        finding.end_line = end_line;
+        finding.documentation_url = doc_url;
+        findings.push(finding);
     }
     Ok(findings)
+}
+
+fn read_bounded_file(path: &Path) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|_| "Analyzer did not produce a report".to_owned())?;
+    if meta.len() > MAX_REPORT as u64 {
+        return Err("Analyzer report exceeded 8 MiB".to_owned());
+    }
+    let bytes = fs::read(path).map_err(|_| "Analyzer report could not be read".to_owned())?;
+    if bytes.len() > MAX_REPORT {
+        return Err("Analyzer report exceeded 8 MiB".to_owned());
+    }
+    Ok(bytes)
 }
 
 fn run_provider(
@@ -874,31 +1644,128 @@ fn run_provider(
     cancel: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
     let program = executable(root, &provider.id).ok_or("Analyzer is no longer installed")?;
-    let args: &[&str] = match provider.id.as_str() {
-        "ruff" => &["check", "--output-format", "json", "."],
-        "eslint" => &["--format", "json", "."],
-        "phpstan" => &["analyse", ".", "--error-format=json", "--no-progress"],
-        "rubocop" => &["--format", "json", "."],
-        "pmd" => &[
-            "check",
-            "-d",
-            ".",
-            "-R",
-            "rulesets/java/quickstart.xml",
-            "-f",
-            "json",
-            "--no-progress",
-            "--threads",
-            "0",
-            "--no-fail-on-violation",
-        ],
-        "swiftlint" => &["lint", "--reporter", "json", "--quiet"],
-        "staticcheck" => &["-f", "json", "./..."],
-        _ => return Err("Unknown analyzer".to_owned()),
+    let temp_root = std::env::temp_dir().join(format!(
+        "laplace-quality-{}-{}",
+        provider.id,
+        crypto_operation_id()
+    ));
+    let _temp_guard = if matches!(
+        provider.id.as_str(),
+        "detekt" | "cppcheck" | "dotnet" | "jscpd"
+    ) {
+        fs::create_dir_all(&temp_root).map_err(|_| "Could not allocate temp output directory")?;
+        Some(TempPathGuard(temp_root.clone()))
+    } else {
+        None
     };
+
+    let owned_args: Vec<String>;
+    let mut temp_report_path: Option<PathBuf> = None;
+    match provider.id.as_str() {
+        "ruff" => {
+            owned_args = ["check", "--output-format", "json", "."]
+                .map(str::to_owned)
+                .to_vec()
+        }
+        "eslint" => owned_args = ["--format", "json", "."].map(str::to_owned).to_vec(),
+        "biome" => {
+            owned_args = ["check", "--reporter=json", "."]
+                .map(str::to_owned)
+                .to_vec()
+        }
+        "phpstan" => {
+            owned_args = ["analyse", ".", "--error-format=json", "--no-progress"]
+                .map(str::to_owned)
+                .to_vec()
+        }
+        "rubocop" => owned_args = ["--format", "json", "."].map(str::to_owned).to_vec(),
+        "pmd" => {
+            owned_args = [
+                "check",
+                "-d",
+                ".",
+                "-R",
+                "rulesets/java/quickstart.xml",
+                "-f",
+                "json",
+                "--no-progress",
+                "--threads",
+                "0",
+                "--no-fail-on-violation",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        }
+        "swiftlint" => {
+            owned_args = ["lint", "--reporter", "json", "--quiet"]
+                .map(str::to_owned)
+                .to_vec()
+        }
+        "staticcheck" => owned_args = ["-f", "json", "./..."].map(str::to_owned).to_vec(),
+        "dart" => {
+            owned_args = ["analyze", "--format=machine", "."]
+                .map(str::to_owned)
+                .to_vec()
+        }
+        "cargo" => {
+            owned_args = [
+                "clippy",
+                "--offline",
+                "--message-format=json",
+                "--all-targets",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        }
+        "detekt" => {
+            let report = temp_root.join("detekt.sarif");
+            owned_args = vec![
+                "--input".to_owned(),
+                ".".to_owned(),
+                "--report".to_owned(),
+                format!("sarif:{}", report.display()),
+            ];
+            temp_report_path = Some(report);
+        }
+        "cppcheck" => {
+            let report = temp_root.join("cppcheck.xml");
+            owned_args = vec![
+                "--xml".to_owned(),
+                "--xml-version=2".to_owned(),
+                "--quiet".to_owned(),
+                format!("--output-file={}", report.display()),
+                ".".to_owned(),
+            ];
+            temp_report_path = Some(report);
+        }
+        "dotnet" => {
+            let report = temp_root.join("dotnet.sarif");
+            owned_args = vec![
+                "build".to_owned(),
+                "--no-restore".to_owned(),
+                "-v:q".to_owned(),
+                format!("-p:ErrorLog={},version=2.1", report.display()),
+            ];
+            temp_report_path = Some(report);
+        }
+        "jscpd" => {
+            let report = temp_root.join("jscpd-report.json");
+            owned_args = vec![
+                "--silent".to_owned(),
+                "--reporters".to_owned(),
+                "json".to_owned(),
+                "--output".to_owned(),
+                temp_root.to_string_lossy().into_owned(),
+                ".".to_owned(),
+            ];
+            temp_report_path = Some(report);
+        }
+        _ => return Err("Unknown analyzer".to_owned()),
+    }
+
     let mut command = Command::new(program);
     command
-        .args(args)
+        .args(&owned_args)
         .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -952,20 +1819,29 @@ fn run_provider(
             }
         }
     };
-    let output = reader
+    let stdout_bytes = reader
         .join()
         .map_err(|_| "Analyzer output failed")?
         .map_err(|_| "Analyzer output could not be read")?;
-    if output.len() > MAX_REPORT {
+    if stdout_bytes.len() > MAX_REPORT {
         return Err("Analyzer report exceeded 8 MiB".to_owned());
     }
     if !status.success()
         && !matches!(
             (provider.id.as_str(), status.code()),
             (
-                "ruff" | "eslint" | "phpstan" | "rubocop" | "swiftlint" | "staticcheck",
+                "ruff"
+                    | "eslint"
+                    | "biome"
+                    | "phpstan"
+                    | "rubocop"
+                    | "swiftlint"
+                    | "staticcheck"
+                    | "dotnet",
                 Some(1)
-            )
+            ) | ("detekt", Some(2))
+                | ("dart", Some(1..=3))
+                | ("cargo", Some(101))
         )
     {
         return Err(format!(
@@ -973,9 +1849,15 @@ fn run_provider(
             status.code().unwrap_or(-1)
         ));
     }
-    if !status.success() && output.is_empty() {
-        return Err("Analyzer failed without a structured report".to_owned());
-    }
+    let output = match temp_report_path {
+        Some(path) => read_bounded_file(&path)?,
+        None => {
+            if !status.success() && stdout_bytes.is_empty() {
+                return Err("Analyzer failed without a structured report".to_owned());
+            }
+            stdout_bytes
+        }
+    };
     parse_report(root, &provider.id, &output)
 }
 
@@ -995,6 +1877,10 @@ pub(crate) async fn get_quality_capabilities(
         })
 }
 
+fn emit_progress(app: &tauri::AppHandle, event: QualityProgressEvent) {
+    let _ = app.emit(QUALITY_PROGRESS_EVENT, event);
+}
+
 #[tauri::command]
 pub(crate) async fn start_quality_scan(
     app: tauri::AppHandle,
@@ -1012,9 +1898,19 @@ pub(crate) async fn start_quality_scan(
         ));
     }
     let pool = open_domain_database(&app, &database).await?;
-    let prior: Option<String> = sqlx::query_scalar("SELECT report_json FROM quality_runs WHERE project_id = ? ORDER BY completed_at DESC LIMIT 1")
-        .bind(root.to_string_lossy().as_ref()).fetch_optional(&pool).await
-        .map_err(|_| terminal_error("quality_history_failed", "The quality baseline could not be read.", &request.operation_id))?;
+    let prior: Option<String> = sqlx::query_scalar(
+        "SELECT report_json FROM quality_runs WHERE project_id = ? AND status = 'completed' ORDER BY completed_at DESC LIMIT 1",
+    )
+    .bind(root.to_string_lossy().as_ref())
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "quality_history_failed",
+            "The quality baseline could not be read.",
+            &request.operation_id,
+        )
+    })?;
     let previous: Option<QualityRun> = prior.and_then(|report| serde_json::from_str(&report).ok());
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -1035,21 +1931,67 @@ pub(crate) async fn start_quality_scan(
         *active = Some((root.clone(), cancel.clone()));
     }
     let operation_id = request.operation_id.clone();
+    let allow_build_checks = request.allow_build_checks;
+    let scope = match request.scope.as_deref() {
+        Some("changes") => "changes".to_owned(),
+        _ => "project".to_owned(),
+    };
     let root_for_scan = root.clone();
+    let project_id_for_events = request.project_id.clone();
+    let app_for_events = app.clone();
     let scan = tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        emit_progress(
+            &app_for_events,
+            QualityProgressEvent {
+                operation_id: operation_id.clone(),
+                project_id: project_id_for_events.clone(),
+                stage: "discovering".to_owned(),
+                provider_id: None,
+                completed_providers: 0,
+                total_providers: 0,
+                elapsed_ms: 0,
+            },
+        );
         let caps = capabilities(&root_for_scan);
         let before = caps.source_digest.clone();
-        let environment_before = environment_digest(&root_for_scan, &caps.providers);
+        let environment_before =
+            environment_digest(&root_for_scan, &caps.providers, allow_build_checks);
         let mut warnings = Vec::new();
         if caps.truncated {
             warnings.push("Source discovery reached a limit; coverage is incomplete.".to_owned());
         }
+        let runnable: Vec<&Provider> = caps
+            .providers
+            .iter()
+            .filter(|provider| provider.available)
+            .collect();
+        let total_providers = runnable.len();
         let mut findings = Vec::new();
-        for provider in caps.providers.iter().filter(|provider| provider.available) {
+        for (idx, provider) in runnable.into_iter().enumerate() {
+            if provider.requires_build && !allow_build_checks {
+                warnings.push(format!(
+                    "{}: Build-backed check was not approved for this run.",
+                    provider.id
+                ));
+                continue;
+            }
             if cancel.load(Ordering::Relaxed) {
                 warnings.push("Analysis cancelled; results are incomplete.".to_owned());
                 break;
             }
+            emit_progress(
+                &app_for_events,
+                QualityProgressEvent {
+                    operation_id: operation_id.clone(),
+                    project_id: project_id_for_events.clone(),
+                    stage: "analyzing".to_owned(),
+                    provider_id: Some(provider.id.clone()),
+                    completed_providers: idx,
+                    total_providers,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                },
+            );
             match run_provider(&root_for_scan, provider, &cancel) {
                 Ok(items) => findings.extend(items),
                 Err(error) => warnings.push(format!("{}: {error}", provider.id)),
@@ -1064,16 +2006,22 @@ pub(crate) async fn start_quality_scan(
         if before != after || after_truncated {
             warnings.push("Saved source changed during analysis; results may be stale.".to_owned());
         }
-        if environment_before.is_none() || environment_before != environment_digest(&root_for_scan, &caps.providers) {
-            warnings.push("Analyzer or project configuration could not be pinned; results cannot verify fixes.".to_owned());
+        if environment_before.is_none()
+            || environment_before
+                != environment_digest(&root_for_scan, &caps.providers, allow_build_checks)
+        {
+            warnings.push(
+                "Analyzer or project configuration could not be pinned; results cannot verify fixes."
+                    .to_owned(),
+            );
         }
         if caps.providers.is_empty()
             || caps.providers.iter().any(|provider| !provider.available)
-            || caps.languages.iter().any(|language| {
+            || caps.languages.iter().any(|lang| {
                 !caps
                     .providers
                     .iter()
-                    .any(|provider| &provider.language == language)
+                    .any(|provider| &provider.language == lang)
             })
         {
             warnings.push(
@@ -1081,6 +2029,19 @@ pub(crate) async fn start_quality_scan(
                     .to_owned(),
             );
         }
+        let duration_ms = started.elapsed().as_millis() as u64;
+        emit_progress(
+            &app_for_events,
+            QualityProgressEvent {
+                operation_id: operation_id.clone(),
+                project_id: project_id_for_events,
+                stage: "finalizing".to_owned(),
+                provider_id: None,
+                completed_providers: total_providers,
+                total_providers,
+                elapsed_ms: duration_ms,
+            },
+        );
         let mut run = QualityRun {
             id: operation_id,
             completed_at: now_ms(),
@@ -1098,8 +2059,13 @@ pub(crate) async fn start_quality_scan(
             compared_to: None,
             resolved_count: 0,
             introduced_count: 0,
+            scope,
+            changed_files: caps.changed_files,
+            duration_ms,
         };
-        if let Some(previous) = previous.as_ref() { compare_runs(&mut run, previous); }
+        if let Some(previous) = previous.as_ref() {
+            compare_runs(&mut run, previous);
+        }
         run
     })
     .await;
@@ -1161,11 +2127,11 @@ pub(crate) async fn import_quality_sarif(
     database: tauri::State<'_, DomainDatabase>,
     request: QualityImportRequest,
 ) -> Result<QualityRun, IpcError> {
-    let root = validate(&QualityRequest {
-        schema_version: request.schema_version,
-        operation_id: request.operation_id.clone(),
-        project_id: request.project_id.clone(),
-    })?;
+    let root = validate_root(
+        request.schema_version,
+        &request.operation_id,
+        &request.project_id,
+    )?;
     let report = fs::canonicalize(&request.report_path).map_err(|_| {
         terminal_error(
             "quality_import_invalid",
@@ -1181,23 +2147,30 @@ pub(crate) async fn import_quality_sarif(
         ));
     }
     let operation_id = request.operation_id.clone();
+    let root_for_parse = root.clone();
     let run = tokio::task::spawn_blocking(move || {
-        if fs::metadata(&report).map_err(|_| "The selected report could not be read")?.len() > MAX_REPORT as u64 {
-            return Err("SARIF report exceeded 8 MiB".to_owned());
-        }
-        let bytes = fs::read(&report).map_err(|_| "The selected report could not be read".to_owned())?;
-        if bytes.len() > MAX_REPORT { return Err("SARIF report exceeded 8 MiB".to_owned()); }
-        let (findings, providers) = parse_sarif(&root, &bytes)?;
-        Ok::<_, String>(QualityRun { id: operation_id, completed_at: now_ms(), status: "partial".to_owned(), findings, providers, warnings: vec!["Imported SARIF coverage and source version are unknown. Imported findings cannot verify resolved issues.".to_owned()], source_digest: String::new(), environment_digest: None, compared_to: None, resolved_count: 0, introduced_count: 0 })
+        let bytes = read_bounded_file(&report)?;
+        let (findings, providers) = parse_sarif(&root_for_parse, &bytes)?;
+        Ok::<_, String>(QualityRun {
+            id: operation_id,
+            completed_at: now_ms(),
+            status: "partial".to_owned(),
+            findings,
+            providers,
+            warnings: vec!["Imported SARIF coverage and source version are unknown. Imported findings cannot verify resolved issues.".to_owned()],
+            source_digest: String::new(),
+            environment_digest: None,
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+            scope: "project".to_owned(),
+            changed_files: Vec::new(),
+            duration_ms: 0,
+        })
     }).await.map_err(|_| terminal_error("quality_import_failed", "SARIF import was interrupted.", &request.operation_id))?
         .map_err(|error| terminal_error("quality_import_invalid", &error, &request.operation_id))?;
     let pool = open_domain_database(&app, &database).await?;
-    let project = validate(&QualityRequest {
-        schema_version: request.schema_version,
-        operation_id: request.operation_id.clone(),
-        project_id: request.project_id,
-    })?;
-    persist_run(&pool, &project, &run, &request.operation_id).await?;
+    persist_run(&pool, &root, &run, &request.operation_id).await?;
     Ok(run)
 }
 
@@ -1225,9 +2198,19 @@ pub(crate) async fn list_quality_scans(
 ) -> Result<Vec<QualityRun>, IpcError> {
     let root = validate(&request)?;
     let pool = open_domain_database(&app, &database).await?;
-    let rows: Vec<String> = sqlx::query_scalar("SELECT report_json FROM quality_runs WHERE project_id = ? ORDER BY completed_at DESC LIMIT 25")
-        .bind(root.to_string_lossy().as_ref()).fetch_all(&pool).await
-        .map_err(|_| terminal_error("quality_history_failed", "Quality history could not be loaded.", &request.operation_id))?;
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT report_json FROM quality_runs WHERE project_id = ? ORDER BY completed_at DESC LIMIT 25",
+    )
+    .bind(root.to_string_lossy().as_ref())
+    .fetch_all(&pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "quality_history_failed",
+            "Quality history could not be loaded.",
+            &request.operation_id,
+        )
+    })?;
     rows.iter()
         .map(|json| {
             serde_json::from_str(json).map_err(|_| {
@@ -1241,9 +2224,203 @@ pub(crate) async fn list_quality_scans(
         .collect()
 }
 
+#[tauri::command]
+pub(crate) async fn list_quality_decisions(
+    app: tauri::AppHandle,
+    database: tauri::State<'_, DomainDatabase>,
+    request: QualityRequest,
+) -> Result<Vec<QualityDecision>, IpcError> {
+    let root = validate(&request)?;
+    let pool = open_domain_database(&app, &database).await?;
+    let rows = sqlx::query(
+        "SELECT fingerprint, status, reason, updated_at FROM quality_decisions WHERE project_id = ? ORDER BY updated_at DESC",
+    )
+    .bind(root.to_string_lossy().as_ref())
+    .fetch_all(&pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "quality_decisions_failed",
+            "Finding decisions could not be loaded.",
+            &request.operation_id,
+        )
+    })?;
+    Ok(rows
+        .into_iter()
+        .map(|row| QualityDecision {
+            fingerprint: row.get("fingerprint"),
+            status: row.get("status"),
+            reason: row.get("reason"),
+            updated_at: row.get("updated_at"),
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub(crate) async fn save_quality_decision(
+    app: tauri::AppHandle,
+    database: tauri::State<'_, DomainDatabase>,
+    request: QualityDecisionRequest,
+) -> Result<Vec<QualityDecision>, IpcError> {
+    let root = validate_root(
+        request.schema_version,
+        &request.operation_id,
+        &request.project_id,
+    )?;
+    let fingerprint = request.fingerprint.trim();
+    if fingerprint.is_empty() || fingerprint.len() > 128 {
+        return Err(terminal_error(
+            "invalid_quality_decision",
+            "Invalid finding fingerprint.",
+            &request.operation_id,
+        ));
+    }
+    let reason = request.reason.trim();
+    if reason.len() > 500 {
+        return Err(terminal_error(
+            "invalid_quality_decision",
+            "Decision reason is too long (max 500 characters).",
+            &request.operation_id,
+        ));
+    }
+    if !matches!(
+        request.status.as_str(),
+        "open" | "ignored" | "needs_verification" | "verified_resolved"
+    ) {
+        return Err(terminal_error(
+            "invalid_quality_decision",
+            "Invalid finding decision status.",
+            &request.operation_id,
+        ));
+    }
+    if request.status == "ignored" && reason.is_empty() {
+        return Err(terminal_error(
+            "invalid_quality_decision",
+            "Ignoring a finding requires an explicit reason.",
+            &request.operation_id,
+        ));
+    }
+    let pool = open_domain_database(&app, &database).await?;
+    let project_key = root.to_string_lossy().into_owned();
+    if request.status == "open" {
+        sqlx::query("DELETE FROM quality_decisions WHERE project_id = ? AND fingerprint = ?")
+            .bind(&project_key)
+            .bind(fingerprint)
+            .execute(&pool)
+            .await
+            .map_err(|_| {
+                terminal_error(
+                    "quality_decisions_failed",
+                    "Finding decision could not be saved.",
+                    &request.operation_id,
+                )
+            })?;
+    } else {
+        sqlx::query(
+            "INSERT INTO quality_decisions (project_id, fingerprint, status, reason, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(project_id, fingerprint) DO UPDATE SET
+               status = excluded.status,
+               reason = excluded.reason,
+               updated_at = excluded.updated_at",
+        )
+        .bind(&project_key)
+        .bind(fingerprint)
+        .bind(&request.status)
+        .bind(reason)
+        .bind(now_ms())
+        .execute(&pool)
+        .await
+        .map_err(|_| {
+            terminal_error(
+                "quality_decisions_failed",
+                "Finding decision could not be saved.",
+                &request.operation_id,
+            )
+        })?;
+    }
+    list_quality_decisions(
+        app,
+        database,
+        QualityRequest {
+            schema_version: request.schema_version,
+            operation_id: request.operation_id,
+            project_id: request.project_id,
+            allow_build_checks: false,
+            scope: None,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn prune_quality_history(
+    app: tauri::AppHandle,
+    database: tauri::State<'_, DomainDatabase>,
+    jobs: tauri::State<'_, QualityJobs>,
+    request: QualityPruneRequest,
+) -> Result<Vec<QualityRun>, IpcError> {
+    let root = validate_root(
+        request.schema_version,
+        &request.operation_id,
+        &request.project_id,
+    )?;
+    if let Ok(active) = jobs.0.lock() {
+        if let Some((project, _)) = active.as_ref() {
+            if project == &root {
+                return Err(terminal_error(
+                    "quality_busy",
+                    "Wait for the active analysis to finish before pruning history.",
+                    &request.operation_id,
+                ));
+            }
+        }
+    }
+    let keep = request.keep_count.clamp(1, 25) as i64;
+    let pool = open_domain_database(&app, &database).await?;
+    let project_key = root.to_string_lossy().into_owned();
+    sqlx::query(
+        "DELETE FROM quality_runs WHERE project_id = ? AND id NOT IN (SELECT id FROM quality_runs WHERE project_id = ? ORDER BY completed_at DESC LIMIT ?)",
+    )
+    .bind(&project_key)
+    .bind(&project_key)
+    .bind(keep)
+    .execute(&pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "quality_store_failed",
+            "Quality history could not be pruned.",
+            &request.operation_id,
+        )
+    })?;
+    list_quality_scans(
+        app,
+        database,
+        QualityRequest {
+            schema_version: request.schema_version,
+            operation_id: request.operation_id,
+            project_id: request.project_id,
+            allow_build_checks: false,
+            scope: None,
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "laplace-quality-{label}-{}-{}",
+            std::process::id(),
+            crypto_operation_id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(dir).unwrap()
+    }
 
     #[test]
     fn rejects_report_paths_outside_project() {
@@ -1264,10 +2441,7 @@ mod tests {
 
     #[test]
     fn ruff_report_rejects_traversal_and_keeps_local_finding() {
-        let root =
-            std::env::temp_dir().join(format!("laplace-quality-fixture-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let root = fs::canonicalize(root).unwrap();
+        let root = test_dir("fixture");
         fs::write(root.join("sample.py"), "print('test')\n").unwrap();
         let report = format!(
             r#"[{{"filename":"{}","code":"F401","message":"unused import","location":{{"row":1}}}}]"#,
@@ -1276,19 +2450,16 @@ mod tests {
         let findings = parse_report(&root, "ruff", report.as_bytes()).unwrap();
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].path, "sample.py");
+        assert!(!findings[0].fingerprint.is_empty());
         let escaped =
             br#"[{"filename":"../escape.py","code":"X","message":"bad","location":{"row":1}}]"#;
         assert!(parse_report(&root, "ruff", escaped).is_err());
-        fs::remove_file(root.join("sample.py")).unwrap();
-        fs::remove_dir(root).unwrap();
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn php_and_ruby_reports_preserve_findings_without_source_text() {
-        let directory =
-            std::env::temp_dir().join(format!("laplace-quality-adapters-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let root = fs::canonicalize(directory).unwrap();
+        let root = test_dir("adapters");
         fs::write(root.join("a.php"), "<?php\n").unwrap();
         fs::write(root.join("b.rb"), "x = 1\n").unwrap();
         let php = br#"{"files":{"a.php":{"messages":[{"message":"Type mismatch","line":1,"identifier":"type.error"}]}},"errors":[]}"#;
@@ -1296,20 +2467,16 @@ mod tests {
         let php_findings = parse_report(&root, "phpstan", php).unwrap();
         assert_eq!(php_findings.len(), 1);
         assert_eq!(php_findings[0].rule, "type.error");
+        assert_eq!(php_findings[0].category, "type");
         let ruby_findings = parse_report(&root, "rubocop", ruby).unwrap();
         assert_eq!(ruby_findings.len(), 1);
         assert_eq!(ruby_findings[0].priority, "error");
-        fs::remove_file(root.join("a.php")).unwrap();
-        fs::remove_file(root.join("b.rb")).unwrap();
-        fs::remove_dir(root).unwrap();
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn pmd_and_swiftlint_reports_reject_processing_errors_and_unsafe_paths() {
-        let directory =
-            std::env::temp_dir().join(format!("laplace-quality-pmd-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let root = fs::canonicalize(directory).unwrap();
+        let root = test_dir("pmd");
         fs::write(root.join("Example.java"), "class Example {}\n").unwrap();
         fs::write(root.join("Example.swift"), "let x = 0\n").unwrap();
         let pmd = br#"{"files":[{"filename":"Example.java","violations":[{"rule":"RuleOne","description":"Review this expression","beginline":1,"priority":2}]}],"processingErrors":[],"configurationErrors":[]}"#;
@@ -1327,67 +2494,69 @@ mod tests {
         let unsafe_swift =
             br#"[{"rule_id":"force_cast","reason":"Oops","file":"../private.swift","line":1}]"#;
         assert!(parse_report(&root, "swiftlint", unsafe_swift).is_err());
-        fs::remove_file(root.join("Example.java")).unwrap();
-        fs::remove_file(root.join("Example.swift")).unwrap();
-        fs::remove_dir(root).unwrap();
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn staticcheck_accepts_newline_delimited_findings() {
-        let directory =
-            std::env::temp_dir().join(format!("laplace-quality-go-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let root = fs::canonicalize(directory).unwrap();
+        let root = test_dir("go");
         fs::write(root.join("main.go"), "package main\n").unwrap();
         let report = b"{\"code\":\"SA4006\",\"severity\":\"error\",\"location\":{\"file\":\"main.go\",\"line\":1},\"message\":\"Unused value\"}\n";
         let findings = parse_report(&root, "staticcheck", report).unwrap();
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].rule, "SA4006");
-        fs::remove_file(root.join("main.go")).unwrap();
-        fs::remove_dir(root).unwrap();
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
     fn comparison_requires_complete_matching_configuration() {
-        let original = Finding {
-            provider: "ruff".to_owned(),
-            rule: "F401".to_owned(),
-            message: "unused import".to_owned(),
-            path: "a.py".to_owned(),
-            line: 1,
-            priority: "warning".to_owned(),
-            change: None,
+        let original = make_finding(
+            "ruff",
+            "F401".to_owned(),
+            "unused import".to_owned(),
+            "a.py".to_owned(),
+            1,
+            "warning",
+        );
+        let provider = Provider {
+            id: "ruff".to_owned(),
+            language: "Python".to_owned(),
+            available: true,
+            description: String::new(),
+            requires_build: false,
+            install_hint: String::new(),
         };
         let previous = QualityRun {
             id: "baseline".to_owned(),
             completed_at: 1,
             status: "completed".to_owned(),
             findings: vec![original],
-            providers: vec![Provider {
-                id: "ruff".to_owned(),
-                language: "Python".to_owned(),
-                available: true,
-                description: String::new(),
-            }],
+            providers: vec![provider.clone()],
             warnings: Vec::new(),
             source_digest: "old".to_owned(),
             environment_digest: Some("rules-a".to_owned()),
             compared_to: None,
             resolved_count: 0,
             introduced_count: 0,
+            scope: "project".to_owned(),
+            changed_files: Vec::new(),
+            duration_ms: 10,
         };
         let mut next = QualityRun {
             id: "candidate".to_owned(),
             completed_at: 2,
             status: "completed".to_owned(),
             findings: Vec::new(),
-            providers: previous.providers.clone(),
+            providers: vec![provider],
             warnings: Vec::new(),
             source_digest: "new".to_owned(),
             environment_digest: Some("rules-b".to_owned()),
             compared_to: None,
             resolved_count: 0,
             introduced_count: 0,
+            scope: "project".to_owned(),
+            changed_files: Vec::new(),
+            duration_ms: 10,
         };
         compare_runs(&mut next, &previous);
         assert_eq!(next.resolved_count, 0);
@@ -1405,14 +2574,21 @@ mod tests {
 
     #[test]
     fn comparison_matches_shifted_lines_without_double_counting() {
-        let finding = Finding {
-            provider: "ruff".to_owned(),
-            rule: "F401".to_owned(),
-            message: "unused import".to_owned(),
-            path: "a.py".to_owned(),
-            line: 1,
-            priority: "warning".to_owned(),
-            change: None,
+        let finding = make_finding(
+            "ruff",
+            "F401".to_owned(),
+            "unused import".to_owned(),
+            "a.py".to_owned(),
+            1,
+            "warning",
+        );
+        let provider = Provider {
+            id: "ruff".to_owned(),
+            language: "Python".to_owned(),
+            available: true,
+            description: String::new(),
+            requires_build: false,
+            install_hint: String::new(),
         };
         let previous = QualityRun {
             id: "a".to_owned(),
@@ -1425,31 +2601,32 @@ mod tests {
                 },
                 finding.clone(),
             ],
-            providers: vec![Provider {
-                id: "ruff".to_owned(),
-                language: "Python".to_owned(),
-                available: true,
-                description: String::new(),
-            }],
+            providers: vec![provider.clone()],
             warnings: Vec::new(),
             source_digest: "old".to_owned(),
             environment_digest: Some("same".to_owned()),
             compared_to: None,
             resolved_count: 0,
             introduced_count: 0,
+            scope: "project".to_owned(),
+            changed_files: Vec::new(),
+            duration_ms: 10,
         };
         let mut candidate = QualityRun {
             id: "b".to_owned(),
             completed_at: 2,
             status: "completed".to_owned(),
             findings: vec![Finding { line: 5, ..finding }],
-            providers: previous.providers.clone(),
+            providers: vec![provider],
             warnings: Vec::new(),
             source_digest: "new".to_owned(),
             environment_digest: Some("same".to_owned()),
             compared_to: None,
             resolved_count: 0,
             introduced_count: 0,
+            scope: "project".to_owned(),
+            changed_files: Vec::new(),
+            duration_ms: 10,
         };
         compare_runs(&mut candidate, &previous);
         assert_eq!(candidate.resolved_count, 1);
@@ -1459,10 +2636,7 @@ mod tests {
 
     #[test]
     fn sarif_import_keeps_local_issues_but_rejects_remote_locations() {
-        let directory =
-            std::env::temp_dir().join(format!("laplace-quality-sarif-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let root = fs::canonicalize(directory).unwrap();
+        let root = test_dir("sarif");
         fs::write(root.join("src.rs"), "fn main() {}\n").unwrap();
         let report = br#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Clippy"}},"invocations":[{"executionSuccessful":true}],"results":[{"ruleId":"clippy::needless_return","level":"warning","message":{"text":"Needless return"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src.rs"},"region":{"startLine":1}}}]}]}]}"#;
         let (findings, providers) = parse_sarif(&root, report).unwrap();
@@ -1472,7 +2646,67 @@ mod tests {
         assert!(parse_sarif(&root, unsafe_report).is_err());
         let failed_tool = br#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Tool"}},"invocations":[{"executionSuccessful":false}],"results":[]}]}"#;
         assert!(parse_sarif(&root, failed_tool).is_err());
-        fs::remove_file(root.join("src.rs")).unwrap();
-        fs::remove_dir(root).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dart_machine_report_is_bounded_and_rejects_non_diagnostics() {
+        let root = test_dir("dart");
+        fs::write(root.join("main.dart"), "void main() {}\n").unwrap();
+        let machine = b"ERROR|COMPILE_TIME_ERROR|UNDEFINED_IDENTIFIER|main.dart|1|1|4|Undefined name 'value'.\n";
+        let findings = parse_report(&root, "dart", machine).unwrap();
+        assert_eq!(findings[0].rule, "UNDEFINED_IDENTIFIER");
+        assert_eq!(findings[0].priority, "error");
+        assert_eq!(findings[0].category, "type");
+        assert!(parse_report(&root, "dart", b"No issues found!\n").is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cargo_clippy_parses_primary_local_diagnostics_and_skips_notes() {
+        let root = test_dir("cargo");
+        fs::write(root.join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let output = b"{\"reason\":\"compiler-message\",\"message\":{\"code\":{\"code\":\"clippy::dead_code\"},\"level\":\"warning\",\"message\":\"function is never used\",\"spans\":[{\"file_name\":\"lib.rs\",\"line_start\":1,\"line_end\":1,\"column_start\":8,\"is_primary\":true}]}}\n{\"reason\":\"build-finished\",\"success\":true}\n";
+        let findings = parse_report(&root, "cargo", output).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, "clippy::dead_code");
+        assert_eq!(findings[0].column, Some(8));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cppcheck_and_jscpd_parsers_validate_paths_and_capture_duplicates() {
+        let root = test_dir("cpp-dup");
+        fs::write(root.join("main.cpp"), "int main() { return 0; }\n").unwrap();
+        fs::write(root.join("a.ts"), "export const a = 1;\n").unwrap();
+        fs::write(root.join("b.ts"), "export const b = 1;\n").unwrap();
+
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?><results version="2"><errors><error id="nullPointer" severity="error" msg="Null pointer dereference"><location file="main.cpp" line="1" column="5"/></error></errors></results>"#;
+        let cpp = parse_report(&root, "cppcheck", xml).unwrap();
+        assert_eq!(cpp.len(), 1);
+        assert_eq!(cpp[0].priority, "error");
+        assert_eq!(cpp[0].column, Some(5));
+        assert!(parse_report(&root, "cppcheck", b"<!DOCTYPE foo><results/>").is_err());
+
+        let jscpd = br#"{"duplicates":[{"lines":12,"firstFile":{"name":"a.ts","startLoc":{"line":1},"endLoc":{"line":12}},"secondFile":{"name":"b.ts","startLoc":{"line":4}}}]}"#;
+        let dups = parse_report(&root, "jscpd", jscpd).unwrap();
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].category, "duplication");
+        assert_eq!(dups[0].related_locations.len(), 1);
+        assert_eq!(dups[0].related_locations[0].path, "b.ts");
+        assert_eq!(dups[0].related_locations[0].line, 4);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn biome_report_maps_diagnostics_and_line_numbers() {
+        let root = test_dir("biome");
+        fs::write(root.join("app.ts"), "const x = 1;\nconst y = x;\n").unwrap();
+        let json = br#"{"diagnostics":[{"category":"lint/correctness/noUnusedVariables","severity":"error","description":"This variable is unused.","location":{"path":{"file":"app.ts"},"span":[13,14]}}]}"#;
+        let findings = parse_report(&root, "biome", json).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 2);
+        assert_eq!(findings[0].priority, "error");
+        let _ = fs::remove_dir_all(root);
     }
 }

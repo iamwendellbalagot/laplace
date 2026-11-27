@@ -12987,6 +12987,169 @@ dialog.anime-modal::backdrop {
     0 100%
   );
 }
+.quality-segmented,
+.quality-subtabs,
+.quality-filters,
+.quality-bulk-bar,
+.quality-remediation-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.quality-segmented button.is-active,
+.quality-subtabs button.is-active,
+.quality-actions button.is-active {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+.quality-subtabs {
+  margin: 12px 0;
+  border-bottom: 1px solid var(--border-soft);
+  padding-bottom: 10px;
+}
+.quality-disabled-reason {
+  margin: 8px 0 0;
+  font: 11px var(--mono);
+  color: var(--amber);
+}
+.quality-filters {
+  padding: 12px 0;
+}
+.quality-filters input {
+  flex: 1;
+  min-width: 180px;
+}
+.quality-remediation-banner {
+  justify-content: space-between;
+  background: var(--surface);
+  border: 1px solid var(--cyan);
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+.quality-remediation-banner.is-verified {
+  border-color: var(--brass);
+}
+.quality-editor-diags {
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+.quality-editor-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  font: 12px var(--mono);
+}
+.quality-editor-diag-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.quality-issue-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border-soft);
+}
+.quality-issue-row input[type="checkbox"] {
+  margin: 14px 0 0 12px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+.quality-issue-row.is-active {
+  background: var(--surface-hover);
+  border-left: 2px solid var(--brass);
+}
+.quality-excerpt {
+  background: var(--canvas);
+  border: 1px solid var(--border-soft);
+  padding: 10px;
+  margin: 10px 0;
+  font: 12px var(--mono);
+  overflow-x: auto;
+}
+.quality-excerpt-line {
+  display: flex;
+  gap: 12px;
+  padding: 1px 4px;
+}
+.quality-excerpt-line.is-target {
+  background: var(--surface-hover);
+  border-left: 2px solid var(--amber);
+}
+.quality-excerpt-ln {
+  color: var(--muted);
+  min-width: 32px;
+  text-align: right;
+  user-select: none;
+}
+.quality-ignore-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+}
+.quality-bulk-bar {
+  justify-content: space-between;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  font: 12px var(--mono);
+}
+.quality-mobile-back {
+  display: none;
+  margin-bottom: 10px;
+}
+.quality-overview,
+.quality-history-panel,
+.quality-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.quality-modal-copy {
+  color: var(--text-secondary);
+}
+.quality-modal-section {
+  margin: 12px 0;
+}
+.quality-modal-files {
+  margin: 6px 0;
+  padding-left: 18px;
+  font: 12px var(--mono);
+}
+.quality-prompt-preview {
+  max-height: 220px;
+  overflow: auto;
+  background: var(--canvas);
+  border: 1px solid var(--border-soft);
+  padding: 10px;
+  font: 11px var(--mono);
+  white-space: pre-wrap;
+}
+.statusbar-quality-link {
+  background: transparent;
+  border: 0;
+  color: var(--cyan);
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+.statusbar-quality-link:hover {
+  text-decoration: underline;
+}
+.quality-doc-ref {
+  font: 11px var(--mono);
+  color: var(--muted);
+}
 .quality-checks,
 .quality-empty {
   background: var(--surface);
@@ -13102,10 +13265,19 @@ dialog.anime-modal::backdrop {
     display: flex;
     flex-direction: column;
   }
+  .quality-workbench.is-detail-open .quality-list {
+    display: none;
+  }
+  .quality-workbench:not(.is-detail-open) .quality-detail {
+    display: none;
+  }
+  .quality-mobile-back {
+    display: inline-flex;
+  }
   .quality-list {
     border-right: 0;
     border-bottom: 1px solid var(--border);
-    max-height: 40vh;
+    max-height: 55vh;
   }
   .quality-page {
     padding: 16px;

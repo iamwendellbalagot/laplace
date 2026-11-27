@@ -5,6 +5,8 @@ export interface QualityProvider {
   language: string;
   available: boolean;
   description: string;
+  requiresBuild?: boolean;
+  installHint?: string;
 }
 
 export interface QualityCapabilities {
@@ -12,7 +14,29 @@ export interface QualityCapabilities {
   providers: QualityProvider[];
   truncated: boolean;
   sourceDigest: string;
+  roots?: string[];
+  isGitRepo?: boolean;
+  changedFiles?: string[];
 }
+
+export interface QualityRelatedLocation {
+  path: string;
+  line: number;
+  message?: string | null;
+}
+
+export type QualityCategory =
+  | "correctness"
+  | "type"
+  | "maintainability"
+  | "style"
+  | "duplication";
+
+export type QualityDecisionStatus =
+  | "open"
+  | "ignored"
+  | "needs_verification"
+  | "verified_resolved";
 
 export interface QualityFinding {
   provider: string;
@@ -22,6 +46,12 @@ export interface QualityFinding {
   line: number;
   priority: string;
   change?: "existing" | "introduced" | null;
+  column?: number | null;
+  endLine?: number | null;
+  category?: QualityCategory | string;
+  fingerprint?: string;
+  relatedLocations?: QualityRelatedLocation[];
+  documentationUrl?: string | null;
 }
 
 export interface QualityRun {
@@ -36,6 +66,26 @@ export interface QualityRun {
   comparedTo?: string | null;
   resolvedCount?: number;
   introducedCount?: number;
+  scope?: "project" | "changes" | string;
+  changedFiles?: string[];
+  durationMs?: number;
+}
+
+export interface QualityDecision {
+  fingerprint: string;
+  status: QualityDecisionStatus;
+  reason: string;
+  updatedAt: number;
+}
+
+export interface QualityProgressEvent {
+  operationId: string;
+  projectId: string;
+  stage: "discovering" | "analyzing" | "finalizing" | string;
+  providerId?: string | null;
+  completedProviders: number;
+  totalProviders: number;
+  elapsedMs: number;
 }
 
 export interface PingRequest {
