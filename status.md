@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Unconstrained Review tab to 100% full-screen width and restored crisp console proportions (`src/styles.css`, `src/features/review/review.css`, `src/features/review/WorkspaceReviewScreen.tsx`):
+  - Fixed root cause of screen empty space: removed `.content-page` max-width/margin clamping (`width: min(1300px, 100%); margin: 0 auto;`) on `.review-page` in `styles.css` and `WorkspaceReviewScreen.tsx`, expanding Review full-bleed edge-to-edge across the monitor.
+  - Rebalanced 3-pane mecha grid proportions (`Left 220-260px / Center 1fr / Right 280-340px` with `gap: 8px` and `padding: 10px 14px 12px`), giving the primary diff viewport ~60% of the display for comfortable split diffs.
+  - Restored tight, high-density 1990s anime console tokens (crisp 15px titles, 30px reticles, 26px buttons, compact 10-11px monospace telemetry, 960px responsive breakpoint).
+  - Verified with `npx prettier --check`, `npx tsc --noEmit`, `npx vitest run src/features/review` (4 files, 12 passed), `npx vite build`, and `git diff --check`.
+
 - Completed: Expanded Review tab UI scale, typography, and cockpit telemetry to eliminate empty space (`src/features/review/review.css`, `src/features/review/WorkspaceReviewScreen.tsx`):
   - Expanded 3-pane layout columns from `236-276px / 1fr / 308-360px` to `minmax(280px, 340px) minmax(0, 1fr) minmax(360px, 440px)` with `gap: 12px` and `padding: 14px 18px 16px`, eliminating cramped side rails and wide empty center voids on desktop viewports.
   - Scaled up typography, badge sizes, button heights, and input fields across Command Bar (title 17.5px, reticle badge 36px), Left Navigator Rail (search input 28px, font 11.5px), and Right Telemetry Dock (tabs 38px, font 11.5px, cards padding 12px).

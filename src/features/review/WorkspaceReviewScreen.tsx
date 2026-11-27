@@ -1227,7 +1227,7 @@ export function WorkspaceReviewScreen({
 
   return (
     <section
-      className="content-page review-page"
+      className="review-page"
       aria-label="Working tree review and commit"
     >
       <ReviewHeaderBar
