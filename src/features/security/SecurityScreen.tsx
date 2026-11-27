@@ -84,6 +84,28 @@ const capabilitiesCache = new WeakMap<
   Map<string, SecurityCapabilities>
 >();
 const scansCache = new WeakMap<AppService, Map<string, SecurityScanRecord[]>>();
+const activeScanIdCache = new WeakMap<AppService, Map<string, string | null>>();
+
+function getCachedActiveScanId(
+  service: AppService,
+  projectId: string | undefined,
+): string | null {
+  if (!projectId) return null;
+  return activeScanIdCache.get(service)?.get(projectId) ?? null;
+}
+
+function setCachedActiveScanId(
+  service: AppService,
+  projectId: string,
+  scanId: string | null,
+) {
+  let map = activeScanIdCache.get(service);
+  if (!map) {
+    map = new Map();
+    activeScanIdCache.set(service, map);
+  }
+  map.set(projectId, scanId);
+}
 
 function getCachedCapabilities(
   service: AppService,
@@ -145,6 +167,9 @@ export function SecurityScreen({
   const initialScans = browserPreview
     ? []
     : getCachedScans(service, project?.id);
+  const initialActiveScanId = browserPreview
+    ? null
+    : getCachedActiveScanId(service, project?.id);
   const [scope, setScope] = useState<SecurityScanScope>("full");
   const [prTargetRef, setPrTargetRef] = useState(
     () => initialCaps?.defaultTargetBranch ?? "",
@@ -168,7 +193,19 @@ export function SecurityScreen({
   const scansRef = useRef(scans);
   scansRef.current = scans;
   const lastProjectIdRef = useRef<string | undefined>(project?.id);
-  const [activeScanId, setActiveScanId] = useState<string | null>(null);
+  const [activeScanId, setActiveScanId] = useState<string | null>(
+    initialActiveScanId,
+  );
+
+  function selectScan(
+    nextScanId: string | null,
+    targetProjectId = project?.id,
+  ) {
+    setActiveScanId(nextScanId);
+    if (targetProjectId && !browserPreview) {
+      setCachedActiveScanId(service, targetProjectId, nextScanId);
+    }
+  }
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -231,7 +268,9 @@ export function SecurityScreen({
     setCategoryFilter("all");
     setInspectorTab("detail");
     setScans(nextScans);
-    setActiveScanId(null);
+    setActiveScanId(
+      browserPreview ? null : getCachedActiveScanId(service, project?.id),
+    );
   }, [browserPreview, project?.id, service]);
 
   const gitWorktreeUsable = capabilities?.gitWorktreeUsable ?? true;
@@ -308,9 +347,12 @@ export function SecurityScreen({
         if (!current) return;
         setCachedScans(service, project.id, history);
         setScans(history);
-        setActiveScanId((prev) =>
-          prev && history.some((item) => item.scanId === prev) ? prev : null,
-        );
+        setActiveScanId((prev) => {
+          const valid =
+            prev && history.some((item) => item.scanId === prev) ? prev : null;
+          setCachedActiveScanId(service, project.id, valid);
+          return valid;
+        });
       })
       .catch(() => {
         if (current && cached.length === 0) setScans([]);
@@ -575,12 +617,13 @@ export function SecurityScreen({
 
   async function handleRunScan() {
     if (!project || !canRunScan) return;
+    const targetProjectId = project.id;
     setScanning(true);
     setScanError(null);
     setExportNotice(null);
     try {
       const created = await service.startSecurityScan(
-        project.id,
+        targetProjectId,
         scope,
         scope === "pull_request"
           ? {
@@ -594,23 +637,23 @@ export function SecurityScreen({
           created,
           ...prev.filter((item) => item.scanId !== created.scanId),
         ];
-        setCachedScans(service, project.id, next);
+        setCachedScans(service, targetProjectId, next);
         return next;
       });
-      setActiveScanId(created.scanId);
+      selectScan(created.scanId, targetProjectId);
       setInspectorTab("detail");
     } catch (error) {
       setScanError(
         error instanceof Error ? error.message : "Security scan failed.",
       );
       const refreshed = await service
-        .listSecurityScans(project.id)
+        .listSecurityScans(targetProjectId)
         .catch(() => null);
       if (refreshed) {
-        setCachedScans(service, project.id, refreshed);
+        setCachedScans(service, targetProjectId, refreshed);
         setScans(refreshed);
         if (refreshed[0]) {
-          setActiveScanId(refreshed[0].scanId);
+          selectScan(refreshed[0].scanId, targetProjectId);
         }
       }
     } finally {
@@ -1155,7 +1198,7 @@ export function SecurityScreen({
                       <button
                         type="button"
                         className="security-text-action"
-                        onClick={() => setActiveScanId(scans[0].scanId)}
+                        onClick={() => selectScan(scans[0].scanId)}
                       >
                         Open latest report →
                       </button>
@@ -1166,7 +1209,7 @@ export function SecurityScreen({
                           <button
                             type="button"
                             className="security-recent-run-btn"
-                            onClick={() => setActiveScanId(item.scanId)}
+                            onClick={() => selectScan(item.scanId)}
                           >
                             <span className="security-tag">
                               {formatScopeLabel(item.scope)}
@@ -1198,7 +1241,7 @@ export function SecurityScreen({
                   <button
                     type="button"
                     className="button button-quiet security-compact-btn"
-                    onClick={() => setActiveScanId(null)}
+                    onClick={() => selectScan(null)}
                   >
                     ← Initial
                   </button>
@@ -1213,7 +1256,7 @@ export function SecurityScreen({
                     aria-label="Scan history"
                     className="security-select"
                     value={activeScan?.scanId ?? ""}
-                    onChange={(event) => setActiveScanId(event.target.value)}
+                    onChange={(event) => selectScan(event.target.value)}
                   >
                     {scans.map((item) => (
                       <option key={item.scanId} value={item.scanId}>

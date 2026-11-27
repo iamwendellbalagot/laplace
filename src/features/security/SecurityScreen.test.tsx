@@ -255,6 +255,50 @@ describe("SecurityScreen", () => {
     ).toBeInTheDocument();
   });
 
+  it("remembers the selected scan across tab unmounts/remounts in the same session", async () => {
+    const service = makeService({
+      listSecurityScans: vi.fn(async () => [makeCompletedScan()]),
+    });
+
+    const firstMount = render(
+      <SecurityScreen
+        service={service}
+        project={sampleProject}
+        browserPreview={false}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Open latest report/i }),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        level: 2,
+        name: "Avoid dynamic code evaluation via eval()",
+      }),
+    ).toBeInTheDocument();
+
+    firstMount.unmount();
+
+    render(
+      <SecurityScreen
+        service={service}
+        project={sampleProject}
+        browserPreview={false}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        level: 2,
+        name: "Avoid dynamic code evaluation via eval()",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Ready to scan laplace-demo/i),
+    ).not.toBeInTheDocument();
+  });
+
   it("focuses newly persisted failed scan without duplicate error cards and disables diff scopes when git is incomplete", async () => {
     const failedScan: SecurityScanRecord = {
       ...makeCompletedScan(),
