@@ -3171,13 +3171,17 @@ fn download_pinned_tool(
         .create_new(true)
         .open(target)
         .map_err(|_| "Could not create download staging file".to_owned())?;
-    let mut child = Command::new("/usr/bin/curl")
-        .arg("-q")
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.arg("-q")
         .args([
             "--fail",
             "--location",
             "--silent",
             "--show-error",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "2",
             "--proto",
             "=https",
             "--proto-redir",
@@ -3188,19 +3192,42 @@ fn download_pinned_tool(
             "--connect-timeout",
             "20",
             "--max-time",
-            "300",
+            "900",
             "--",
             url,
         ])
         .env_clear()
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped());
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|_| "HTTPS downloader could not start".to_owned())?;
     let mut stdout = child
         .stdout
         .take()
         .ok_or("HTTPS download stream unavailable")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("HTTPS error stream unavailable")?;
+    let stderr_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.take(8 * 1024).read_to_end(&mut bytes).map(|_| bytes)
+    });
     let mut hasher = Sha256::new();
     let mut total = 0u64;
     let mut buffer = [0u8; 64 * 1024];
@@ -3215,6 +3242,7 @@ fn download_pinned_tool(
         if total > max_bytes {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = stderr_reader.join();
             return Err("Downloaded tool exceeded allowed size".to_owned());
         }
         hasher.update(&buffer[..read]);
@@ -3227,8 +3255,19 @@ fn download_pinned_tool(
     let status = child
         .wait()
         .map_err(|_| "HTTPS downloader did not complete".to_owned())?;
+    let stderr_bytes = stderr_reader
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
     if !status.success() {
-        return Err("Pinned quality tool download failed".to_owned());
+        return Err(match concise_stderr_hint(&stderr_bytes) {
+            Some(hint) => format!("Pinned quality tool download failed: {hint}"),
+            None => format!(
+                "Pinned quality tool download failed (curl status {})",
+                status.code().unwrap_or(-1)
+            ),
+        });
     }
     let digest = format!("{:x}", hasher.finalize());
     if digest != expected_sha256 {

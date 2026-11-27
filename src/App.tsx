@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -391,6 +392,19 @@ export function App({ service, browserPreview = false }: AppProps) {
     run: QualityRun | null;
     stale: boolean;
   } | null>(null);
+  const handleLatestQualityChange = useCallback(
+    (projectId: string, run: QualityRun | null, stale: boolean) => {
+      setLatestQuality((prev) =>
+        prev &&
+        prev.projectId === projectId &&
+        prev.run === run &&
+        prev.stale === stale
+          ? prev
+          : { projectId, run, stale },
+      );
+    },
+    [],
+  );
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [windowSwitcherOpen, setWindowSwitcherOpen] = useState(false);
@@ -3747,9 +3761,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         onDismissRemediationBanner={() =>
           useRookStore.getState().setQualityBatch(null)
         }
-        onLatestRunChange={(projectId, run, stale) =>
-          setLatestQuality({ projectId, run, stale })
-        }
+        onLatestRunChange={handleLatestQualityChange}
       />
     );
   } else if (page === "security") {

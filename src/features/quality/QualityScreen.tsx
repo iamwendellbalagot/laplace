@@ -315,11 +315,30 @@ export function QualityScreen({
         mutationTime > latestReport.completedAt),
   );
 
+  const lastReportedRef = useRef<{
+    projectId: string;
+    run: QualityRun | null;
+    stale: boolean;
+  } | null>(null);
+
   useEffect(() => {
-    if (project) {
-      onLatestRunChange?.(project.id, latestReport, latestStale);
+    if (!project) return;
+    const prev = lastReportedRef.current;
+    if (
+      prev &&
+      prev.projectId === project.id &&
+      prev.run === latestReport &&
+      prev.stale === latestStale
+    ) {
+      return;
     }
-  }, [project, latestReport, latestStale, onLatestRunChange]);
+    lastReportedRef.current = {
+      projectId: project.id,
+      run: latestReport,
+      stale: latestStale,
+    };
+    onLatestRunChange?.(project.id, latestReport, latestStale);
+  }, [project?.id, latestReport, latestStale, onLatestRunChange]);
 
   const hasBaseline = history.some(
     (run) =>
