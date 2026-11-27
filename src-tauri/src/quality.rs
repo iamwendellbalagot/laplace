@@ -2247,6 +2247,30 @@ fn emit_progress(app: &tauri::AppHandle, event: QualityProgressEvent) {
     let _ = app.emit(QUALITY_PROGRESS_EVENT, event);
 }
 
+async fn load_latest_completed_baseline(
+    pool: &SqlitePool,
+    root: &Path,
+    operation_id: &str,
+) -> Result<Option<QualityRun>, IpcError> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT report_json FROM quality_runs WHERE project_id = ? ORDER BY completed_at DESC LIMIT 25",
+    )
+    .bind(root.to_string_lossy().as_ref())
+    .fetch_all(pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "quality_history_failed",
+            "The quality baseline could not be read.",
+            operation_id,
+        )
+    })?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|report| serde_json::from_str::<QualityRun>(&report).ok())
+        .find(|run| run.status == "completed"))
+}
+
 #[tauri::command]
 pub(crate) async fn start_quality_scan(
     app: tauri::AppHandle,
@@ -2264,20 +2288,7 @@ pub(crate) async fn start_quality_scan(
         ));
     }
     let pool = open_domain_database(&app, &database).await?;
-    let prior: Option<String> = sqlx::query_scalar(
-        "SELECT report_json FROM quality_runs WHERE project_id = ? AND status = 'completed' ORDER BY completed_at DESC LIMIT 1",
-    )
-    .bind(root.to_string_lossy().as_ref())
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| {
-        terminal_error(
-            "quality_history_failed",
-            "The quality baseline could not be read.",
-            &request.operation_id,
-        )
-    })?;
-    let previous: Option<QualityRun> = prior.and_then(|report| serde_json::from_str(&report).ok());
+    let previous = load_latest_completed_baseline(&pool, &root, &request.operation_id).await?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut active = jobs.0.lock().map_err(|_| {
@@ -3299,5 +3310,54 @@ mod tests {
         assert_eq!(findings[0].category, "type");
         assert_eq!(findings[0].column, Some(7));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn baseline_query_matches_migrated_schema_and_picks_latest_completed() {
+        let dir = test_dir("db");
+        let db_path = dir.join("laplace.sqlite3");
+        let options = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        MIGRATOR.run(&pool).await.unwrap();
+
+        let make_run = |id: &str, status: &str, completed_at: i64| QualityRun {
+            id: id.to_owned(),
+            completed_at,
+            status: status.to_owned(),
+            findings: Vec::new(),
+            providers: Vec::new(),
+            warnings: Vec::new(),
+            source_digest: "d".to_owned(),
+            environment_digest: None,
+            compared_to: None,
+            resolved_count: 0,
+            introduced_count: 0,
+            scope: "project".to_owned(),
+            changed_files: Vec::new(),
+            duration_ms: 1,
+        };
+
+        persist_run(&pool, &dir, &make_run("r-old", "completed", 10), "op1")
+            .await
+            .unwrap();
+        persist_run(&pool, &dir, &make_run("r-partial", "partial", 20), "op2")
+            .await
+            .unwrap();
+
+        let baseline = load_latest_completed_baseline(&pool, &dir, "op3")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(baseline.id, "r-old");
+
+        pool.close().await;
+        let _ = fs::remove_dir_all(dir);
     }
 }
