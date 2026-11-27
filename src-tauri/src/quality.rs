@@ -10,6 +10,18 @@ const MAX_FINDINGS: usize = 5_000;
 const TIME_LIMIT: Duration = Duration::from_secs(120);
 const QUALITY_PROGRESS_EVENT: &str = "quality:progress";
 
+const BIOME_VERSION: &str = "2.6.9";
+const BIOME_URL: &str =
+    "https://github.com/biomejs/biome/releases/download/%40biomejs/biome%402.6.9/biome-darwin-arm64";
+const BIOME_SHA256: &str = "7c046458c6505ebb043f2e3402f17fbe185bf311e288ed51ed80cc38b102c6f5";
+const BIOME_BYTES: u64 = 88_233_152;
+
+const RUFF_VERSION: &str = "0.17.6";
+const RUFF_URL: &str =
+    "https://github.com/astral-sh/ruff/releases/download/0.17.6/ruff-aarch64-apple-darwin.tar.gz";
+const RUFF_SHA256: &str = "72a886253072cd1bb6a5978a33a5a7add848ee315a8b0f1589f164a11c26328d";
+const RUFF_BYTES: u64 = 9_496_139;
+
 #[derive(Default)]
 pub(crate) struct QualityJobs(Mutex<Option<(PathBuf, Arc<AtomicBool>)>>);
 
@@ -55,6 +67,14 @@ pub(crate) struct QualityPruneRequest {
     keep_count: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QualityInstallRequest {
+    schema_version: u16,
+    operation_id: String,
+    providers: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Provider {
@@ -66,6 +86,14 @@ struct Provider {
     requires_build: bool,
     #[serde(default)]
     install_hint: String,
+    #[serde(default)]
+    installable: bool,
+    #[serde(default)]
+    managed_version: Option<String>,
+    #[serde(default)]
+    download_bytes: Option<u64>,
+    #[serde(default)]
+    managed_installed: bool,
 }
 
 #[derive(Serialize)]
@@ -330,17 +358,113 @@ fn source_inventory_with_roots(root: &Path) -> (Vec<PathBuf>, Vec<String>, bool)
     (files, roots.into_iter().collect(), truncated)
 }
 
-fn executable(root: &Path, name: &str) -> Option<PathBuf> {
-    for local in [
-        root.join("node_modules").join(".bin").join(name),
-        root.join("vendor").join("bin").join(name),
-        root.join("bin").join(name),
-    ] {
-        if local.is_file() {
-            return Some(local);
+fn managed_bin_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("quality").join("bin"))
+}
+
+fn extra_tool_dirs(managed_bin: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(bin) = managed_bin {
+        dirs.push(bin.to_path_buf());
+    }
+    if let Some(path_os) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_os));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        dirs.extend([
+            home.join(".cargo").join("bin"),
+            home.join(".local").join("bin"),
+            home.join(".local").join("share").join("pnpm"),
+            home.join("go").join("bin"),
+            home.join(".pub-cache").join("bin"),
+            home.join(".rbenv").join("shims"),
+            home.join(".pyenv").join("shims"),
+        ]);
+    }
+    dirs.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/opt/homebrew/sbin"),
+        PathBuf::from("/usr/local/bin"),
+    ]);
+    dirs
+}
+
+fn augmented_path_env(root: &Path, roots: &[String], managed_bin: Option<&Path>) -> OsString {
+    let mut dirs = Vec::new();
+    for rel in roots {
+        let base = if rel == "." {
+            root.to_path_buf()
+        } else {
+            root.join(rel)
+        };
+        dirs.push(base.join("node_modules").join(".bin"));
+        dirs.push(base.join("vendor").join("bin"));
+        dirs.push(base.join(".venv").join("bin"));
+        dirs.push(base.join("venv").join("bin"));
+        dirs.push(base.join("bin"));
+    }
+    dirs.extend(extra_tool_dirs(managed_bin));
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+fn executable_with_roots(
+    root: &Path,
+    roots: &[String],
+    managed_bin: Option<&Path>,
+    name: &str,
+) -> Option<PathBuf> {
+    let search_roots: Vec<PathBuf> = if roots.is_empty() {
+        vec![root.to_path_buf()]
+    } else {
+        roots
+            .iter()
+            .map(|rel| {
+                if rel == "." {
+                    root.to_path_buf()
+                } else {
+                    root.join(rel)
+                }
+            })
+            .collect()
+    };
+    for base in &search_roots {
+        for local in [
+            base.join("node_modules").join(".bin").join(name),
+            base.join("vendor").join("bin").join(name),
+            base.join(".venv").join("bin").join(name),
+            base.join("venv").join("bin").join(name),
+            base.join("bin").join(name),
+        ] {
+            if local.is_file() {
+                return Some(local);
+            }
+        }
+        if name == "tsc" {
+            let direct = base
+                .join("node_modules")
+                .join("typescript")
+                .join("bin")
+                .join("tsc");
+            if direct.is_file() {
+                return Some(direct);
+            }
+        }
+        if name == "eslint" {
+            let direct = base
+                .join("node_modules")
+                .join("eslint")
+                .join("bin")
+                .join("eslint.js");
+            if direct.is_file() {
+                return Some(direct);
+            }
         }
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    extra_tool_dirs(managed_bin)
+        .into_iter()
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
 }
@@ -408,6 +532,13 @@ fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bo
             "Biome JS/TS lint and correctness checks",
             false,
             "npm install -D @biomejs/biome",
+        ),
+        (
+            "tsc",
+            "JavaScript / TypeScript",
+            "TypeScript compiler type checks",
+            false,
+            "npm install -D typescript",
         ),
         (
             "phpstan",
@@ -489,7 +620,18 @@ fn provider_catalog() -> &'static [(&'static str, &'static str, &'static str, bo
     ]
 }
 
-fn capabilities(root: &Path) -> QualityCapabilities {
+fn managed_metadata(id: &str) -> Option<(&'static str, &'static str, &'static str, u64)> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return None;
+    }
+    match id {
+        "biome" => Some((BIOME_VERSION, BIOME_URL, BIOME_SHA256, BIOME_BYTES)),
+        "ruff" => Some((RUFF_VERSION, RUFF_URL, RUFF_SHA256, RUFF_BYTES)),
+        _ => None,
+    }
+}
+
+fn capabilities_with_managed(root: &Path, managed_bin: Option<&Path>) -> QualityCapabilities {
     let (files, roots, truncated) = source_inventory_with_roots(root);
     let (source_digest, digest_truncated) = source_digest_from_files(root, &files, truncated);
     let (is_git_repo, changed_files) = git_changed_files(root);
@@ -501,35 +643,74 @@ fn capabilities(root: &Path) -> QualityCapabilities {
         .into_iter()
         .collect();
     let has_biome_config = root.join("biome.json").is_file() || root.join("biome.jsonc").is_file();
-    let has_biome_bin = executable(root, "biome").is_some();
-    let has_eslint_bin = executable(root, "eslint").is_some();
-    let has_jscpd_bin = executable(root, "jscpd").is_some();
+    let has_eslint_config = [
+        "eslint.config.js",
+        "eslint.config.mjs",
+        "eslint.config.cjs",
+        "eslint.config.ts",
+        ".eslintrc",
+        ".eslintrc.js",
+        ".eslintrc.cjs",
+        ".eslintrc.json",
+        ".eslintrc.yml",
+        ".eslintrc.yaml",
+    ]
+    .iter()
+    .any(|name| root.join(name).is_file());
+    let has_tsconfig = root.join("tsconfig.json").is_file()
+        || roots
+            .iter()
+            .any(|rel| root.join(rel).join("tsconfig.json").is_file());
+    let has_biome_bin = executable_with_roots(root, &roots, managed_bin, "biome").is_some();
+    let has_eslint_bin = executable_with_roots(root, &roots, managed_bin, "eslint").is_some();
+    let has_tsc_bin = executable_with_roots(root, &roots, managed_bin, "tsc").is_some();
+    let has_jscpd_bin = executable_with_roots(root, &roots, managed_bin, "jscpd").is_some();
 
     let providers = provider_catalog()
         .iter()
         .filter(|(id, lang, _, _, _)| {
-            if *id == "biome" {
-                return languages.iter().any(|value| value == lang)
-                    && (has_biome_config || has_biome_bin);
+            let lang_present = languages.iter().any(|value| value == lang);
+            if *id == "tsc" {
+                return lang_present && (has_tsconfig || has_tsc_bin);
             }
-            if *id == "eslint" && (has_biome_config || has_biome_bin) && !has_eslint_bin {
-                return false;
+            if *id == "biome" {
+                return lang_present
+                    && (has_biome_config
+                        || has_biome_bin
+                        || (!has_eslint_bin
+                            && !has_eslint_config
+                            && managed_metadata("biome").is_some()));
+            }
+            if *id == "eslint" {
+                return lang_present
+                    && (has_eslint_bin
+                        || has_eslint_config
+                        || (!has_biome_config
+                            && !has_biome_bin
+                            && managed_metadata("biome").is_none()));
             }
             if *id == "jscpd" {
                 return !files.is_empty() && has_jscpd_bin;
             }
-            languages.iter().any(|value| value == lang)
+            lang_present
         })
-        .map(
-            |(id, lang, description, requires_build, install_hint)| Provider {
+        .map(|(id, lang, description, requires_build, install_hint)| {
+            let managed = managed_metadata(id);
+            let managed_installed = managed_bin.is_some_and(|dir| dir.join(id).is_file());
+            let available = executable_with_roots(root, &roots, managed_bin, id).is_some();
+            Provider {
                 id: (*id).to_owned(),
                 language: (*lang).to_owned(),
                 description: (*description).to_owned(),
-                available: executable(root, id).is_some(),
+                available,
                 requires_build: *requires_build,
                 install_hint: (*install_hint).to_owned(),
-            },
-        )
+                installable: !available && managed.is_some(),
+                managed_version: managed.map(|(v, _, _, _)| v.to_owned()),
+                download_bytes: managed.map(|(_, _, _, b)| b),
+                managed_installed,
+            }
+        })
         .collect();
     QualityCapabilities {
         languages,
@@ -540,6 +721,11 @@ fn capabilities(root: &Path) -> QualityCapabilities {
         is_git_repo,
         changed_files,
     }
+}
+
+#[cfg(test)]
+fn capabilities(root: &Path) -> QualityCapabilities {
+    capabilities_with_managed(root, None)
 }
 
 fn source_digest_from_files(
@@ -627,6 +813,9 @@ fn configuration_file(name: &str) -> bool {
             | ".swiftlint.yml"
             | "analysis_options.yaml"
             | "Directory.Build.props"
+            | "tsconfig.json"
+            | "tsconfig.app.json"
+            | "tsconfig.node.json"
     ) || name.starts_with("eslint.config.")
         || name.starts_with(".eslintrc")
         || name.ends_with(".csproj")
@@ -652,6 +841,8 @@ fn hash_input(path: &Path, digest: &mut Sha256, remaining: u64) -> Option<u64> {
 
 fn environment_digest(
     root: &Path,
+    roots: &[String],
+    managed_bin: Option<&Path>,
     providers: &[Provider],
     allow_build_checks: bool,
 ) -> Option<String> {
@@ -697,7 +888,13 @@ fn environment_digest(
         .iter()
         .filter(|provider| provider.available && (!provider.requires_build || allow_build_checks))
     {
-        let path = fs::canonicalize(executable(root, &provider.id)?).ok()?;
+        let path = fs::canonicalize(executable_with_roots(
+            root,
+            roots,
+            managed_bin,
+            &provider.id,
+        )?)
+        .ok()?;
         digest.update(provider.id.as_bytes());
         digest.update(path.to_string_lossy().as_bytes());
         hashed_bytes += hash_input(&path, &mut digest, 256 * 1024 * 1024 - hashed_bytes)?;
@@ -723,6 +920,7 @@ fn infer_category(provider: &str, rule: &str) -> &'static str {
         return "duplication";
     }
     if provider == "phpstan"
+        || provider == "tsc"
         || lower.contains("type")
         || lower.starts_with("ts")
         || lower.starts_with("e0")
@@ -893,6 +1091,10 @@ fn parse_sarif(root: &Path, output: &[u8]) -> Result<(Vec<Finding>, Vec<Provider
             description: "Imported SARIF; coverage unknown".to_owned(),
             requires_build: false,
             install_hint: String::new(),
+            installable: false,
+            managed_version: None,
+            download_bytes: None,
+            managed_installed: false,
         });
         let results = run["results"]
             .as_array()
@@ -976,17 +1178,22 @@ fn safe_path(root: &Path, reported: &str) -> Option<String> {
     } else {
         path
     };
-    if relative
-        .components()
-        .any(|part| !matches!(part, Component::Normal(_)))
-    {
+    let mut clean = PathBuf::new();
+    for part in relative.components() {
+        match part {
+            Component::Normal(seg) => clean.push(seg),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
         return None;
     }
-    let canonical = fs::canonicalize(root.join(relative)).ok()?;
+    let canonical = fs::canonicalize(root.join(&clean)).ok()?;
     if !canonical.starts_with(root) || !canonical.is_file() {
         return None;
     }
-    Some(relative.to_string_lossy().replace('\\', "/"))
+    Some(clean.to_string_lossy().replace('\\', "/"))
 }
 
 fn xml_attr(tag: &str, key: &str) -> Option<String> {
@@ -1123,6 +1330,26 @@ fn parse_jscpd_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> 
     Ok(findings)
 }
 
+fn biome_message_text(entry: &serde_json::Value) -> String {
+    if let Some(text) = entry["description"].as_str() {
+        return text.to_owned();
+    }
+    if let Some(text) = entry["message"].as_str() {
+        return text.to_owned();
+    }
+    if let Some(nodes) = entry["message"].as_array() {
+        let joined: String = nodes
+            .iter()
+            .filter_map(|node| node["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("");
+        if !joined.is_empty() {
+            return joined;
+        }
+    }
+    "Biome diagnostic".to_owned()
+}
+
 fn parse_biome_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> {
     let data: serde_json::Value =
         serde_json::from_slice(output).map_err(|_| "Biome returned invalid JSON")?;
@@ -1134,7 +1361,10 @@ fn parse_biome_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> 
     }
     let mut findings = Vec::new();
     for entry in diagnostics {
-        let Some(file) = entry["location"]["path"]["file"].as_str() else {
+        let Some(file) = entry["location"]["path"]["file"]
+            .as_str()
+            .or_else(|| entry["location"]["resource"]["file"].as_str())
+        else {
             continue;
         };
         let path = safe_path(root, file).ok_or("Analyzer reported an inaccessible file")?;
@@ -1144,13 +1374,7 @@ fn parse_biome_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> 
             .chars()
             .take(128)
             .collect::<String>();
-        let message = entry["description"]
-            .as_str()
-            .or_else(|| entry["message"].as_str())
-            .unwrap_or("Biome diagnostic")
-            .chars()
-            .take(1000)
-            .collect::<String>();
+        let message: String = biome_message_text(entry).chars().take(1000).collect();
         let severity = entry["severity"].as_str().unwrap_or("warning");
         if severity == "information" || severity == "hint" {
             continue;
@@ -1167,6 +1391,57 @@ fn parse_biome_json(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> 
             "warning"
         };
         findings.push(make_finding("biome", rule, message, path, line, priority));
+    }
+    Ok(findings)
+}
+
+fn parse_tsc_output(root: &Path, output: &[u8]) -> Result<Vec<Finding>, String> {
+    let text = std::str::from_utf8(output).map_err(|_| "TypeScript returned invalid UTF-8")?;
+    let mut findings = Vec::new();
+    for raw_line in text.lines() {
+        let line_trimmed = raw_line.trim_end();
+        if line_trimmed.is_empty() || line_trimmed.starts_with(' ') {
+            continue;
+        }
+        let Some((left, rest)) = line_trimmed.split_once("): ") else {
+            continue;
+        };
+        let Some((raw_path, coords)) = left.rsplit_once('(') else {
+            continue;
+        };
+        let Some((line_str, col_str)) = coords.split_once(',') else {
+            continue;
+        };
+        let Ok(line_num) = line_str.trim().parse::<u64>() else {
+            continue;
+        };
+        let col_num = col_str.trim().parse::<u64>().ok();
+        let (priority, after_level) = if let Some(r) = rest.strip_prefix("error ") {
+            ("error", r)
+        } else if let Some(r) = rest.strip_prefix("warning ") {
+            ("warning", r)
+        } else {
+            continue;
+        };
+        let Some((code, msg)) = after_level.split_once(": ") else {
+            continue;
+        };
+        let Some(path) = safe_path(root, raw_path.trim()) else {
+            continue;
+        };
+        let mut finding = make_finding(
+            "tsc",
+            code.trim().chars().take(128).collect(),
+            msg.trim().chars().take(1000).collect(),
+            path,
+            line_num,
+            priority,
+        );
+        finding.column = col_num;
+        findings.push(finding);
+        if findings.len() > MAX_FINDINGS {
+            return Err("Analyzer exceeded the finding limit".to_owned());
+        }
     }
     Ok(findings)
 }
@@ -1196,6 +1471,9 @@ fn parse_report(root: &Path, provider: &str, output: &[u8]) -> Result<Vec<Findin
     }
     if provider == "biome" {
         return parse_biome_json(root, output);
+    }
+    if provider == "tsc" {
+        return parse_tsc_output(root, output);
     }
     if provider == "cargo" {
         let mut findings = Vec::new();
@@ -1638,12 +1916,181 @@ fn read_bounded_file(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn tsconfig_targets(root: &Path) -> Vec<Option<String>> {
+    let config_path = root.join("tsconfig.json");
+    let Ok(bytes) = fs::read(&config_path) else {
+        return vec![None];
+    };
+    if bytes.len() > 256 * 1024 {
+        return vec![None];
+    }
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        let empty_files = json["files"].as_array().is_some_and(|arr| arr.is_empty());
+        if empty_files {
+            if let Some(refs) = json["references"].as_array() {
+                let mut targets = Vec::new();
+                for entry in refs.iter().take(8) {
+                    if let Some(raw) = entry["path"].as_str() {
+                        let trimmed = raw.trim().strip_prefix("./").unwrap_or(raw.trim());
+                        let candidate = if trimmed.ends_with(".json") {
+                            trimmed.to_owned()
+                        } else {
+                            format!("{trimmed}/tsconfig.json")
+                        };
+                        if let Some(rel) = safe_path(root, &candidate) {
+                            targets.push(Some(rel));
+                        }
+                    }
+                }
+                if !targets.is_empty() {
+                    return targets;
+                }
+            }
+        }
+    }
+    vec![None]
+}
+
+fn spawn_and_parse(
+    root: &Path,
+    path_env: &std::ffi::OsStr,
+    provider_id: &str,
+    program: &Path,
+    owned_args: &[String],
+    temp_report_path: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Finding>, String> {
+    let mut command = Command::new(program);
+    command
+        .args(owned_args)
+        .current_dir(root)
+        .env("PATH", path_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if provider_id == "staticcheck" {
+        command
+            .env("GOPROXY", "off")
+            .env("GOTOOLCHAIN", "local")
+            .env("GOSUMDB", "off");
+    }
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
+        .spawn()
+        .map_err(|_| "Analyzer could not start".to_owned())?;
+    let stdout = child.stdout.take().ok_or("Analyzer output unavailable")?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout
+            .take((MAX_REPORT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+    });
+    let start = Instant::now();
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) || start.elapsed() > TIME_LIMIT {
+            #[cfg(unix)]
+            {
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", "--", &format!("-{}", child.id())])
+                    .status();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(if cancel.load(Ordering::Relaxed) {
+                "Analysis cancelled"
+            } else {
+                "Analyzer timed out"
+            }
+            .to_owned());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err("Analyzer process failed".to_owned());
+            }
+        }
+    };
+    let stdout_bytes = reader
+        .join()
+        .map_err(|_| "Analyzer output failed")?
+        .map_err(|_| "Analyzer output could not be read")?;
+    if stdout_bytes.len() > MAX_REPORT {
+        return Err("Analyzer report exceeded 8 MiB".to_owned());
+    }
+    if !status.success()
+        && !matches!(
+            (provider_id, status.code()),
+            (
+                "ruff"
+                    | "eslint"
+                    | "biome"
+                    | "phpstan"
+                    | "rubocop"
+                    | "swiftlint"
+                    | "staticcheck"
+                    | "dotnet",
+                Some(1)
+            ) | ("tsc", Some(1 | 2))
+                | ("detekt", Some(2))
+                | ("dart", Some(1..=3))
+                | ("cargo", Some(101))
+        )
+    {
+        return Err(format!(
+            "Analyzer exited with status {}",
+            status.code().unwrap_or(-1)
+        ));
+    }
+    let output = match temp_report_path {
+        Some(path) => read_bounded_file(path)?,
+        None => {
+            if !status.success() && stdout_bytes.is_empty() {
+                return Err("Analyzer failed without a structured report".to_owned());
+            }
+            stdout_bytes
+        }
+    };
+    parse_report(root, provider_id, &output)
+}
+
 fn run_provider(
     root: &Path,
+    roots: &[String],
+    managed_bin: Option<&Path>,
     provider: &Provider,
     cancel: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
-    let program = executable(root, &provider.id).ok_or("Analyzer is no longer installed")?;
+    let program = executable_with_roots(root, roots, managed_bin, &provider.id)
+        .ok_or("Analyzer is no longer installed")?;
+    let path_env = augmented_path_env(root, roots, managed_bin);
+    if provider.id == "tsc" {
+        let mut all = Vec::new();
+        let mut seen = HashSet::new();
+        for target in tsconfig_targets(root) {
+            let mut args = Vec::new();
+            if let Some(cfg) = target {
+                args.push("-p".to_owned());
+                args.push(cfg);
+            }
+            args.push("--noEmit".to_owned());
+            args.push("--pretty".to_owned());
+            args.push("false".to_owned());
+            for item in spawn_and_parse(root, &path_env, "tsc", &program, &args, None, cancel)? {
+                let key = (item.fingerprint.clone(), item.line);
+                if seen.insert(key) {
+                    all.push(item);
+                }
+            }
+        }
+        return Ok(all);
+    }
     let temp_root = std::env::temp_dir().join(format!(
         "laplace-quality-{}-{}",
         provider.id,
@@ -1669,9 +2116,13 @@ fn run_provider(
         }
         "eslint" => owned_args = ["--format", "json", "."].map(str::to_owned).to_vec(),
         "biome" => {
-            owned_args = ["check", "--reporter=json", "."]
-                .map(str::to_owned)
-                .to_vec()
+            let subcmd = if root.join("biome.json").is_file() || root.join("biome.jsonc").is_file()
+            {
+                "check"
+            } else {
+                "lint"
+            };
+            owned_args = [subcmd, "--reporter=json", "."].map(str::to_owned).to_vec()
         }
         "phpstan" => {
             owned_args = ["analyse", ".", "--error-format=json", "--no-progress"]
@@ -1763,110 +2214,25 @@ fn run_provider(
         _ => return Err("Unknown analyzer".to_owned()),
     }
 
-    let mut command = Command::new(program);
-    command
-        .args(&owned_args)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if provider.id == "staticcheck" {
-        command
-            .env("GOPROXY", "off")
-            .env("GOTOOLCHAIN", "local")
-            .env("GOSUMDB", "off");
-    }
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|_| "Analyzer could not start".to_owned())?;
-    let stdout = child.stdout.take().ok_or("Analyzer output unavailable")?;
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout
-            .take((MAX_REPORT + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
-    });
-    let start = Instant::now();
-    let status = loop {
-        if cancel.load(Ordering::Relaxed) || start.elapsed() > TIME_LIMIT {
-            #[cfg(unix)]
-            {
-                let _ = Command::new("/bin/kill")
-                    .args(["-KILL", "--", &format!("-{}", child.id())])
-                    .status();
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader.join();
-            return Err(if cancel.load(Ordering::Relaxed) {
-                "Analysis cancelled"
-            } else {
-                "Analyzer timed out"
-            }
-            .to_owned());
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return Err("Analyzer process failed".to_owned());
-            }
-        }
-    };
-    let stdout_bytes = reader
-        .join()
-        .map_err(|_| "Analyzer output failed")?
-        .map_err(|_| "Analyzer output could not be read")?;
-    if stdout_bytes.len() > MAX_REPORT {
-        return Err("Analyzer report exceeded 8 MiB".to_owned());
-    }
-    if !status.success()
-        && !matches!(
-            (provider.id.as_str(), status.code()),
-            (
-                "ruff"
-                    | "eslint"
-                    | "biome"
-                    | "phpstan"
-                    | "rubocop"
-                    | "swiftlint"
-                    | "staticcheck"
-                    | "dotnet",
-                Some(1)
-            ) | ("detekt", Some(2))
-                | ("dart", Some(1..=3))
-                | ("cargo", Some(101))
-        )
-    {
-        return Err(format!(
-            "Analyzer exited with status {}",
-            status.code().unwrap_or(-1)
-        ));
-    }
-    let output = match temp_report_path {
-        Some(path) => read_bounded_file(&path)?,
-        None => {
-            if !status.success() && stdout_bytes.is_empty() {
-                return Err("Analyzer failed without a structured report".to_owned());
-            }
-            stdout_bytes
-        }
-    };
-    parse_report(root, &provider.id, &output)
+    spawn_and_parse(
+        root,
+        &path_env,
+        &provider.id,
+        &program,
+        &owned_args,
+        temp_report_path.as_deref(),
+        cancel,
+    )
 }
 
 #[tauri::command]
 pub(crate) async fn get_quality_capabilities(
+    app: tauri::AppHandle,
     request: QualityRequest,
 ) -> Result<QualityCapabilities, IpcError> {
     let root = validate(&request)?;
-    tokio::task::spawn_blocking(move || capabilities(&root))
+    let managed_bin = managed_bin_dir(&app);
+    tokio::task::spawn_blocking(move || capabilities_with_managed(&root, managed_bin.as_deref()))
         .await
         .map_err(|_| {
             terminal_error(
@@ -1939,6 +2305,7 @@ pub(crate) async fn start_quality_scan(
     let root_for_scan = root.clone();
     let project_id_for_events = request.project_id.clone();
     let app_for_events = app.clone();
+    let managed_bin = managed_bin_dir(&app);
     let scan = tokio::task::spawn_blocking(move || {
         let started = Instant::now();
         emit_progress(
@@ -1953,10 +2320,15 @@ pub(crate) async fn start_quality_scan(
                 elapsed_ms: 0,
             },
         );
-        let caps = capabilities(&root_for_scan);
+        let caps = capabilities_with_managed(&root_for_scan, managed_bin.as_deref());
         let before = caps.source_digest.clone();
-        let environment_before =
-            environment_digest(&root_for_scan, &caps.providers, allow_build_checks);
+        let environment_before = environment_digest(
+            &root_for_scan,
+            &caps.roots,
+            managed_bin.as_deref(),
+            &caps.providers,
+            allow_build_checks,
+        );
         let mut warnings = Vec::new();
         if caps.truncated {
             warnings.push("Source discovery reached a limit; coverage is incomplete.".to_owned());
@@ -1992,7 +2364,13 @@ pub(crate) async fn start_quality_scan(
                     elapsed_ms: started.elapsed().as_millis() as u64,
                 },
             );
-            match run_provider(&root_for_scan, provider, &cancel) {
+            match run_provider(
+                &root_for_scan,
+                &caps.roots,
+                managed_bin.as_deref(),
+                provider,
+                &cancel,
+            ) {
                 Ok(items) => findings.extend(items),
                 Err(error) => warnings.push(format!("{}: {error}", provider.id)),
             }
@@ -2008,7 +2386,13 @@ pub(crate) async fn start_quality_scan(
         }
         if environment_before.is_none()
             || environment_before
-                != environment_digest(&root_for_scan, &caps.providers, allow_build_checks)
+                != environment_digest(
+                    &root_for_scan,
+                    &caps.roots,
+                    managed_bin.as_deref(),
+                    &caps.providers,
+                    allow_build_checks,
+                )
         {
             warnings.push(
                 "Analyzer or project configuration could not be pinned; results cannot verify fixes."
@@ -2408,6 +2792,170 @@ pub(crate) async fn prune_quality_history(
     .await
 }
 
+fn download_pinned_tool(
+    url: &str,
+    target: &Path,
+    max_bytes: u64,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|_| "Could not create download staging file".to_owned())?;
+    let mut child = Command::new("/usr/bin/curl")
+        .arg("-q")
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+            "--tlsv1.2",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "300",
+            "--",
+            url,
+        ])
+        .env_clear()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "HTTPS downloader could not start".to_owned())?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("HTTPS download stream unavailable")?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = stdout
+            .read(&mut buffer)
+            .map_err(|_| "HTTPS response could not be read".to_owned())?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > max_bytes {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Downloaded tool exceeded allowed size".to_owned());
+        }
+        hasher.update(&buffer[..read]);
+        file.write_all(&buffer[..read])
+            .map_err(|_| "Downloaded tool could not be written".to_owned())?;
+    }
+    file.flush()
+        .map_err(|_| "Downloaded tool could not be finalized".to_owned())?;
+    drop(file);
+    let status = child
+        .wait()
+        .map_err(|_| "HTTPS downloader did not complete".to_owned())?;
+    if !status.success() {
+        return Err("Pinned quality tool download failed".to_owned());
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    if digest != expected_sha256 {
+        return Err("Downloaded quality tool checksum verification failed".to_owned());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn install_quality_tools(
+    app: tauri::AppHandle,
+    request: QualityInstallRequest,
+) -> Result<(), IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION
+        || !validate_operation_id(&request.operation_id)
+        || request.providers.is_empty()
+        || request.providers.len() > 4
+    {
+        return Err(terminal_error(
+            "invalid_quality_install",
+            "Invalid quality tool setup request.",
+            &request.operation_id,
+        ));
+    }
+    let Some(bin_dir) = managed_bin_dir(&app) else {
+        return Err(terminal_error(
+            "quality_install_failed",
+            "App data directory is unavailable.",
+            &request.operation_id,
+        ));
+    };
+    let providers = request.providers;
+    let op = request.operation_id.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        fs::create_dir_all(&bin_dir)
+            .map_err(|_| "Could not create quality tool directory".to_owned())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700));
+        }
+        for id in providers {
+            let Some((_, url, sha256, max_bytes)) = managed_metadata(&id) else {
+                return Err(format!("Unsupported managed quality tool: {id}"));
+            };
+            let dest = bin_dir.join(&id);
+            let partial = bin_dir.join(format!("{id}-{}.partial", crypto_operation_id()));
+            let _guard = TempPathGuard(partial.clone());
+            download_pinned_tool(url, &partial, max_bytes + 4096, sha256)?;
+            if id == "ruff" {
+                let staging = bin_dir.join(format!("ruff-stage-{}", crypto_operation_id()));
+                fs::create_dir_all(&staging)
+                    .map_err(|_| "Could not create extraction staging directory".to_owned())?;
+                let _stage_guard = TempPathGuard(staging.clone());
+                let status = Command::new("/usr/bin/tar")
+                    .args(["-xzf"])
+                    .arg(&partial)
+                    .args(["-C"])
+                    .arg(&staging)
+                    .args(["ruff-aarch64-apple-darwin/ruff"])
+                    .env_clear()
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map_err(|_| "Could not extract Ruff archive".to_owned())?;
+                if !status.success() {
+                    return Err("Ruff archive extraction failed".to_owned());
+                }
+                let extracted = staging.join("ruff-aarch64-apple-darwin").join("ruff");
+                fs::rename(&extracted, &dest)
+                    .map_err(|_| "Could not install extracted Ruff binary".to_owned())?;
+            } else {
+                fs::rename(&partial, &dest)
+                    .map_err(|_| format!("Could not finalize installed {id} binary"))?;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&dest, fs::Permissions::from_mode(0o700))
+                    .map_err(|_| format!("Could not set executable permissions on {id}"))?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "quality_install_failed",
+            "Quality tool setup was interrupted.",
+            &op,
+        )
+    })?
+    .map_err(|message| terminal_error("quality_install_failed", &message, &op))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2525,6 +3073,10 @@ mod tests {
             description: String::new(),
             requires_build: false,
             install_hint: String::new(),
+            installable: false,
+            managed_version: None,
+            download_bytes: None,
+            managed_installed: false,
         };
         let previous = QualityRun {
             id: "baseline".to_owned(),
@@ -2589,6 +3141,10 @@ mod tests {
             description: String::new(),
             requires_build: false,
             install_hint: String::new(),
+            installable: false,
+            managed_version: None,
+            download_bytes: None,
+            managed_installed: false,
         };
         let previous = QualityRun {
             id: "a".to_owned(),
@@ -2707,6 +3263,41 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 2);
         assert_eq!(findings[0].priority, "error");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tsc_parser_and_solution_tsconfig_work_without_bin_symlinks() {
+        let root = test_dir("tsc");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("node_modules/typescript/bin")).unwrap();
+        fs::write(root.join("src/app.ts"), "const x: number = 'bad';\n").unwrap();
+        fs::write(
+            root.join("node_modules/typescript/bin/tsc"),
+            "#!/usr/bin/env node\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("tsconfig.json"),
+            r#"{"files":[],"references":[{"path":"./tsconfig.app.json"}]}"#,
+        )
+        .unwrap();
+        fs::write(root.join("tsconfig.app.json"), "{}").unwrap();
+
+        let targets = tsconfig_targets(&root);
+        assert_eq!(targets, vec![Some("tsconfig.app.json".to_owned())]);
+
+        let caps = capabilities(&root);
+        let tsc = caps.providers.iter().find(|p| p.id == "tsc").unwrap();
+        assert!(tsc.available);
+
+        let diag =
+            b"src/app.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'.\n";
+        let findings = parse_report(&root, "tsc", diag).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule, "TS2322");
+        assert_eq!(findings[0].category, "type");
+        assert_eq!(findings[0].column, Some(7));
         let _ = fs::remove_dir_all(root);
     }
 }

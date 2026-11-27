@@ -7,6 +7,10 @@ export interface QualityProvider {
   description: string;
   requiresBuild?: boolean;
   installHint?: string;
+  installable?: boolean;
+  managedVersion?: string | null;
+  downloadBytes?: number | null;
+  managedInstalled?: boolean;
 }
 
 export interface QualityCapabilities {

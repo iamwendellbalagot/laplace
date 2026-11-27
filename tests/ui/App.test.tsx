@@ -79,6 +79,7 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
     saveQualityDecision: vi.fn(async () => []),
     pruneQualityHistory: vi.fn(async () => []),
     listenQualityProgress: vi.fn(async () => () => undefined),
+    installQualityTools: vi.fn(async () => undefined),
     getSecurityCapabilities: vi.fn(async () => ({
       opengrep: {
         engine: "opengrep" as const,

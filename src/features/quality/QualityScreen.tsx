@@ -30,6 +30,7 @@ import {
   type QualityRemediationPreset,
 } from "./quality-remediation";
 import { QualityRemediationModal } from "./QualityRemediationModal";
+import { QualitySetupModal } from "./QualitySetupModal";
 
 interface Props {
   service: AppService;
@@ -158,6 +159,7 @@ export function QualityScreen({
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const [remediateOpen, setRemediateOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [remediatePreset, setRemediatePreset] =
     useState<QualityRemediationPreset>("single");
 
@@ -359,6 +361,10 @@ export function QualityScreen({
 
   const ready =
     capabilities?.providers.filter((provider) => provider.available) ?? [];
+  const installableProviders =
+    capabilities?.providers.filter(
+      (provider) => !provider.available && provider.installable,
+    ) ?? [];
   const hasBuildProviders = ready.some((provider) => provider.requiresBuild);
   const incomplete = Boolean(
     capabilities?.truncated ||
@@ -520,6 +526,24 @@ export function QualityScreen({
     }
   }
 
+  async function installTools(providerIds: string[], analyzeAfter: boolean) {
+    if (!project) return;
+    setError(null);
+    await service.installQualityTools(providerIds);
+    const updated = await service.getQualityCapabilities(project.id);
+    setCapabilities(updated);
+    if (analyzeAfter && trusted) {
+      if (updated.providers.some((p) => p.available && p.requiresBuild)) {
+        setBuildConsentOpen(true);
+      } else if (unsavedCount > 0) {
+        setPendingAllowBuild(false);
+        setUnsavedOpen(true);
+      } else {
+        await runScan(false);
+      }
+    }
+  }
+
   async function importSarif() {
     if (!project) return;
     setError(null);
@@ -661,6 +685,15 @@ export function QualityScreen({
           >
             Checks {ready.length}/{capabilities?.providers.length ?? 0}
           </button>
+          {installableProviders.length > 0 && (
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => setSetupOpen(true)}
+            >
+              Set up quality checks
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void importSarif()}
@@ -901,6 +934,16 @@ export function QualityScreen({
           onClose={() => setRemediateOpen(false)}
           onOpenRookModelPicker={onOpenRookModelPicker}
           onLaunch={onLaunchRemediation}
+        />
+      )}
+
+      {capabilities && (
+        <QualitySetupModal
+          open={setupOpen}
+          providers={capabilities.providers}
+          trusted={trusted}
+          onClose={() => setSetupOpen(false)}
+          onInstall={installTools}
         />
       )}
 

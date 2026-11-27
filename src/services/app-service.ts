@@ -115,6 +115,7 @@ export interface AppService {
   listenQualityProgress(
     listener: (event: QualityProgressEvent) => void,
   ): Promise<UnlistenFn>;
+  installQualityTools(providers: string[]): Promise<void>;
   getSecurityCapabilities(projectId: string): Promise<SecurityCapabilities>;
   startSecurityScan(
     projectId: string,
@@ -628,6 +629,19 @@ export class TauriAppService implements AppService {
     return listen<QualityProgressEvent>("quality:progress", (event) =>
       listener(event.payload),
     );
+  }
+
+  async installQualityTools(providers: string[]): Promise<void> {
+    const request = {
+      schemaVersion: IPC_SCHEMA_VERSION,
+      operationId: crypto.randomUUID(),
+      providers,
+    };
+    try {
+      await invoke("install_quality_tools", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
   }
 
   async getSecurityCapabilities(

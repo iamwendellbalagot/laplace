@@ -13126,6 +13126,20 @@ dialog.anime-modal::backdrop {
   padding-left: 18px;
   font: 12px var(--mono);
 }
+.quality-setup-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--canvas);
+  cursor: pointer;
+}
+.quality-setup-row input[type="checkbox"] {
+  margin-top: 3px;
+  accent-color: var(--cyan);
+}
 .quality-prompt-preview {
   max-height: 220px;
   overflow: auto;
