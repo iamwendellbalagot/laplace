@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type {
   ProjectSummary,
@@ -75,6 +75,7 @@ const SEVERITY_PILLS: Array<{
   { id: "high", label: "High" },
   { id: "medium", label: "Med" },
   { id: "low", label: "Low" },
+  { id: "informational", label: "Info" },
   { id: "unknown", label: "Unrated" },
 ];
 
@@ -164,6 +165,9 @@ export function SecurityScreen({
   const [runtimeDrawerOpen, setRuntimeDrawerOpen] = useState(false);
 
   const [scans, setScans] = useState<SecurityScanRecord[]>(initialScans);
+  const scansRef = useRef(scans);
+  scansRef.current = scans;
+  const lastProjectIdRef = useRef<string | undefined>(project?.id);
   const [activeScanId, setActiveScanId] = useState<string | null>(
     initialScans[0]?.scanId ?? null,
   );
@@ -205,10 +209,41 @@ export function SecurityScreen({
   >({});
 
   useEffect(() => {
-    if (project && !project.isGitRepository && scope !== "full") {
+    if (lastProjectIdRef.current === project?.id) return;
+    lastProjectIdRef.current = project?.id;
+    const nextCaps = browserPreview
+      ? null
+      : getCachedCapabilities(service, project?.id);
+    const nextScans = browserPreview
+      ? []
+      : getCachedScans(service, project?.id);
+    setScope("full");
+    setPrTargetRef(nextCaps?.defaultTargetBranch ?? "");
+    setPrHeadRef("HEAD");
+    setCapabilities(nextCaps);
+    setCapabilityError(null);
+    setSetupError(null);
+    setScanError(null);
+    setExportNotice(null);
+    setWarningsExpanded(false);
+    setSearchQuery("");
+    setOriginFilter("all");
+    setClassificationFilter("all");
+    setSeverityFilter("all");
+    setCategoryFilter("all");
+    setInspectorTab("detail");
+    setScans(nextScans);
+    setActiveScanId(nextScans[0]?.scanId ?? null);
+  }, [browserPreview, project?.id, service]);
+
+  const gitWorktreeUsable = capabilities?.gitWorktreeUsable ?? true;
+  const gitAvailable = Boolean(project?.isGitRepository) && gitWorktreeUsable;
+
+  useEffect(() => {
+    if (project && !gitAvailable && scope !== "full") {
       setScope("full");
     }
-  }, [project, scope]);
+  }, [gitAvailable, project, scope]);
 
   useEffect(() => {
     let current = true;
@@ -441,8 +476,10 @@ export function SecurityScreen({
             ? "The reviewed Laplace security rule pack is missing."
             : capabilities && !capabilities.databaseAvailable
               ? "The offline Trivy vulnerability database has not been downloaded."
-              : scopeNeedsGit && !project.isGitRepository
-                ? "This scan scope requires a Git repository."
+              : scopeNeedsGit && !gitAvailable
+                ? gitWorktreeUsable === false
+                  ? "Git metadata in this workspace is incomplete; only Full project scans are available."
+                  : "This scan scope requires a Git repository."
                 : prNeedsTarget
                   ? "Enter a target branch before running a Pull Request scan."
                   : null;
@@ -461,8 +498,10 @@ export function SecurityScreen({
               ? "Rules missing"
               : capabilities && !capabilities.databaseAvailable
                 ? "Download Vuln DB"
-                : scopeNeedsGit && !project.isGitRepository
-                  ? "Git required"
+                : scopeNeedsGit && !gitAvailable
+                  ? gitWorktreeUsable === false
+                    ? "Git incomplete"
+                    : "Git required"
                   : prNeedsTarget
                     ? "Enter target branch"
                     : setupAction === "scanners"
@@ -574,6 +613,9 @@ export function SecurityScreen({
       if (refreshed) {
         setCachedScans(service, project.id, refreshed);
         setScans(refreshed);
+        if (refreshed[0]) {
+          setActiveScanId(refreshed[0].scanId);
+        }
       }
     } finally {
       setScanning(false);
@@ -585,6 +627,8 @@ export function SecurityScreen({
     verification: ReviewVerification,
   ) {
     if (!project || !activeScan) return;
+    const targetProjectId = project.id;
+    const targetScanId = activeScan.scanId;
     const nextOverrides = {
       ...activeScan.verificationOverrides,
       [findingId]: verification,
@@ -599,21 +643,23 @@ export function SecurityScreen({
       }
       return item;
     });
-    setScans((prev) =>
-      prev.map((item) =>
-        item.scanId === activeScan.scanId
+    setScans((prev) => {
+      const next = prev.map((item) =>
+        item.scanId === targetScanId
           ? {
               ...item,
               verificationOverrides: nextOverrides,
               reviewFindings: nextReviewFindings,
             }
           : item,
-      ),
-    );
+      );
+      setCachedScans(service, targetProjectId, next);
+      return next;
+    });
     try {
       await service.saveSecurityReviewState(
-        project.id,
-        activeScan.scanId,
+        targetProjectId,
+        targetScanId,
         nextReviewFindings,
         nextOverrides,
       );
@@ -664,13 +710,15 @@ export function SecurityScreen({
       );
       return;
     }
+    const targetProjectId = project.id;
+    const targetScanId = activeScan.scanId;
     setReviewRunning(true);
     setReviewError(null);
     try {
       const result = await runIsolatedDeepReview({
         service,
-        projectId: project.id,
-        scanId: activeScan.scanId,
+        projectId: targetProjectId,
+        scanId: targetScanId,
         approvedContextPayload: approvedContext.payload,
       });
       setReviewSummary(result.summary);
@@ -680,22 +728,27 @@ export function SecurityScreen({
       }
       setReviewAssessments(byFinding);
       if (result.findings.length > 0) {
+        const latestScan =
+          scansRef.current.find((item) => item.scanId === targetScanId) ??
+          activeScan;
         const nextReviewFindings = [
-          ...activeScan.reviewFindings,
+          ...latestScan.reviewFindings,
           ...result.findings,
         ];
-        setScans((prev) =>
-          prev.map((item) =>
-            item.scanId === activeScan.scanId
+        setScans((prev) => {
+          const next = prev.map((item) =>
+            item.scanId === targetScanId
               ? { ...item, reviewFindings: nextReviewFindings }
               : item,
-          ),
-        );
+          );
+          setCachedScans(service, targetProjectId, next);
+          return next;
+        });
         await service.saveSecurityReviewState(
-          project.id,
-          activeScan.scanId,
+          targetProjectId,
+          targetScanId,
           nextReviewFindings,
-          activeScan.verificationOverrides,
+          latestScan.verificationOverrides,
         );
       }
     } catch (error) {
@@ -805,8 +858,7 @@ export function SecurityScreen({
             aria-label="Scan scope"
           >
             {SCOPE_OPTIONS.map((option) => {
-              const gitMissing =
-                option.id !== "full" && !project.isGitRepository;
+              const gitMissing = option.id !== "full" && !gitAvailable;
               const isActive = scope === option.id;
               return (
                 <button
@@ -817,7 +869,9 @@ export function SecurityScreen({
                   disabled={gitMissing || scanning}
                   title={
                     gitMissing
-                      ? `${option.title}: requires a Git repository`
+                      ? gitWorktreeUsable === false
+                        ? `${option.title}: Git metadata is incomplete in this workspace`
+                        : `${option.title}: requires a Git repository`
                       : option.description
                   }
                   onClick={() => setScope(option.id)}
@@ -877,7 +931,7 @@ export function SecurityScreen({
       {project &&
       !browserPreview &&
       scope === "pull_request" &&
-      project.isGitRepository ? (
+      gitAvailable ? (
         <div className="security-pr-bar">
           <span className="security-pr-label">PR DIFF TARGET</span>
           <label className="security-pr-field" htmlFor={`${baseId}-pr-target`}>
@@ -993,7 +1047,7 @@ export function SecurityScreen({
           {renderActionGate({
             setupError,
             capabilityError,
-            scanError,
+            scanError: activeScan?.lifecycle === "failed" ? null : scanError,
             gateBlockReason,
             capabilities,
             scannersMissing,
@@ -1044,7 +1098,7 @@ export function SecurityScreen({
                       className="button button-primary anime-cta-chamfer"
                       onClick={() => void handleRunScan()}
                     >
-                      Run standard scan ↗
+                      Run scan ↗
                     </button>
                   ) : null}
                 </div>
@@ -1620,6 +1674,13 @@ export function SecurityScreen({
                                     Matched secret contents stay out of report
                                     exports and Rook context.
                                   </p>
+                                </div>
+                              ) : null}
+
+                              {selectedFinding.rationale ? (
+                                <div className="security-finding-assessment">
+                                  <strong>Rook review rationale</strong>
+                                  <p>{selectedFinding.rationale}</p>
                                 </div>
                               ) : null}
 

@@ -63,6 +63,37 @@ pub(crate) struct GitBranchInfo {
     pub(crate) default_target_branch: Option<String>,
 }
 
+fn cleanup_stale_snapshots(snapshots_root: &Path) {
+    let Ok(entries) = fs::read_dir(snapshots_root) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    let stale_after = Duration::from_secs(2 * 60 * 60);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("scan-") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let is_stale = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= stale_after);
+        if is_stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn prepare_snapshot_dir(snapshots_root: &Path, operation_id: &str) -> Result<PathBuf, String> {
     fs::create_dir_all(snapshots_root)
         .map_err(|_| "private snapshot storage could not be prepared".to_owned())?;
@@ -72,6 +103,7 @@ fn prepare_snapshot_dir(snapshots_root: &Path, operation_id: &str) -> Result<Pat
         fs::set_permissions(snapshots_root, fs::Permissions::from_mode(0o700))
             .map_err(|_| "private snapshot permissions could not be secured".to_owned())?;
     }
+    cleanup_stale_snapshots(snapshots_root);
     let destination_root = snapshots_root.join(format!("scan-{operation_id}"));
     fs::create_dir(&destination_root)
         .map_err(|_| "a private snapshot with this operation id already exists".to_owned())?;
@@ -473,18 +505,38 @@ impl SnapshotBuilder {
             return Err("workspace directory nesting exceeded the snapshot limit".to_owned());
         }
         let source_dir = self.source_root.join(relative_dir);
-        let dir_metadata = fs::symlink_metadata(&source_dir)
-            .map_err(|_| "a workspace directory changed during snapshot creation".to_owned())?;
-        let canonical_dir = fs::canonicalize(&source_dir)
-            .map_err(|_| "a workspace directory changed during snapshot creation".to_owned())?;
+        let dir_metadata = match fs::symlink_metadata(&source_dir) {
+            Ok(meta) => meta,
+            Err(error) if depth > 0 && error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(())
+            }
+            Err(_) => {
+                return Err("a workspace directory changed during snapshot creation".to_owned())
+            }
+        };
+        let canonical_dir = match fs::canonicalize(&source_dir) {
+            Ok(path) => path,
+            Err(error) if depth > 0 && error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(())
+            }
+            Err(_) => {
+                return Err("a workspace directory changed during snapshot creation".to_owned())
+            }
+        };
         if dir_metadata.file_type().is_symlink()
             || !dir_metadata.is_dir()
             || !canonical_dir.starts_with(&self.source_root)
         {
             return Err("a workspace directory changed during snapshot creation".to_owned());
         }
-        let mut entries = fs::read_dir(&source_dir)
-            .map_err(|_| "workspace files could not be read consistently".to_owned())?
+        let read_dir = match fs::read_dir(&source_dir) {
+            Ok(iter) => iter,
+            Err(error) if depth > 0 && error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(())
+            }
+            Err(_) => return Err("workspace files could not be read consistently".to_owned()),
+        };
+        let mut entries = read_dir
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "workspace files could not be read consistently".to_owned())?;
         entries.sort_by_key(|entry| entry.file_name());
@@ -709,6 +761,7 @@ pub(crate) fn create_git_tree_snapshot(
             visited_entries: 0,
         };
 
+        let mut candidates: Vec<(PathBuf, String)> = Vec::new();
         for record in ls_out
             .stdout
             .split(|byte| *byte == 0)
@@ -760,63 +813,128 @@ pub(crate) fn create_git_tree_snapshot(
             if !blob_oid.chars().all(|ch| ch.is_ascii_hexdigit()) || blob_oid.len() < 7 {
                 return Err("Git returned an invalid blob identifier".to_owned());
             }
+            candidates.push((relative, blob_oid.to_owned()));
+        }
 
-            let size_out = git_command(&source_root)
-                .args(["cat-file", "-s", blob_oid])
-                .stdin(Stdio::null())
+        if !candidates.is_empty() {
+            let mut batch = git_command(&source_root)
+                .args(["cat-file", "--batch"])
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
-                .output()
-                .map_err(|_| "Git blob size could not be read".to_owned())?;
-            if !size_out.status.success() {
-                return Err("Git blob size could not be checked".to_owned());
-            }
-            let blob_size: u64 = String::from_utf8_lossy(&size_out.stdout)
-                .trim()
-                .parse()
-                .map_err(|_| "Git returned an invalid blob size".to_owned())?;
-            if blob_size > MAX_FILE_BYTES
-                || builder.total_bytes.saturating_add(blob_size) > MAX_TOTAL_BYTES
-                || builder.file_count >= MAX_FILES
-            {
-                builder.skipped_oversized_files += 1;
-                continue;
-            }
+                .spawn()
+                .map_err(|_| "Git blob stream could not be started".to_owned())?;
+            let mut batch_in = batch
+                .stdin
+                .take()
+                .ok_or_else(|| "Git blob stream input was unavailable".to_owned())?;
+            let oids: Vec<String> = candidates.iter().map(|(_, oid)| oid.clone()).collect();
+            let writer = std::thread::spawn(move || -> std::io::Result<()> {
+                for oid in oids {
+                    writeln!(batch_in, "{oid}")?;
+                }
+                batch_in.flush()
+            });
+            let batch_stdout = batch
+                .stdout
+                .take()
+                .ok_or_else(|| "Git blob stream output was unavailable".to_owned())?;
+            let mut reader = std::io::BufReader::new(batch_stdout);
+            let mut header = String::new();
 
-            let blob_out = git_command(&source_root)
-                .args(["cat-file", "blob", blob_oid])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
-                .map_err(|_| "Git blob content could not be read".to_owned())?;
-            if !blob_out.status.success() || blob_out.stdout.len() as u64 != blob_size {
+            let stream_result = (|| -> Result<(), String> {
+                for (relative, expected_oid) in candidates {
+                    header.clear();
+                    let n = std::io::BufRead::read_line(&mut reader, &mut header)
+                        .map_err(|_| "Git blob size could not be checked".to_owned())?;
+                    if n == 0 {
+                        return Err("Git blob stream ended unexpectedly".to_owned());
+                    }
+                    let mut parts = header.trim_end_matches(['\r', '\n']).split_whitespace();
+                    let oid = parts.next().unwrap_or("");
+                    let obj_type = parts.next().unwrap_or("");
+                    let size_str = parts.next().unwrap_or("");
+                    if oid != expected_oid || obj_type != "blob" {
+                        return Err("Git blob content could not be verified".to_owned());
+                    }
+                    let blob_size: u64 = size_str
+                        .parse()
+                        .map_err(|_| "Git returned an invalid blob size".to_owned())?;
+                    if blob_size > MAX_FILE_BYTES
+                        || builder.total_bytes.saturating_add(blob_size) > MAX_TOTAL_BYTES
+                        || builder.file_count >= MAX_FILES
+                    {
+                        builder.skipped_oversized_files += 1;
+                        let drained = std::io::copy(
+                            &mut std::io::Read::take(&mut reader, blob_size),
+                            &mut std::io::sink(),
+                        )
+                        .map_err(|_| "Git blob content could not be skipped".to_owned())?;
+                        let mut lf = [0u8; 1];
+                        reader
+                            .read_exact(&mut lf)
+                            .map_err(|_| "Git blob trailer could not be read".to_owned())?;
+                        if drained != blob_size || lf[0] != b'\n' {
+                            return Err("Git blob content could not be verified".to_owned());
+                        }
+                        continue;
+                    }
+                    let mut content = vec![0u8; blob_size as usize];
+                    reader
+                        .read_exact(&mut content)
+                        .map_err(|_| "Git blob content could not be read".to_owned())?;
+                    let mut lf = [0u8; 1];
+                    reader
+                        .read_exact(&mut lf)
+                        .map_err(|_| "Git blob content could not be verified".to_owned())?;
+                    if lf[0] != b'\n' {
+                        return Err("Git blob content could not be verified".to_owned());
+                    }
+
+                    let destination = builder.destination_root.join(&relative);
+                    if let Some(parent) = destination.parent() {
+                        fs::create_dir_all(parent).map_err(|_| {
+                            "private snapshot storage could not be prepared".to_owned()
+                        })?;
+                    }
+                    let mut output = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&destination)
+                        .map_err(|_| "private snapshot file could not be created".to_owned())?;
+                    output
+                        .write_all(&content)
+                        .and_then(|_| output.flush())
+                        .map_err(|_| "private snapshot storage could not be written".to_owned())?;
+
+                    let file_digest = Sha256::digest(&content);
+                    let relative_string = relative.to_string_lossy();
+                    builder.manifest.update(relative_string.as_bytes());
+                    builder.manifest.update([0]);
+                    builder.manifest.update(file_digest);
+                    builder.manifest.update([0xff]);
+                    builder.file_count += 1;
+                    builder.total_bytes += blob_size;
+                }
+                Ok(())
+            })();
+
+            drop(reader);
+            if let Err(err) = stream_result {
+                let _ = batch.kill();
+                let _ = batch.wait();
+                let _ = writer.join();
+                return Err(err);
+            }
+            let status = batch
+                .wait()
+                .map_err(|_| "Git blob stream could not be monitored".to_owned())?;
+            let write_res = writer
+                .join()
+                .map_err(|_| "Git blob stream writer failed".to_owned())?;
+            if !status.success() || write_res.is_err() {
                 return Err("Git blob content could not be verified".to_owned());
             }
-
-            let destination = builder.destination_root.join(&relative);
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|_| "private snapshot storage could not be prepared".to_owned())?;
-            }
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&destination)
-                .map_err(|_| "private snapshot file could not be created".to_owned())?;
-            output
-                .write_all(&blob_out.stdout)
-                .and_then(|_| output.flush())
-                .map_err(|_| "private snapshot storage could not be written".to_owned())?;
-
-            let file_digest = Sha256::digest(&blob_out.stdout);
-            let relative_string = relative.to_string_lossy();
-            builder.manifest.update(relative_string.as_bytes());
-            builder.manifest.update([0]);
-            builder.manifest.update(file_digest);
-            builder.manifest.update([0xff]);
-            builder.file_count += 1;
-            builder.total_bytes += blob_size;
         }
         Ok(builder.finish())
     })();
@@ -867,7 +985,7 @@ fn collect_ignored_ls_files(
     Ok(())
 }
 
-fn is_usable_git_worktree(root: &Path) -> bool {
+pub(crate) fn is_usable_git_worktree(root: &Path) -> bool {
     git_command(root)
         .args(["rev-parse", "--is-inside-work-tree"])
         .stdin(Stdio::null())
@@ -932,6 +1050,13 @@ fn excluded_directory(name: &str) -> bool {
             | ".nuxt"
             | "coverage"
             | ".cache"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | ".pytest_cache"
+            | ".gradle"
+            | "deriveddata"
+            | "pods"
     )
 }
 
@@ -1130,15 +1255,18 @@ mod tests {
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join(".venv/lib")).unwrap();
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(root.join("src/main.ts"), "export const ready = true;\n").unwrap();
         fs::write(root.join("node_modules/pkg/index.js"), "ignored build").unwrap();
+        fs::write(root.join(".venv/lib/site.py"), "ignored venv").unwrap();
 
         let snapshot = create_full_snapshot(&root, &output, "test-run-incomplete-git").unwrap();
 
         assert!(snapshot.git_ignore_unavailable);
         assert!(snapshot.path.join("src/main.ts").exists());
         assert!(!snapshot.path.join("node_modules").exists());
+        assert!(!snapshot.path.join(".venv").exists());
         assert!(!snapshot.path.join(".git").exists());
 
         let _ = fs::remove_dir_all(root);

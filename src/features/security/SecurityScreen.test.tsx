@@ -205,4 +205,100 @@ describe("SecurityScreen", () => {
       screen.getByRole("button", { name: /Approve & run Deep Review/i }),
     ).toBeEnabled();
   });
+
+  it("focuses newly persisted failed scan without duplicate error cards and disables diff scopes when git is incomplete", async () => {
+    const failedScan: SecurityScanRecord = {
+      ...makeCompletedScan(),
+      scanId: "scan-failed-1",
+      lifecycle: "failed",
+      fileCount: 0,
+      opengrep: { results: [] },
+      trivy: { Results: [] },
+      errorMessage: "Snapshot failed cleanly.",
+    };
+    const listSecurityScans = vi
+      .fn<AppService["listSecurityScans"]>()
+      .mockResolvedValueOnce([makeCompletedScan()])
+      .mockResolvedValueOnce([failedScan, makeCompletedScan()]);
+    const service = makeService({
+      getSecurityCapabilities: vi.fn(async () =>
+        makeCapabilities({ gitWorktreeUsable: false }),
+      ),
+      listSecurityScans,
+      startSecurityScan: vi.fn(async () => {
+        throw new Error("Snapshot failed cleanly.");
+      }),
+    });
+
+    render(
+      <SecurityScreen
+        service={service}
+        project={sampleProject}
+        browserPreview={false}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: /02.*Changes/i }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: /03.*PR diff/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /04.*Commit/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Run scan/i }));
+
+    expect(await screen.findByText(/Full project scan failed/i)).toBeVisible();
+    expect(screen.getAllByText("Snapshot failed cleanly.")).toHaveLength(1);
+  });
+
+  it("resets filters and PR target branch when switching projects", async () => {
+    const secondProject: ProjectSummary = {
+      id: "/work/second-repo",
+      name: "second-repo",
+      path: "/work/second-repo",
+      isGitRepository: true,
+      lastOpenedUnixMs: 2,
+    };
+    const service = makeService({
+      getSecurityCapabilities: vi.fn(async (projectId: string) =>
+        makeCapabilities({
+          defaultTargetBranch:
+            projectId === sampleProject.id ? "main" : "master",
+          gitBranches: projectId === sampleProject.id ? ["main"] : ["master"],
+        }),
+      ),
+      listSecurityScans: vi.fn(async (projectId: string) =>
+        projectId === sampleProject.id ? [makeCompletedScan()] : [],
+      ),
+    });
+
+    const { rerender } = render(
+      <SecurityScreen
+        service={service}
+        project={sampleProject}
+        browserPreview={false}
+      />,
+    );
+
+    const searchInput = await screen.findByPlaceholderText(
+      /Filter by file, rule, CVE, or package/i,
+    );
+    fireEvent.change(searchInput, { target: { value: "lodash" } });
+    expect(screen.getByText("1 of 2 findings")).toBeInTheDocument();
+
+    rerender(
+      <SecurityScreen
+        service={service}
+        project={secondProject}
+        browserPreview={false}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/No scans recorded for second-repo/i),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /03.*PR diff/i }));
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Target branch/i)).toHaveValue("master"),
+    );
+  });
 });

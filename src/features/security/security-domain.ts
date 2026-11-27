@@ -48,6 +48,7 @@ export interface SecurityFinding {
     fixedVersion?: string;
   };
   secretRedacted?: boolean;
+  rationale?: string;
   linkedFindingIds: string[];
 }
 

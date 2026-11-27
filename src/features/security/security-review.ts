@@ -226,6 +226,10 @@ export function parseDeepReviewResponse(
             .filter((id): id is string => typeof id === "string")
             .slice(0, 20)
         : [];
+      const rationale =
+        typeof rec.rationale === "string" && rec.rationale.trim()
+          ? rec.rationale.trim().slice(0, 1_000)
+          : undefined;
       const id = `rook|${scanId}|${index + 1}|${Date.now()}`;
       findings.push({
         id,
@@ -243,6 +247,7 @@ export function parseDeepReviewResponse(
         ruleId: "rook.contextual-review",
         path,
         startLine,
+        ...(rationale ? { rationale } : {}),
         linkedFindingIds,
       });
     });

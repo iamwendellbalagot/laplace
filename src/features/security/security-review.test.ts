@@ -115,6 +115,7 @@ describe("security deep review helpers", () => {
             severity: "high",
             path: "src/app.ts",
             startLine: 8,
+            rationale: "Request body is forwarded straight into eval.",
             verification: "reviewer_confirmed",
             linkedFindingIds: ["f1"],
           },
@@ -135,6 +136,9 @@ describe("security deep review helpers", () => {
     expect(result.findings[0].origin).toBe("rook_review");
     expect(result.findings[0].verification).toBe("needs_review");
     expect(result.findings[0].severity).toBe("high");
+    expect(result.findings[0].rationale).toBe(
+      "Request body is forwarded straight into eval.",
+    );
     expect(result.findings[1].path).toBeUndefined();
   });
 });

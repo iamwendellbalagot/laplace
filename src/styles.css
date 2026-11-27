@@ -11713,11 +11713,25 @@ dialog.anime-modal::backdrop {
 .security-sev-pill.is-low strong {
   color: var(--green);
 }
+.security-sev-pill.is-low.is-active {
+  border-color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+}
 
-.security-sev-pill.is-introduced.is-active {
+.security-sev-pill.is-introduced.is-active,
+.security-sev-pill.is-introduced.is-active strong {
   border-color: var(--amber);
   background: color-mix(in srgb, var(--amber) 12%, var(--surface));
   color: var(--amber);
+}
+
+.security-scope-tab:focus-visible,
+.security-sev-pill:focus-visible,
+.security-queue-select-btn:focus-visible,
+.security-verify-btn:focus-visible,
+.security-inspector-tab:focus-visible {
+  outline: 1.5px solid var(--cyan);
+  outline-offset: -1.5px;
 }
 
 .security-rook-kpi {

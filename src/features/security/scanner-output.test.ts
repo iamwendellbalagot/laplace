@@ -23,7 +23,7 @@ describe("scanner output normalization", () => {
             extra: {
               message: "Dynamic code evaluation",
               severity: "ERROR",
-              metadata: { confidence: "high", security_severity: "high" },
+              metadata: { confidence: "high", securitySeverity: "high" },
               lines: "eval(secretFromUser)",
               metavars: { $VALUE: { abstract_content: "secretFromUser" } },
             },

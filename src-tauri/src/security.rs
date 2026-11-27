@@ -120,6 +120,7 @@ pub(crate) struct SecurityCapabilities {
     git_branch: Option<String>,
     git_branches: Vec<String>,
     default_target_branch: Option<String>,
+    git_worktree_usable: bool,
     network_required: bool,
     trust_required: bool,
 }
@@ -364,10 +365,13 @@ fn run_bounded_capture(
         .map_err(|_| "scanner output could not be collected".to_owned())?
         .map_err(|_| "scanner output could not be read".to_owned())?;
     if output.len() > output_limit {
-        return Err("scanner output exceeded its safe size limit".to_owned());
+        return Err("exceeded 64 MiB output limit".to_owned());
     }
     if !status.success() {
-        return Err("scanner exited with an error".to_owned());
+        return Err(match status.code() {
+            Some(code) => format!("exited with code {code}"),
+            None => "was terminated by a signal".to_owned(),
+        });
     }
     Ok(output)
 }
@@ -559,10 +563,10 @@ fn run_scanners_on_snapshot(
         Duration::from_secs(10 * 60),
         64 * 1024 * 1024,
     )
-    .map_err(|_| {
+    .map_err(|reason| {
         terminal_error(
             "security_opengrep_failed",
-            "Opengrep could not complete within its safe execution limits.",
+            &format!("Opengrep failed ({reason})."),
             operation_id,
         )
     })?;
@@ -618,10 +622,10 @@ fn run_scanners_on_snapshot(
         Duration::from_secs(10 * 60),
         64 * 1024 * 1024,
     )
-    .map_err(|_| {
+    .map_err(|reason| {
         terminal_error(
             "security_trivy_failed",
-            "Trivy could not complete within its safe offline execution limits.",
+            &format!("Trivy failed ({reason})."),
             operation_id,
         )
     })?;
@@ -640,6 +644,30 @@ fn run_scanners_on_snapshot(
         )
     })?;
     Ok((opengrep_output, trivy_output))
+}
+
+fn ensure_usable_git_worktree(
+    project_root: &Path,
+    scope_label: &str,
+    operation_id: &str,
+) -> Result<(), IpcError> {
+    if !project_root.join(".git").exists() {
+        return Err(terminal_error(
+            "security_git_required",
+            &format!("{scope_label} scanning requires a Git repository."),
+            operation_id,
+        ));
+    }
+    if !snapshot::is_usable_git_worktree(project_root) {
+        return Err(terminal_error(
+            "security_git_required",
+            &format!(
+                "{scope_label} scanning requires complete .git metadata; use Full project scan instead."
+            ),
+            operation_id,
+        ));
+    }
+    Ok(())
 }
 
 fn execute_scan(
@@ -704,13 +732,7 @@ fn execute_scan(
             )
         }
         "changes" => {
-            if !project_root.join(".git").exists() {
-                return Err(terminal_error(
-                    "security_git_required",
-                    "Changes-only scanning requires a Git repository.",
-                    &operation_id,
-                ));
-            }
+            ensure_usable_git_worktree(&project_root, "Changes-only", &operation_id)?;
             let head_oid = snapshot::resolve_commit_oid(&project_root, "HEAD").map_err(|_| {
                 terminal_error(
                     "security_git_failed",
@@ -815,13 +837,7 @@ fn execute_scan(
             }
         }
         "latest_commit" => {
-            if !project_root.join(".git").exists() {
-                return Err(terminal_error(
-                    "security_git_required",
-                    "Latest-commit scanning requires a Git repository.",
-                    &operation_id,
-                ));
-            }
+            ensure_usable_git_worktree(&project_root, "Latest-commit", &operation_id)?;
             let head_oid = snapshot::resolve_commit_oid(&project_root, "HEAD")
                 .map_err(|_| {
                     terminal_error(
@@ -948,13 +964,7 @@ fn execute_scan(
             }
         }
         "pull_request" => {
-            if !project_root.join(".git").exists() {
-                return Err(terminal_error(
-                    "security_git_required",
-                    "Pull request scanning requires a Git repository.",
-                    &operation_id,
-                ));
-            }
+            ensure_usable_git_worktree(&project_root, "Pull request", &operation_id)?;
             let head_input = request
                 .pr_head_ref
                 .as_deref()
@@ -2026,7 +2036,12 @@ pub(crate) async fn get_security_capabilities(
                 Ok(_) => (true, None),
                 Err(error) => (false, Some(error.message)),
             };
-        let branch_info = snapshot::list_git_branches(&project);
+        let git_worktree_usable = snapshot::is_usable_git_worktree(&project);
+        let branch_info = if git_worktree_usable {
+            snapshot::list_git_branches(&project)
+        } else {
+            snapshot::GitBranchInfo::default()
+        };
 
         Ok(SecurityCapabilities {
             opengrep: engine_capability(
@@ -2047,6 +2062,7 @@ pub(crate) async fn get_security_capabilities(
             git_branch: branch_info.current_branch,
             git_branches: branch_info.branches,
             default_target_branch: branch_info.default_target_branch,
+            git_worktree_usable,
             network_required: false,
             trust_required: false,
         })

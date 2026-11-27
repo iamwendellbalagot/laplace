@@ -1037,6 +1037,7 @@ export interface SecurityCapabilities {
   gitBranch?: string | null;
   gitBranches?: string[];
   defaultTargetBranch?: string | null;
+  gitWorktreeUsable?: boolean;
   networkRequired: boolean;
   trustRequired: boolean;
 }

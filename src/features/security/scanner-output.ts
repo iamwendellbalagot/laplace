@@ -140,7 +140,9 @@ export function normalizeOpengrepReport(
     const ruleId = text(result.check_id, "unknown-rule");
     const start = record(result.start);
     const end = record(result.end);
-    const severity = severityFromSecurityMetadata(metadata?.security_severity);
+    const rawSecuritySeverity =
+      metadata?.security_severity ?? metadata?.securitySeverity;
+    const severity = severityFromSecurityMetadata(rawSecuritySeverity);
     const id = fingerprint([
       "opengrep",
       ruleId,
@@ -155,7 +157,7 @@ export function normalizeOpengrepReport(
         category: "source",
         title: text(extra.message, ruleId),
         severity,
-        reportedSeverity: text(metadata?.security_severity) || undefined,
+        reportedSeverity: text(rawSecuritySeverity) || undefined,
         confidence: confidence(metadata?.confidence),
         engine: "opengrep",
         ruleId,
@@ -469,6 +471,9 @@ export function applySecurityReviewState(
       path: text(item.path) || undefined,
       startLine: integer(item.startLine),
       endLine: integer(item.endLine),
+      ...(text(item.rationale, "", 1_000).trim()
+        ? { rationale: text(item.rationale, "", 1_000).trim() }
+        : {}),
       linkedFindingIds: Array.isArray(item.linkedFindingIds)
         ? item.linkedFindingIds
             .filter((linked): linked is string => typeof linked === "string")
