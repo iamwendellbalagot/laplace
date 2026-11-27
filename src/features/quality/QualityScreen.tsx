@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import "./quality.css";
 import type { QualityRemediationBatch } from "../../state/rook-store";
 import type { AppService } from "../../services/app-service";
 import type {
@@ -665,10 +666,10 @@ export function QualityScreen({
           <span className="qs-reticle-mark" aria-hidden="true">
             ⌖
           </span>
-          <span className="qs-kicker">
+          <span className="eyebrow">
             {browserPreview ? "DESKTOP RUNTIME" : "SYS-QL // STANDBY"}
           </span>
-          <h1>Code Quality</h1>
+          <h1 className="qs-title">Code Quality</h1>
           <p>
             {browserPreview
               ? "Code Quality runs local language analyzers and is available in the Laplace desktop app."
@@ -735,8 +736,8 @@ export function QualityScreen({
         <div className="qs-command-main">
           <div className="qs-brand">
             <div className="qs-brand-row">
-              <span className="qs-kicker">
-                SYS-QL // {project.name}
+              <span className="eyebrow">
+                {project.name} // CODE QUALITY CONSOLE
                 {capabilities?.roots && capabilities.roots.length > 1
                   ? ` · ${capabilities.roots.length} ROOTS`
                   : ""}
@@ -1875,7 +1876,7 @@ export function QualityScreen({
                 ⌖
               </span>
               <div>
-                <span className="qs-kicker">01 / BLUEPRINT BRIEFING</span>
+                <span className="eyebrow">01 / BLUEPRINT BRIEFING</span>
                 <h2>Ready to inspect {project.name}</h2>
                 <p>
                   Start from saved files on disk. Initial findings establish
