@@ -388,6 +388,21 @@ fn relative_snapshot_path(path: &str, snapshot_root: &Path) -> Option<String> {
     Some(relative.to_string_lossy().replace('\\', "/"))
 }
 
+fn opengrep_nonfatal_warning_count(output: &serde_json::Value) -> usize {
+    output
+        .get("errors")
+        .and_then(serde_json::Value::as_array)
+        .map(|errors| {
+            errors
+                .iter()
+                .filter(|entry| {
+                    entry.get("level").and_then(serde_json::Value::as_str) == Some("warn")
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 fn sanitize_opengrep_output(
     mut output: serde_json::Value,
     snapshot_root: &Path,
@@ -395,7 +410,11 @@ fn sanitize_opengrep_output(
     if output
         .get("errors")
         .and_then(serde_json::Value::as_array)
-        .is_some_and(|errors| !errors.is_empty())
+        .is_some_and(|errors| {
+            errors
+                .iter()
+                .any(|entry| entry.get("level").and_then(serde_json::Value::as_str) != Some("warn"))
+        })
     {
         return Err("Opengrep reported scan errors".to_owned());
     }
@@ -508,6 +527,8 @@ fn run_scanners_on_snapshot(
     security_root: &Path,
     rules_path: &Path,
     operation_id: &str,
+    warnings: &mut Vec<String>,
+    warning_prefix: &str,
 ) -> Result<(serde_json::Value, serde_json::Value), IpcError> {
     if snapshot.file_count == 0 {
         return Ok((empty_opengrep_report(), empty_trivy_report()));
@@ -553,6 +574,7 @@ fn run_scanners_on_snapshot(
                 operation_id,
             )
         })?;
+    let opengrep_warn_count = opengrep_nonfatal_warning_count(&opengrep_value);
     let opengrep_output =
         sanitize_opengrep_output(opengrep_value, &snapshot.path).map_err(|_| {
             terminal_error(
@@ -561,6 +583,11 @@ fn run_scanners_on_snapshot(
                 operation_id,
             )
         })?;
+    if opengrep_warn_count > 0 {
+        warnings.push(format!(
+            "{warning_prefix}Opengrep reported {opengrep_warn_count} non-fatal parser warning(s); some syntax spans may have partial coverage."
+        ));
+    }
 
     let trivy_args = [
         "fs".into(),
@@ -660,8 +687,14 @@ fn execute_scan(
             skipped_policy_files = snapshot.skipped_policy_files;
             skipped_ignored_files = snapshot.skipped_ignored_files;
             skipped_oversized_files = snapshot.skipped_oversized_files;
-            let (opengrep, trivy) =
-                run_scanners_on_snapshot(&snapshot, &security_root, &rules_path, &operation_id)?;
+            let (opengrep, trivy) = run_scanners_on_snapshot(
+                &snapshot,
+                &security_root,
+                &rules_path,
+                &operation_id,
+                &mut warnings,
+                "",
+            )?;
             (
                 snapshot.digest,
                 snapshot.file_count,
@@ -733,6 +766,8 @@ fn execute_scan(
                     &security_root,
                     &rules_path,
                     &operation_id,
+                    &mut warnings,
+                    "",
                 )?;
                 if let Some(oid) = head_oid.as_deref() {
                     let base_snap = snapshot::create_git_tree_snapshot(
@@ -757,6 +792,8 @@ fn execute_scan(
                         &security_root,
                         &rules_path,
                         &operation_id,
+                        &mut warnings,
+                        "Baseline: ",
                     )?;
                     baseline_opengrep = Some(base_og);
                     baseline_trivy = Some(base_tr);
@@ -862,6 +899,8 @@ fn execute_scan(
                     &security_root,
                     &rules_path,
                     &operation_id,
+                    &mut warnings,
+                    "",
                 )?;
                 if let Some(parent) = parent_oid.as_deref() {
                     let base_snap = snapshot::create_git_tree_snapshot(
@@ -886,6 +925,8 @@ fn execute_scan(
                         &security_root,
                         &rules_path,
                         &operation_id,
+                        &mut warnings,
+                        "Baseline: ",
                     )?;
                     baseline_opengrep = Some(base_og);
                     baseline_trivy = Some(base_tr);
@@ -1052,6 +1093,8 @@ fn execute_scan(
                         &security_root,
                         &rules_path,
                         &operation_id,
+                        &mut warnings,
+                        "",
                     )?;
                     let base_snap = snapshot::create_git_tree_snapshot(
                         &project_root,
@@ -1075,6 +1118,8 @@ fn execute_scan(
                         &security_root,
                         &rules_path,
                         &operation_id,
+                        &mut warnings,
+                        "Baseline: ",
                     )?;
                     baseline_opengrep = Some(base_og);
                     baseline_trivy = Some(base_tr);
@@ -2115,6 +2160,29 @@ mod security_tests {
             "results": []
         });
         assert!(sanitize_opengrep_output(raw, Path::new("/private/snapshot")).is_err());
+    }
+
+    #[test]
+    fn opengrep_nonfatal_parse_warnings_preserve_results_and_strip_raw_spans() {
+        let raw = serde_json::json!({
+            "errors": [{
+                "code": 3,
+                "level": "warn",
+                "message": "Syntax error with raw source snippet",
+                "path": "/private/snapshot/src/App.tsx"
+            }],
+            "results": [{
+                "path": "/private/snapshot/src/unsafe.ts",
+                "check_id": "laplace.javascript.dynamic-code-eval",
+                "start": {"line": 2, "col": 1},
+                "extra": {"message": "Avoid eval"}
+            }]
+        });
+        assert_eq!(opengrep_nonfatal_warning_count(&raw), 1);
+        let safe = sanitize_opengrep_output(raw, Path::new("/private/snapshot")).unwrap();
+        let serialized = serde_json::to_string(&safe).unwrap();
+        assert!(serialized.contains("src/unsafe.ts"));
+        assert!(!serialized.contains("raw source snippet"));
     }
 
     #[test]
