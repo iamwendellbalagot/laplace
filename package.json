@@ -37,11 +37,6 @@
     "react-dom": "19.3.1",
     "zustand": "5.1.0"
   },
-  "pnpm": {
-    "overrides": {
-      "monaco-editor>dompurify": "3.4.17"
-    }
-  },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6",
     "@testing-library/jest-dom": "6.9.1",
