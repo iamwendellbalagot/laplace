@@ -10988,16 +10988,78 @@ dialog.anime-modal::backdrop {
 }
 
 .security-command-bar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--shell);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--brass) 16%, transparent);
+}
+
+.security-command-main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px 14px;
   padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--shell);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--brass) 16%, transparent);
+}
+
+.security-command-footer {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--canvas);
+}
+
+.security-command-footer.is-checking {
+  background: color-mix(in srgb, var(--cyan) 5%, var(--canvas));
+}
+
+.security-command-footer.is-blocked {
+  background: color-mix(in srgb, var(--amber) 4%, var(--canvas));
+}
+
+.security-command-footer-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font: 500 11px/1.3 var(--mono);
+}
+
+.security-command-footer.is-checking .security-command-footer-copy {
+  color: var(--cyan);
+}
+
+.security-command-footer.is-checking .security-state-lamp {
+  border-color: var(--cyan);
+  background: var(--cyan);
+  animation: security-pulse 1.1s ease-in-out infinite;
+}
+
+.security-command-sweep {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--cyan) 14%, transparent);
+}
+
+.security-command-sweep::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 34%;
+  background: var(--cyan);
+  animation: security-indeterminate 1.4s ease-in-out infinite;
 }
 
 .security-brand {
@@ -11088,6 +11150,12 @@ dialog.anime-modal::backdrop {
   box-shadow: 0 0 7px color-mix(in srgb, var(--cyan) 50%, transparent);
 }
 
+.security-engine-led.is-checking {
+  border-color: var(--cyan);
+  background: var(--cyan);
+  animation: security-pulse 1.1s ease-in-out infinite;
+}
+
 .security-status-badge.is-scanning .security-state-lamp,
 .security-scan-progress .security-state-lamp {
   border-color: var(--cyan);
@@ -11166,14 +11234,8 @@ dialog.anime-modal::backdrop {
   gap: 8px;
 }
 
-.security-cta-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .security-cta-reason {
-  padding: 4px 8px;
+  padding: 3px 8px;
   border: 1px solid color-mix(in srgb, var(--amber) 48%, var(--border));
   border-radius: 2px;
   background: color-mix(in srgb, var(--amber) 9%, var(--canvas));
@@ -11514,6 +11576,70 @@ dialog.anime-modal::backdrop {
   margin: 0;
   color: var(--text-secondary);
   font: 12px/1.5 var(--mono);
+}
+
+.security-recent-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.security-recent-runs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.security-recent-runs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.security-recent-run-btn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--text);
+  font: 12px/1.3 var(--mono);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.security-recent-run-btn:hover {
+  border-color: var(--brass);
+  background: var(--surface-raised);
+}
+
+.security-recent-run-btn:focus-visible {
+  outline: 1.5px solid var(--cyan);
+  outline-offset: -1.5px;
+}
+
+.security-recent-run-meta {
+  flex: 1 1 200px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.security-recent-run-open {
+  color: var(--cyan);
+  font: 600 11px/1 var(--mono);
 }
 
 .security-results-shell {
@@ -12445,6 +12571,10 @@ dialog.anime-modal::backdrop {
   .security-scope-tab,
   .security-sev-pill,
   .security-queue-item,
+  .security-recent-run-btn,
+  .security-engine-led.is-checking,
+  .security-command-footer.is-checking .security-state-lamp,
+  .security-command-sweep::before,
   .security-status-badge.is-scanning .security-state-lamp,
   .security-scan-progress .security-state-lamp,
   .security-progress-bar {

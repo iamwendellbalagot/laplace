@@ -168,9 +168,7 @@ export function SecurityScreen({
   const scansRef = useRef(scans);
   scansRef.current = scans;
   const lastProjectIdRef = useRef<string | undefined>(project?.id);
-  const [activeScanId, setActiveScanId] = useState<string | null>(
-    initialScans[0]?.scanId ?? null,
-  );
+  const [activeScanId, setActiveScanId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -233,7 +231,7 @@ export function SecurityScreen({
     setCategoryFilter("all");
     setInspectorTab("detail");
     setScans(nextScans);
-    setActiveScanId(nextScans[0]?.scanId ?? null);
+    setActiveScanId(null);
   }, [browserPreview, project?.id, service]);
 
   const gitWorktreeUsable = capabilities?.gitWorktreeUsable ?? true;
@@ -301,9 +299,7 @@ export function SecurityScreen({
     if (cached.length > 0) {
       setScans(cached);
       setActiveScanId((prev) =>
-        prev && cached.some((item) => item.scanId === prev)
-          ? prev
-          : (cached[0]?.scanId ?? null),
+        prev && cached.some((item) => item.scanId === prev) ? prev : null,
       );
     }
     void service
@@ -313,9 +309,7 @@ export function SecurityScreen({
         setCachedScans(service, project.id, history);
         setScans(history);
         setActiveScanId((prev) =>
-          prev && history.some((item) => item.scanId === prev)
-            ? prev
-            : (history[0]?.scanId ?? null),
+          prev && history.some((item) => item.scanId === prev) ? prev : null,
         );
       })
       .catch(() => {
@@ -328,7 +322,9 @@ export function SecurityScreen({
 
   const activeScan = useMemo(
     () =>
-      scans.find((item) => item.scanId === activeScanId) ?? scans[0] ?? null,
+      activeScanId
+        ? (scans.find((item) => item.scanId === activeScanId) ?? null)
+        : null,
     [activeScanId, scans],
   );
 
@@ -833,75 +829,75 @@ export function SecurityScreen({
       aria-labelledby="screen-title"
     >
       <header className="security-command-bar">
-        <div className="security-brand">
-          <div className="security-brand-row">
-            <span className="eyebrow">
-              {project?.name ?? "LOCAL WORKSPACE"} // SECURITY CONSOLE
-            </span>
-            <span
-              className={`security-status-badge${scannerReady ? " is-ready" : scanning || (loading && !capabilities) ? " is-scanning" : " is-warn"}`}
-              aria-live="polite"
-            >
-              <span className="security-state-lamp" aria-hidden="true" />
-              {runtimeLabel}
-            </span>
-          </div>
-          <h1 id="screen-title" className="security-title">
-            Security
-          </h1>
-        </div>
-
-        {project && !browserPreview ? (
-          <div
-            className="security-scope-tabs"
-            role="group"
-            aria-label="Scan scope"
-          >
-            {SCOPE_OPTIONS.map((option) => {
-              const gitMissing = option.id !== "full" && !gitAvailable;
-              const isActive = scope === option.id;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  className={`security-scope-tab${isActive ? " is-active" : ""}`}
-                  aria-pressed={isActive}
-                  disabled={gitMissing || scanning}
-                  title={
-                    gitMissing
-                      ? gitWorktreeUsable === false
-                        ? `${option.title}: Git metadata is incomplete in this workspace`
-                        : `${option.title}: requires a Git repository`
-                      : option.description
-                  }
-                  onClick={() => setScope(option.id)}
-                >
-                  <span className="security-scope-code">{option.code}</span>
-                  <span>{option.shortTitle}</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {project && !browserPreview ? (
-          <div className="security-command-actions">
-            <button
-              type="button"
-              className={`button button-quiet security-runtime-toggle${runtimeDrawerOpen ? " is-open" : ""}`}
-              aria-expanded={runtimeDrawerOpen}
-              onClick={() => setRuntimeDrawerOpen((open) => !open)}
-            >
-              <span
-                className={`security-engine-led${scannerReady ? " is-ready" : ""}`}
-                aria-hidden="true"
-              />
-              <span>
-                Runtime{" "}
-                {loading && !capabilities ? "…" : `${readyCheckCount}/4`}
+        <div className="security-command-main">
+          <div className="security-brand">
+            <div className="security-brand-row">
+              <span className="eyebrow">
+                {project?.name ?? "LOCAL WORKSPACE"} // SECURITY CONSOLE
               </span>
-            </button>
-            <div className="security-cta-wrap">
+              <span
+                className={`security-status-badge${scannerReady ? " is-ready" : scanning || (loading && !capabilities) ? " is-scanning" : " is-warn"}`}
+                aria-live="polite"
+              >
+                <span className="security-state-lamp" aria-hidden="true" />
+                {runtimeLabel}
+              </span>
+            </div>
+            <h1 id="screen-title" className="security-title">
+              Security
+            </h1>
+          </div>
+
+          {project && !browserPreview ? (
+            <div
+              className="security-scope-tabs"
+              role="group"
+              aria-label="Scan scope"
+            >
+              {SCOPE_OPTIONS.map((option) => {
+                const gitMissing = option.id !== "full" && !gitAvailable;
+                const isActive = scope === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    className={`security-scope-tab${isActive ? " is-active" : ""}`}
+                    aria-pressed={isActive}
+                    disabled={gitMissing || scanning}
+                    title={
+                      gitMissing
+                        ? gitWorktreeUsable === false
+                          ? `${option.title}: Git metadata is incomplete in this workspace`
+                          : `${option.title}: requires a Git repository`
+                        : option.description
+                    }
+                    onClick={() => setScope(option.id)}
+                  >
+                    <span className="security-scope-code">{option.code}</span>
+                    <span>{option.shortTitle}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {project && !browserPreview ? (
+            <div className="security-command-actions">
+              <button
+                type="button"
+                className={`button button-quiet security-runtime-toggle${runtimeDrawerOpen ? " is-open" : ""}`}
+                aria-expanded={runtimeDrawerOpen}
+                onClick={() => setRuntimeDrawerOpen((open) => !open)}
+              >
+                <span
+                  className={`security-engine-led${loading && !capabilities ? " is-checking" : scannerReady ? " is-ready" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  Runtime{" "}
+                  {loading && !capabilities ? "--/4" : `${readyCheckCount}/4`}
+                </span>
+              </button>
               <button
                 type="button"
                 className="button button-primary anime-cta-chamfer security-scan-cta"
@@ -915,15 +911,28 @@ export function SecurityScreen({
               >
                 {scanning ? "Scanning…" : "Run scan ↗"}
               </button>
-              {!scanning && ctaBlockedHint ? (
-                <span
-                  className={`security-cta-reason${loading && !capabilities ? " is-checking" : ""}`}
-                  role="status"
-                >
-                  {ctaBlockedHint}
-                </span>
-              ) : null}
             </div>
+          ) : null}
+        </div>
+
+        {project && !browserPreview && loading && !capabilities ? (
+          <div className="security-command-footer is-checking" role="status">
+            <span className="security-command-footer-copy">
+              <span className="security-state-lamp" aria-hidden="true" />
+              Verifying pinned Opengrep, Trivy, rules, and offline DB…
+            </span>
+            <span className="security-cta-reason is-checking">
+              Checking runtimes…
+            </span>
+            <span className="security-command-sweep" aria-hidden="true" />
+          </div>
+        ) : project && !browserPreview && !scanning && ctaBlockedHint ? (
+          <div className="security-command-footer is-blocked" role="status">
+            <span className="security-command-footer-copy">
+              RUN SCAN LOCKED //{" "}
+              {gateBlockReason ?? "Resolve setup gate before scanning."}
+            </span>
+            <span className="security-cta-reason">{ctaBlockedHint}</span>
           </div>
         ) : null}
       </header>
@@ -987,7 +996,11 @@ export function SecurityScreen({
             ready={readinessChecks.trivy}
           />
           <EngineTile
-            name={`Laplace rules (${capabilities?.rulesCount ?? 0})`}
+            name={
+              loading
+                ? "Laplace rules"
+                : `Laplace rules (${capabilities?.rulesCount ?? 0})`
+            }
             detail={
               loading
                 ? "Checking…"
@@ -1077,7 +1090,7 @@ export function SecurityScreen({
             </div>
           ) : null}
 
-          {scans.length === 0 ? (
+          {!activeScan ? (
             !scanning ? (
               <div className="security-zero-scan">
                 <div className="security-zero-head">
@@ -1085,8 +1098,16 @@ export function SecurityScreen({
                     ⌖
                   </span>
                   <div>
-                    <span className="eyebrow">01 / READY FOR BASELINE</span>
-                    <h2>No scans recorded for {project.name}</h2>
+                    <span className="eyebrow">
+                      {scans.length === 0
+                        ? "01 / READY FOR BASELINE"
+                        : `01 / STANDBY · ${scans.length} SAVED RUN${scans.length === 1 ? "" : "S"}`}
+                    </span>
+                    <h2>
+                      {scans.length === 0
+                        ? `No scans recorded for ${project.name}`
+                        : `Ready to scan ${project.name}`}
+                    </h2>
                     <p>
                       Selected scope: <strong>{activeScopeMeta?.title}</strong>{" "}
                       — {activeScopeMeta?.description}
@@ -1125,12 +1146,62 @@ export function SecurityScreen({
                     </p>
                   </div>
                 </div>
+                {scans.length > 0 ? (
+                  <div className="security-recent-runs">
+                    <div className="security-recent-runs-head">
+                      <span className="security-field-label">
+                        SAVED SCAN HISTORY ({scans.length})
+                      </span>
+                      <button
+                        type="button"
+                        className="security-text-action"
+                        onClick={() => setActiveScanId(scans[0].scanId)}
+                      >
+                        Open latest report →
+                      </button>
+                    </div>
+                    <ul className="security-recent-runs-list">
+                      {scans.slice(0, 5).map((item) => (
+                        <li key={item.scanId} className="security-recent-run">
+                          <button
+                            type="button"
+                            className="security-recent-run-btn"
+                            onClick={() => setActiveScanId(item.scanId)}
+                          >
+                            <span className="security-tag">
+                              {formatScopeLabel(item.scope)}
+                            </span>
+                            <span
+                              className={`security-tag${item.lifecycle === "completed" ? " is-class-resolved" : " is-verify-disputed"}`}
+                            >
+                              {item.lifecycle.toUpperCase()}
+                            </span>
+                            <span className="security-recent-run-meta">
+                              {new Date(item.completedAt).toLocaleString()} ·{" "}
+                              {item.fileCount} files
+                            </span>
+                            <span className="security-recent-run-open">
+                              Open →
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </div>
             ) : null
           ) : (
             <div className="security-results-shell">
               <div className="security-telemetry-bar">
                 <div className="security-history-wrap">
+                  <button
+                    type="button"
+                    className="button button-quiet security-compact-btn"
+                    onClick={() => setActiveScanId(null)}
+                  >
+                    ← Initial
+                  </button>
                   <label
                     htmlFor={`${baseId}-history`}
                     className="security-field-label"

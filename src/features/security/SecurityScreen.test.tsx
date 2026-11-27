@@ -148,7 +148,47 @@ describe("SecurityScreen", () => {
     expect(screen.getByText("Download Vuln DB")).toBeInTheDocument();
   });
 
-  it("supports master-detail inspection, filtering, verification, and Deep Review tab", async () => {
+  it("shows docked runtime-loading footer while checking and renders initial screen on project load even with saved scans", async () => {
+    let resolveCaps!: (value: SecurityCapabilities) => void;
+    const service = makeService({
+      getSecurityCapabilities: vi.fn(
+        () =>
+          new Promise<SecurityCapabilities>((resolve) => {
+            resolveCaps = resolve;
+          }),
+      ),
+      listSecurityScans: vi.fn(async () => [makeCompletedScan()]),
+    });
+
+    render(
+      <SecurityScreen
+        service={service}
+        project={sampleProject}
+        browserPreview={false}
+      />,
+    );
+
+    expect(screen.getByText("Checking runtimes…")).toBeInTheDocument();
+    expect(screen.getByText(/Runtime --\/4/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Run scan/i })).toBeDisabled();
+    expect(
+      await screen.findByText(/Ready to scan laplace-demo/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/SAVED SCAN HISTORY \(1\)/i)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", {
+        level: 2,
+        name: "Avoid dynamic code evaluation via eval()",
+      }),
+    ).not.toBeInTheDocument();
+
+    resolveCaps(makeCapabilities());
+    await waitFor(() =>
+      expect(screen.getByText(/Runtime 4\/4/i)).toBeInTheDocument(),
+    );
+  });
+
+  it("supports opening a saved scan from initial screen, master-detail inspection, filtering, verification, and Deep Review tab", async () => {
     const saveSecurityReviewState = vi.fn(async () => undefined);
     const service = makeService({
       listSecurityScans: vi.fn(async () => [makeCompletedScan()]),
@@ -161,6 +201,10 @@ describe("SecurityScreen", () => {
         project={sampleProject}
         browserPreview={false}
       />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Open latest report/i }),
     );
 
     expect(
@@ -204,6 +248,11 @@ describe("SecurityScreen", () => {
     expect(
       screen.getByRole("button", { name: /Approve & run Deep Review/i }),
     ).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /← Initial/i }));
+    expect(
+      await screen.findByText(/Ready to scan laplace-demo/i),
+    ).toBeInTheDocument();
   });
 
   it("focuses newly persisted failed scan without duplicate error cards and disables diff scopes when git is incomplete", async () => {
@@ -244,7 +293,7 @@ describe("SecurityScreen", () => {
     expect(screen.getByRole("button", { name: /03.*PR diff/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /04.*Commit/i })).toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: /Run scan/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: /Run scan/i })[0]);
 
     expect(await screen.findByText(/Full project scan failed/i)).toBeVisible();
     expect(screen.getAllByText("Snapshot failed cleanly.")).toHaveLength(1);
@@ -279,6 +328,9 @@ describe("SecurityScreen", () => {
       />,
     );
 
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Open latest report/i }),
+    );
     const searchInput = await screen.findByPlaceholderText(
       /Filter by file, rule, CVE, or package/i,
     );
