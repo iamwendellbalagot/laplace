@@ -18,8 +18,10 @@ import {
 } from "../compare/comparison-helpers";
 import type { DiffHunk } from "./diff-hunks";
 import { impactRoleLabel } from "./diff-hunks";
-import type { DiffLensFinding } from "./diff-lens";
+import type { DiffLensFinding, DiffLensRisk } from "./diff-lens";
+import { diffLensKey } from "./diff-lens";
 import type { DiffLensEntry } from "./diff-lens-runner";
+import type { BatchLensProgress } from "./ReviewHeaderBar";
 import { formatRelativeAge, lookupBlameForLine } from "./review-domain";
 
 export type ReviewInspectorTab = "lens" | "notes" | "verify";
@@ -34,6 +36,10 @@ export function ReviewInspectorDock({
   activeHunk,
   lensEntry,
   lensStale,
+  allLensEntries,
+  batchLensProgress,
+  allFiles,
+  onSelectFile,
   impactReport,
   activeFileImpact,
   isArchiveMode,
@@ -84,6 +90,10 @@ export function ReviewInspectorDock({
   activeHunk?: DiffHunk;
   lensEntry?: DiffLensEntry;
   lensStale: boolean;
+  allLensEntries?: Record<string, DiffLensEntry>;
+  batchLensProgress?: BatchLensProgress | null;
+  allFiles?: Array<{ path: string }>;
+  onSelectFile?: (path: string) => void;
   impactReport?: WorkspaceImpactReport;
   activeFileImpact?: ImpactFileAnalysis;
   isArchiveMode: boolean;
@@ -149,6 +159,54 @@ export function ReviewInspectorDock({
     [lensResult],
   );
 
+  const commitRollup = useMemo(() => {
+    if (!allLensEntries || !allFiles || allFiles.length === 0) return null;
+    let scanned = 0;
+    let errors = 0;
+    let totalFindings = 0;
+    let highestRisk: DiffLensRisk = "low";
+    const fileEntries: Array<{
+      path: string;
+      entry: DiffLensEntry;
+      risk: DiffLensRisk;
+    }> = [];
+
+    for (const file of allFiles) {
+      const key = diffLensKey(projectId, file.path);
+      const entry = allLensEntries[key];
+      if (!entry) continue;
+      if (entry.status === "ready" && entry.result) {
+        scanned++;
+        const r = entry.result.overallRisk;
+        if (r === "high") highestRisk = "high";
+        else if (r === "medium" && highestRisk !== "high")
+          highestRisk = "medium";
+        const findingsCount = entry.result.hunks.reduce(
+          (sum, h) => sum + h.findings.length,
+          0,
+        );
+        totalFindings += findingsCount;
+        fileEntries.push({ path: file.path, entry, risk: r });
+      } else if (entry.status === "error") {
+        errors++;
+        fileEntries.push({ path: file.path, entry, risk: "low" });
+      }
+    }
+
+    if (scanned === 0 && errors === 0 && !batchLensProgress?.running) {
+      return null;
+    }
+
+    return {
+      scanned,
+      errors,
+      total: allFiles.length,
+      highestRisk,
+      totalFindings,
+      fileEntries,
+    };
+  }, [allFiles, allLensEntries, batchLensProgress?.running, projectId]);
+
   const visibleComments = useMemo(
     () =>
       notesFilter === "open"
@@ -191,8 +249,10 @@ export function ReviewInspectorDock({
           onClick={() => onTabChange("lens")}
         >
           <span>01 Lens</span>
-          {totalLensFindings > 0 && (
-            <span className="rev-tab-badge is-warn">{totalLensFindings}</span>
+          {(commitRollup?.totalFindings ?? totalLensFindings) > 0 && (
+            <span className="rev-tab-badge is-warn">
+              {commitRollup?.totalFindings ?? totalLensFindings}
+            </span>
           )}
         </button>
         <button
@@ -267,12 +327,83 @@ export function ReviewInspectorDock({
               )}
             </section>
 
+            {commitRollup && (
+              <section
+                className="rev-panel-card rev-lens-rollup-card"
+                aria-label="Commit Gen-Lens audit rollup"
+              >
+                <div className="rev-panel-head">
+                  <span className="rev-kicker">COMMIT GEN-LENS ROLLUP</span>
+                  {commitRollup.scanned > 0 && (
+                    <span
+                      className={`rev-risk-pill is-${commitRollup.highestRisk}`}
+                    >
+                      {commitRollup.highestRisk.toUpperCase()} RISK
+                    </span>
+                  )}
+                </div>
+                <div className="rev-rollup-metrics">
+                  <div className="rev-rollup-stat">
+                    <span className="rev-stat-value">
+                      {commitRollup.scanned}/{commitRollup.total}
+                    </span>
+                    <span className="rev-stat-label">Files Audited</span>
+                  </div>
+                  <div className="rev-rollup-stat">
+                    <span className="rev-stat-value">
+                      {commitRollup.totalFindings}
+                    </span>
+                    <span className="rev-stat-label">Risk Flags</span>
+                  </div>
+                  {commitRollup.errors > 0 && (
+                    <div className="rev-rollup-stat is-warn">
+                      <span className="rev-stat-value">
+                        {commitRollup.errors}
+                      </span>
+                      <span className="rev-stat-label">Errors</span>
+                    </div>
+                  )}
+                </div>
+                {commitRollup.fileEntries.length > 0 && (
+                  <div className="rev-rollup-files">
+                    {commitRollup.fileEntries.map(({ path, entry, risk }) => {
+                      const isSelected = path === selectedFile;
+                      const base = path.split("/").at(-1) || path;
+                      return (
+                        <button
+                          key={path}
+                          type="button"
+                          className={`rev-rollup-file-chip${isSelected ? " is-active" : ""}`}
+                          onClick={() => onSelectFile?.(path)}
+                          title={path}
+                        >
+                          <span
+                            className={`rev-file-lens-dot is-${entry.status === "error" ? "error" : risk}`}
+                          />
+                          <span className="rev-rollup-file-name">{base}</span>
+                          {entry.result && (
+                            <span className={`rev-kind-tag is-${risk}`}>
+                              {risk.toUpperCase()}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
             <section
               className="rev-panel-card"
               aria-label="Generative diff lens"
             >
               <div className="rev-panel-head">
-                <span className="rev-kicker">GEN-LENS // AI DIFF AUDIT</span>
+                <span className="rev-kicker">
+                  {selectedFile
+                    ? `FILE LENS // ${selectedFile.split("/").at(-1) || selectedFile}`
+                    : "GEN-LENS // AI DIFF AUDIT"}
+                </span>
                 {lensResult && (
                   <span
                     className={`rev-risk-pill is-${lensResult.overallRisk}`}
@@ -281,12 +412,6 @@ export function ReviewInspectorDock({
                   </span>
                 )}
               </div>
-
-              {lensEntry?.error && (
-                <p className="inline-error" role="alert">
-                  {lensEntry.error.message}
-                </p>
-              )}
 
               {lensEntry?.status === "running" ? (
                 <div className="rev-lens-running">
@@ -299,6 +424,24 @@ export function ReviewInspectorDock({
                     onClick={onCancelDiffLens}
                   >
                     Cancel scan
+                  </button>
+                </div>
+              ) : lensEntry?.status === "error" ? (
+                <div className="rev-lens-error-box" role="alert">
+                  <p className="inline-error">
+                    {lensEntry.error?.message || "Gen-Lens scan failed."}
+                  </p>
+                  <p className="rev-muted-copy">
+                    Ensure an AI model is configured in Rook dock to run
+                    Gen-Lens diff analysis.
+                  </p>
+                  <button
+                    type="button"
+                    className="button button-primary anime-cta-chamfer rev-compact-btn"
+                    disabled={!selectedFile}
+                    onClick={onRunDiffLens}
+                  >
+                    Retry Gen-Lens ↗
                   </button>
                 </div>
               ) : lensResult ? (

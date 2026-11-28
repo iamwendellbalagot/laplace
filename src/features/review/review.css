@@ -649,6 +649,29 @@
   background: var(--green);
 }
 
+.rev-file-lens-dot.is-running {
+  background: var(--cyan);
+  box-shadow: 0 0 6px var(--cyan);
+  animation: rev-lens-pulse 1.2s infinite ease-in-out;
+}
+
+.rev-file-lens-dot.is-error {
+  background: var(--red);
+  box-shadow: 0 0 3px color-mix(in srgb, var(--red) 70%, transparent);
+}
+
+@keyframes rev-lens-pulse {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: rotate(45deg) scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: rotate(45deg) scale(1.15);
+  }
+}
+
 .review-file-badge {
   flex: 0 0 auto;
   padding: 1px 4px;
@@ -1319,10 +1342,99 @@
 
 .rev-lens-body,
 .rev-lens-standby,
-.rev-lens-running {
+.rev-lens-running,
+.rev-lens-error-box {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.rev-lens-error-box {
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--red) 35%, var(--border));
+  border-left: 3px solid var(--red);
+  background: color-mix(in srgb, var(--red) 7%, var(--surface));
+  border-radius: 2px;
+}
+
+.rev-lens-rollup-card {
+  border-left: 2px solid var(--cyan);
+}
+
+.rev-rollup-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.rev-rollup-stat {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--canvas);
+  border-radius: 2px;
+}
+
+.rev-rollup-stat.is-warn {
+  border-color: color-mix(in srgb, var(--amber) 40%, var(--border));
+}
+
+.rev-rollup-stat .rev-stat-value {
+  font: 700 13px/1.2 var(--mono);
+  color: var(--text);
+}
+
+.rev-rollup-stat .rev-stat-label {
+  font: 9px/1.2 var(--mono);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  margin-top: 2px;
+}
+
+.rev-rollup-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.rev-rollup-file-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 2px;
+  color: var(--text);
+  font: 11px var(--mono);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.rev-rollup-file-chip:hover {
+  border-color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 8%, var(--surface));
+}
+
+.rev-rollup-file-chip.is-active {
+  border-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 12%, var(--surface));
+}
+
+.rev-rollup-file-name {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rev-lens-summary,

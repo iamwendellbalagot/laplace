@@ -6,6 +6,7 @@ import {
   buildDiffLensPrompt,
   diffLensKey,
   parseDiffLensResponse,
+  validateDiffLensModel,
 } from "./diff-lens";
 import {
   cancelAllDiffLens,
@@ -159,5 +160,86 @@ describe("diff-lens", () => {
     cancelAllDiffLens(mockService);
 
     expect(useDiffLensStore.getState().entries[key]?.status).toBe("idle");
+  });
+
+  it("gracefully handles thinking blocks, trailing commas, and fallback prose", () => {
+    const hunks = computeDiffHunks("let a = 1;\n", "let a = 99;\n");
+
+    // Case A: <think> tags + trailing commas
+    const outputWithThink = `
+<think>
+Examining arithmetic changes in a.ts.
+The variable a was bumped from 1 to 99.
+</think>
+\`\`\`json
+{
+  "summary": "Updated a to 99.",
+  "overallRisk": "medium",
+  "hunks": [
+    {
+      "hunkIndex": 1,
+      "intent": "Increases value.",
+      "risk": "medium",
+      "findings": [],
+    },
+  ],
+}
+\`\`\`
+`;
+    const parsedA = parseDiffLensResponse({
+      rawText: outputWithThink,
+      filePath: "src/a.ts",
+      digest: "dig-1",
+      modelName: "Claude 3.7",
+      hunks,
+      truncated: false,
+    });
+    expect(parsedA.summary).toBe("Updated a to 99.");
+    expect(parsedA.overallRisk).toBe("medium");
+    expect(parsedA.hunks).toHaveLength(1);
+    expect(parsedA.hunks[0].hunkIndex).toBe(0);
+
+    // Case B: Raw conversational text (no JSON at all)
+    const proseOutput =
+      "I inspected the diff and noticed a potential high risk issue in calculating value.";
+    const parsedB = parseDiffLensResponse({
+      rawText: proseOutput,
+      filePath: "src/a.ts",
+      digest: "dig-1",
+      modelName: "Ollama",
+      hunks,
+      truncated: false,
+    });
+    expect(parsedB.overallRisk).toBe("high");
+    expect(parsedB.summary).toContain("inspected the diff");
+    expect(parsedB.hunks).toHaveLength(1);
+  });
+
+  it("validates model preflight reporting Gen-Lens specific messages", () => {
+    const noModel = validateDiffLensModel(null, []);
+    expect(noModel?.kind).toBe("no_model");
+    expect(noModel?.message).toContain("Gen-Lens");
+
+    const unconfigured = validateDiffLensModel(
+      {
+        id: "claude-3-7-sonnet",
+        name: "Claude 3.7 Sonnet",
+        provider: "anthropic",
+        configured: false,
+      },
+      [
+        {
+          id: "anthropic",
+          name: "Anthropic",
+          source: "provider",
+          authMethods: [],
+          configured: false,
+          missingEnvironmentVariables: ["ANTHROPIC_API_KEY"],
+        },
+      ],
+    );
+    expect(unconfigured?.kind).toBe("provider_unconfigured");
+    expect(unconfigured?.message).toContain("Gen-Lens");
+    expect(unconfigured?.message).toContain("ANTHROPIC_API_KEY");
   });
 });

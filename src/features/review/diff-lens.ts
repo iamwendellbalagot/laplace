@@ -3,10 +3,7 @@ import type {
   RookModel,
   RookProvider,
 } from "../../services/contracts";
-import {
-  checkRookModelAvailability,
-  type FileXRayError,
-} from "../editor/file-xray";
+import type { FileXRayError } from "../editor/file-xray";
 import type { DiffHunk } from "./diff-hunks";
 
 export type DiffLensRisk = "low" | "medium" | "high";
@@ -62,7 +59,28 @@ export function validateDiffLensModel(
   currentModel: RookModel | null,
   providers: RookProvider[],
 ): FileXRayError | null {
-  return checkRookModelAvailability(currentModel, providers);
+  if (!currentModel) {
+    return {
+      kind: "no_model",
+      message:
+        "No Rook model is selected. Choose and configure a model in Rook to run Gen-Lens.",
+    };
+  }
+  const provider = providers.find((item) => item.id === currentModel.provider);
+  if (currentModel.configured === false || provider?.configured === false) {
+    const providerLabel = provider?.name ?? currentModel.provider;
+    const missingEnv = provider?.missingEnvironmentVariables ?? [];
+    const detail =
+      missingEnv.length > 0
+        ? `Set ${missingEnv.join(", ")} in your environment or sign in to ${providerLabel} in Rook before running Gen-Lens.`
+        : `Sign in to ${providerLabel} in Rook before running Gen-Lens with ${currentModel.name}.`;
+    return {
+      kind: "provider_unconfigured",
+      providerName: providerLabel,
+      message: detail,
+    };
+  }
+  return null;
 }
 
 export function buildDiffLensPrompt(options: {
@@ -139,16 +157,19 @@ export function buildDiffLensPrompt(options: {
   return { prompt, truncated, includedHunks: sections.length };
 }
 
-function stripJsonFences(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) return fenced[1].trim();
-  const firstBrace = trimmed.indexOf("{");
-  const lastBrace = trimmed.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return trimmed.slice(firstBrace, lastBrace + 1);
+function cleanJsonCandidate(raw: string): string {
+  let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    text = fenced[1].trim();
   }
-  return trimmed;
+  const firstBrace = text.indexOf("{");
+  const lastBrace = text.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    text = text.slice(firstBrace, lastBrace + 1);
+  }
+  text = text.replace(/,\s*([}\]])/g, "$1");
+  return text;
 }
 
 export function parseDiffLensResponse(options: {
@@ -160,11 +181,46 @@ export function parseDiffLensResponse(options: {
   truncated: boolean;
 }): DiffLensResult {
   const { rawText, filePath, digest, modelName, hunks, truncated } = options;
-  const parsed = JSON.parse(stripJsonFences(rawText)) as {
+  let parsed: {
     summary?: unknown;
     overallRisk?: unknown;
     hunks?: unknown[];
-  };
+  } = {};
+
+  try {
+    const cleaned = cleanJsonCandidate(rawText);
+    parsed = JSON.parse(cleaned) as typeof parsed;
+  } catch {
+    const cleanText = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    const firstLine =
+      cleanText
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)[0] || "Diff review complete.";
+    const detectedRisk: DiffLensRisk = /\b(?:high|critical|severe)\b/i.test(
+      cleanText,
+    )
+      ? "high"
+      : /\b(?:medium|moderate)\b/i.test(cleanText)
+        ? "medium"
+        : "low";
+    return {
+      filePath,
+      digest,
+      modelName,
+      summary:
+        cleanText.length > 280 ? `${cleanText.slice(0, 277)}…` : firstLine,
+      overallRisk: detectedRisk,
+      hunks: hunks.map((hunk) => ({
+        hunkIndex: hunk.index,
+        intent: cleanText.slice(0, 120) || "Updated hunk slice.",
+        risk: detectedRisk,
+        findings: [],
+      })),
+      truncated,
+      createdAt: Date.now(),
+    };
+  }
 
   const summary =
     typeof parsed.summary === "string" && parsed.summary.trim()
@@ -180,14 +236,25 @@ export function parseDiffLensResponse(options: {
   const rawHunks = Array.isArray(parsed.hunks) ? parsed.hunks : [];
   const parsedHunks: DiffLensHunkNote[] = [];
 
-  for (const item of rawHunks) {
+  for (let i = 0; i < rawHunks.length; i++) {
+    const item = rawHunks[i];
     if (typeof item !== "object" || item === null) continue;
     const rec = item as Record<string, unknown>;
-    const idx =
+    let idx =
       typeof rec.hunkIndex === "number" && Number.isInteger(rec.hunkIndex)
         ? rec.hunkIndex
-        : -1;
-    if (!validIndices.has(idx)) continue;
+        : typeof rec.hunkIndex === "string" && /^\d+$/.test(rec.hunkIndex)
+          ? parseInt(rec.hunkIndex, 10)
+          : -1;
+    if (!validIndices.has(idx)) {
+      if (validIndices.has(idx - 1)) {
+        idx = idx - 1;
+      } else if (hunks[i] !== undefined) {
+        idx = hunks[i].index;
+      } else {
+        continue;
+      }
+    }
     const matchingHunk = hunks.find((h) => h.index === idx);
     const fallbackLine = Math.max(
       1,
@@ -203,8 +270,8 @@ export function parseDiffLensResponse(options: {
         : "low";
     const rawFindings = Array.isArray(rec.findings) ? rec.findings : [];
     const findings: DiffLensFinding[] = [];
-    for (let i = 0; i < Math.min(rawFindings.length, 4); i++) {
-      const f = rawFindings[i];
+    for (let fIdx = 0; fIdx < Math.min(rawFindings.length, 4); fIdx++) {
+      const f = rawFindings[fIdx];
       if (typeof f !== "object" || f === null) continue;
       const fRec = f as Record<string, unknown>;
       const kind: DiffLensFindingKind =
@@ -228,7 +295,7 @@ export function parseDiffLensResponse(options: {
           : title;
       const suggestedAction = fRec.suggestedAction === "fix" ? "fix" : "note";
       findings.push({
-        id: `lens:${idx}:${i}:${line}`,
+        id: `lens:${idx}:${fIdx}:${line}`,
         kind,
         line,
         title,
@@ -237,6 +304,17 @@ export function parseDiffLensResponse(options: {
       });
     }
     parsedHunks.push({ hunkIndex: idx, intent, risk, findings });
+  }
+
+  if (parsedHunks.length === 0 && hunks.length > 0) {
+    for (const hunk of hunks) {
+      parsedHunks.push({
+        hunkIndex: hunk.index,
+        intent: summary,
+        risk: overallRisk,
+        findings: [],
+      });
+    }
   }
 
   return {

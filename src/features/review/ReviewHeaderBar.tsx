@@ -15,6 +15,8 @@ export interface ReviewBatchLensProgress {
   currentFile?: string;
 }
 
+export type BatchLensProgress = ReviewBatchLensProgress;
+
 export function ReviewHeaderBar({
   snapshot,
   scopeMode,

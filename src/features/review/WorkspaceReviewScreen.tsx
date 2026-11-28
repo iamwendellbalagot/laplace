@@ -547,15 +547,11 @@ export function WorkspaceReviewScreen({
   ]);
 
   const hunks = useMemo<DiffHunk[]>(() => {
-    if (
-      diffPair?.kind !== "text" ||
-      diffPair.original === undefined ||
-      diffPair.original === null
-    ) {
+    if (diffPair?.kind !== "text") {
       return [];
     }
     return computeDiffHunks(
-      diffPair.original,
+      diffPair.original ?? "",
       editedContent ?? diffPair.modified ?? "",
     );
   }, [diffPair, editedContent]);
@@ -674,12 +670,8 @@ export function WorkspaceReviewScreen({
             : await service.readGitFileDiffPair(project.id, filePath, {
                 baseline: workingBaseline,
               });
-        if (
-          pair.kind === "text" &&
-          pair.original !== undefined &&
-          pair.original !== null
-        ) {
-          return computeDiffHunks(pair.original, pair.modified ?? "");
+        if (pair.kind === "text") {
+          return computeDiffHunks(pair.original ?? "", pair.modified ?? "");
         }
       } catch {
         return [];
@@ -697,15 +689,21 @@ export function WorkspaceReviewScreen({
     ],
   );
 
-  const handleRunSingleFileDiffLens = useCallback(() => {
-    if (!selectedFile || hunks.length === 0) return;
+  const handleRunSingleFileDiffLens = useCallback(async () => {
+    if (!selectedFile) return;
     setInspectorTab("lens");
+    const targetHunks =
+      hunks.length > 0 ? hunks : await loadHunksForFile(selectedFile);
+    if (targetHunks.length === 0) {
+      setStatusMessage(`No text diff hunks found for "${selectedFile}".`);
+      return;
+    }
     void runDiffLens({
       service,
       projectId: project.id,
       filePath: selectedFile,
       digest: activeDigest || "live",
-      hunks,
+      hunks: targetHunks,
       impact: activeFileImpact,
       baselineLabel: isArchiveMode
         ? (compareRange?.label ?? "Archive compare")
@@ -719,6 +717,7 @@ export function WorkspaceReviewScreen({
     compareRange?.label,
     hunks,
     isArchiveMode,
+    loadHunksForFile,
     project.id,
     selectedFile,
     service,
@@ -736,6 +735,10 @@ export function WorkspaceReviewScreen({
         ].filter((f): f is ReviewListFile => Boolean(f))
       : rawVisibleFiles;
 
+    if (!selectedFile && targetFiles[0]) {
+      setSelectedFile(targetFiles[0].path);
+    }
+
     batchCancelledRef.current = false;
     setBatchLensProgress({
       running: true,
@@ -749,6 +752,10 @@ export function WorkspaceReviewScreen({
       : workingBaseline === "last_review"
         ? "Since checkpoint"
         : "Working tree vs HEAD";
+
+    let succeeded = 0;
+    let failed = 0;
+    let lastErrorMessage = "";
 
     try {
       for (let i = 0; i < targetFiles.length; i++) {
@@ -774,13 +781,44 @@ export function WorkspaceReviewScreen({
               impact: fileAnalysisByPath.get(file.path),
               baselineLabel,
             });
+            const key = diffLensKey(project.id, file.path);
+            const entry = useDiffLensStore.getState().entries[key];
+            if (entry?.status === "ready") {
+              succeeded++;
+            } else if (entry?.status === "error") {
+              failed++;
+              if (entry.error?.message) {
+                lastErrorMessage = entry.error.message;
+              }
+            }
           }
-        } catch {
-          // Continue scanning next files even if one fails
+        } catch (err) {
+          failed++;
+          if (err instanceof Error) {
+            lastErrorMessage = err.message;
+          }
         }
       }
     } finally {
       setBatchLensProgress(null);
+    }
+
+    if (!batchCancelledRef.current) {
+      if (succeeded > 0) {
+        setStatusMessage(
+          `Gen-Lens complete: ${succeeded} file(s) audited${failed > 0 ? ` (${failed} skipped or failed)` : ""}.`,
+        );
+      } else if (failed > 0) {
+        setStatusMessage(
+          lastErrorMessage
+            ? `Gen-Lens: ${lastErrorMessage}`
+            : "Gen-Lens scan failed. Check Rook model configuration.",
+        );
+      } else {
+        setStatusMessage(
+          "No text diff hunks were found to scan with Gen-Lens.",
+        );
+      }
     }
   }, [
     activeDigest,
@@ -1601,9 +1639,9 @@ export function WorkspaceReviewScreen({
                         const checked = selectedPaths.includes(file.path);
                         const active = selectedFile === file.path;
                         const fileImpact = fileAnalysisByPath.get(file.path);
-                        const fileLens =
-                          allLensEntries[diffLensKey(project.id, file.path)]
-                            ?.result;
+                        const fileLensEntry =
+                          allLensEntries[diffLensKey(project.id, file.path)];
+                        const fileLens = fileLensEntry?.result;
                         const cleanPath = file.path.replace(/\/+$/, "");
                         const baseName =
                           cleanPath.split("/").at(-1) || cleanPath;
@@ -1657,12 +1695,25 @@ export function WorkspaceReviewScreen({
                                   {file.removedLines ?? 0}
                                 </span>
                               )}
-                              {fileLens && (
+                              {fileLensEntry?.status === "running" && (
                                 <span
-                                  className={`rev-file-lens-dot is-${fileLens.overallRisk}`}
-                                  title={`Gen-Lens: ${fileLens.overallRisk} risk`}
+                                  className="rev-file-lens-dot is-running"
+                                  title="Gen-Lens: scanning hunks…"
                                 />
                               )}
+                              {fileLensEntry?.status === "error" && (
+                                <span
+                                  className="rev-file-lens-dot is-error"
+                                  title={`Gen-Lens error: ${fileLensEntry.error?.message ?? "Scan failed"}`}
+                                />
+                              )}
+                              {fileLensEntry?.status === "ready" &&
+                                fileLens && (
+                                  <span
+                                    className={`rev-file-lens-dot is-${fileLens.overallRisk}`}
+                                    title={`Gen-Lens: ${fileLens.overallRisk.toUpperCase()} risk · ${fileLens.summary}`}
+                                  />
+                                )}
                             </button>
                           </div>
                         );
@@ -2217,6 +2268,10 @@ export function WorkspaceReviewScreen({
           activeHunk={activeHunk}
           lensEntry={activeLensEntry}
           lensStale={activeLensStale}
+          allLensEntries={allLensEntries}
+          batchLensProgress={batchLensProgress}
+          allFiles={rawVisibleFiles}
+          onSelectFile={setSelectedFile}
           impactReport={impactReport}
           activeFileImpact={activeFileImpact}
           isArchiveMode={isArchiveMode}
