@@ -1649,7 +1649,7 @@ export function RookPanel({
                     <Dialog.Portal>
                       <Dialog.Overlay className="palette-overlay rook-modal-overlay" />
                       <Dialog.Content
-                        className="anime-modal-frame rook-model-dialog"
+                        className="rook-model-dialog"
                         aria-describedby="rook-model-desc"
                       >
                         <svg
@@ -1933,7 +1933,7 @@ export function RookPanel({
                           <Dialog.Portal>
                             <Dialog.Overlay className="palette-overlay rook-setup-overlay" />
                             <Dialog.Content
-                              className="anime-modal-frame is-warning rook-setup-dialog"
+                              className="rook-setup-dialog is-warning"
                               aria-describedby="rook-setup-desc"
                             >
                               <svg

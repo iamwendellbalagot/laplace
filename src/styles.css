@@ -1854,24 +1854,51 @@ kbd,
 .rook-modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 999;
+  z-index: 1000;
   background: rgb(0 0 0 / 68%);
   backdrop-filter: blur(2px);
 }
 
 .rook-model-dialog {
-  position: fixed;
-  z-index: 1000;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: min(760px, calc(100vw - 32px));
-  height: min(600px, 86vh);
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
-  box-sizing: border-box;
+  position: fixed !important;
+  z-index: 1001 !important;
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%) !important;
+  width: min(760px, calc(100vw - 32px)) !important;
+  height: min(600px, 86vh) !important;
+  max-height: min(600px, 86vh) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 0 !important;
+  overflow: visible !important;
+  box-sizing: border-box !important;
+  border: 1px solid color-mix(in srgb, var(--brass) 44%, var(--border)) !important;
+  border-left: 3px solid var(--brass) !important;
+  border-radius: 2px !important;
+  background: color-mix(in srgb, var(--shell) 95%, var(--canvas)) !important;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--brass) 22%, transparent),
+    0 28px 80px rgb(0 0 0 / 65%) !important;
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--brass) 3.5%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--brass) 3.5%, transparent) 1px,
+      transparent 1px
+    ) !important;
+  background-size: 28px 28px !important;
+}
+
+.app-shell[data-theme="light"] .rook-model-dialog {
+  background: var(--surface) !important;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--brass) 18%, transparent),
+    0 20px 56px rgb(15 23 42 / 18%) !important;
 }
 
 .rook-model-head {
@@ -2203,22 +2230,71 @@ kbd,
    ========================================================================== */
 
 .rook-setup-overlay {
-  z-index: 1010;
+  position: fixed;
+  inset: 0;
+  z-index: 1020;
+  background: rgb(0 0 0 / 68%);
+  backdrop-filter: blur(2px);
 }
 
 .rook-setup-dialog {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 1020;
-  width: min(540px, calc(100vw - 32px));
-  max-height: min(580px, 86vh);
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  box-sizing: border-box;
+  position: fixed !important;
+  z-index: 1021 !important;
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%) !important;
+  width: min(540px, calc(100vw - 32px)) !important;
+  max-height: min(580px, 86vh) !important;
+  padding: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: visible !important;
+  box-sizing: border-box !important;
+  border: 1px solid color-mix(in srgb, var(--amber) 48%, var(--border)) !important;
+  border-left: 3px solid var(--amber) !important;
+  border-radius: 2px !important;
+  background: color-mix(in srgb, var(--shell) 95%, var(--canvas)) !important;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--amber) 24%, transparent),
+    0 28px 80px rgb(0 0 0 / 65%) !important;
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--amber) 3.5%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--amber) 3.5%, transparent) 1px,
+      transparent 1px
+    ) !important;
+  background-size: 28px 28px !important;
+}
+
+.app-shell[data-theme="light"] .rook-setup-dialog {
+  background: var(--surface) !important;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--amber) 20%, transparent),
+    0 20px 56px rgb(15 23 42 / 18%) !important;
+}
+
+.rook-setup-dialog .anime-modal-reticles {
+  stroke: color-mix(in srgb, var(--amber) 70%, transparent);
+}
+
+.rook-auto-approve-modal {
+  position: fixed !important;
+  z-index: 1001 !important;
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%) !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--text) !important;
+  max-width: calc(100vw - 32px) !important;
+  max-height: calc(100vh - 48px) !important;
+  overflow: visible !important;
 }
 
 .rook-setup-body {
