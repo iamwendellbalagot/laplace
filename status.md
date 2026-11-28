@@ -1,5 +1,12 @@
 # Status
 
+- Completed: Centered and aligned titlebar navigation icons and brand mark (`src/App.tsx`, `src/styles.css`):
+  - Added dedicated 14x14 `<svg>` audit check icon for Code Quality in `headerNavIcon` (was falling back to unaligned unicode text character `▦`).
+  - Added `.system-nav-icon-wrap` wrapper to standardize 14x14 flex centering and isolate vector icons from adjacent absolute badge elements.
+  - Normalized Home brand mark to 14x14 (`object-fit: contain; flex: 0 0 14px`) matching the exact pixel box of sibling navigation icons.
+  - Aligned `.system-nav-separator` and set strict `display: inline-flex; align-items: center; justify-content: center; line-height: 1;` on nav buttons.
+  - Verified with `npx tsc --noEmit`, `npx prettier --write`, `npx vitest run src/features/shell/workbench-keep-alive.test.ts src/features/tools/tools-helpers.test.ts src/features/tools/skill-drafter.test.ts src/features/review/review-domain.test.ts src/features/quality/quality-domain.test.ts` (5 files, 20 passed), `npx vite build` (1431 modules), and `git diff --check`.
+
 - Completed: Multi-Workbench Keep-Alive & Session State Preservation (`src/App.tsx`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/quality/QualityScreen.tsx`, `src/features/tools/ToolsScreen.tsx`, `src/styles.css`, `src/features/shell/workbench-keep-alive.test.ts`, `tests/ui/App.test.tsx`):
   - **Multi-Workbench Keep-Alive Architecture**: Replaced editor-only persistence (`keepEditorMounted`) with lazy-activated persistent DOM hosts (`.workbench-persistent-host`) for the core project workbenches (`editor`, `changes` [Review], `quality` [Code Quality], `tools` [Tools & Capabilities]).
   - **Zero-Latency Tab Switching**: Workbenches mount on first visit during the project session and remain mounted in hidden containers (`display: none !important`), preserving form inputs, diff selections, staged files, commit message drafts, filters, scroll positions, and live Rook streams across tab transitions.

@@ -289,6 +289,7 @@ kbd,
   flex: 0 0 1px;
   margin: 0 2px;
   background: var(--border);
+  align-self: center;
 }
 .system-nav {
   display: inline-flex;
@@ -296,8 +297,37 @@ kbd,
   align-items: center;
   gap: 4px;
 }
-.system-nav-button {
+.system-nav-button,
+.system-home-button {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+.system-nav-icon-wrap {
+  display: flex;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.system-nav-icon-wrap svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+.system-nav-fallback-symbol {
+  display: flex;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  font: 500 12px/1 var(--mono);
+  text-align: center;
 }
 .system-nav-badge {
   position: absolute;
@@ -398,10 +428,10 @@ kbd,
 
 .system-brand-mark {
   display: block;
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   margin: 0;
-  flex: 0 0 auto;
+  flex: 0 0 14px;
   object-fit: contain;
   pointer-events: none;
   user-select: none;

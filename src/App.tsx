@@ -270,6 +270,33 @@ function headerNavIcon(id: PageId, fallbackSymbol: string) {
           />
         </svg>
       );
+    case "quality":
+      return (
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect
+            x="2.5"
+            y="2.5"
+            width="11"
+            height="11"
+            rx="1.75"
+            stroke="currentColor"
+            strokeWidth="1.35"
+          />
+          <path
+            d="m5.25 8.25 1.9 1.9 3.6-3.8"
+            stroke="currentColor"
+            strokeWidth="1.35"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
     case "settings":
       return (
         <svg
@@ -295,7 +322,11 @@ function headerNavIcon(id: PageId, fallbackSymbol: string) {
         </svg>
       );
     default:
-      return <span aria-hidden="true">{fallbackSymbol}</span>;
+      return (
+        <span className="system-nav-fallback-symbol" aria-hidden="true">
+          {fallbackSymbol}
+        </span>
+      );
   }
 }
 
@@ -4309,14 +4340,15 @@ export function App({ service, browserPreview = false }: AppProps) {
             title={activeProject ? `${activeProject.name} — Home` : "Home"}
             onClick={() => navigateTracked("home")}
           >
-            <img
-              className="system-brand-mark"
-              src={laplaceLogo}
-              alt=""
-              width={16}
-              height={16}
-              aria-hidden="true"
-            />
+            <span className="system-nav-icon-wrap" aria-hidden="true">
+              <img
+                className="system-brand-mark"
+                src={laplaceLogo}
+                alt=""
+                width={14}
+                height={14}
+              />
+            </span>
           </button>
           <span className="system-nav-separator" aria-hidden="true" />
           <nav className="system-nav" aria-label="Primary navigation">
@@ -4330,7 +4362,9 @@ export function App({ service, browserPreview = false }: AppProps) {
                 title={item.label}
                 onClick={() => navigateTracked(item.id)}
               >
-                {headerNavIcon(item.id, item.symbol)}
+                <span className="system-nav-icon-wrap" aria-hidden="true">
+                  {headerNavIcon(item.id, item.symbol)}
+                </span>
                 {item.id === "changes" && dirtyTotal > 0 && (
                   <span
                     className="system-nav-badge"
