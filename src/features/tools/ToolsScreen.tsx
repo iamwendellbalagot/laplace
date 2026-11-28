@@ -344,7 +344,7 @@ export function ToolsScreen({
           </span>
           <div className="tools-command-title">
             <span className="tools-code">ARM-04 // CAPABILITY HANGAR</span>
-            <h1 id="screen-title">Tools &amp; capabilities</h1>
+            <h1 id="screen-title">Arsenal &amp; capabilities</h1>
           </div>
           <dl className="tools-telemetry" aria-label="Capability telemetry">
             <div>

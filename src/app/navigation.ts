@@ -18,9 +18,9 @@ export const navigationItems: NavigationItem[] = [
   },
   {
     id: "changes",
-    label: "Review",
+    label: "Delta",
     description: "Diff, verify, and commit working changes",
-    symbol: "▤",
+    symbol: "Δ",
     available: true,
   },
   {
@@ -32,21 +32,21 @@ export const navigationItems: NavigationItem[] = [
   },
   {
     id: "tools",
-    label: "Tools",
+    label: "Arsenal",
     description: "Skills and MCP capabilities",
     symbol: "⊕",
     available: true,
   },
   {
     id: "security",
-    label: "Security",
+    label: "Defense",
     description: "Evidence-based vulnerability review",
     symbol: "⛨",
     available: true,
   },
   {
     id: "quality",
-    label: "Code Quality",
+    label: "Integrity",
     description: "Local checks and actionable issues",
     symbol: "▦",
     available: true,
@@ -63,12 +63,12 @@ export const navigationItems: NavigationItem[] = [
 export const screenTitles: Record<PageId, string> = {
   home: "Project Pulse",
   editor: "Workspace",
-  changes: "Review",
+  changes: "Delta",
   context: "System Map",
   verify: "Verification",
-  security: "Security",
-  quality: "Code Quality",
+  security: "Defense",
+  quality: "Integrity",
   rook: "Rook",
-  tools: "Skills & MCP",
+  tools: "Arsenal",
   settings: "Settings",
 };

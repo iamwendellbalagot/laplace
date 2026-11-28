@@ -1000,10 +1000,10 @@ export function QualityScreen({
           <span className="eyebrow">
             {browserPreview ? "DESKTOP RUNTIME" : "SYS-QL // STANDBY"}
           </span>
-          <h1 className="qs-title">Code Quality</h1>
+          <h1 className="qs-title">Integrity</h1>
           <p>
             {browserPreview
-              ? "Code Quality runs local language analyzers and is available in the Laplace desktop app."
+              ? "Integrity runs local language analyzers and is available in the Laplace desktop app."
               : "Discover defects across 12 language ecosystems, verify fixes cleanly with Rook, and inspect coverage without managing servers."}
           </p>
           {!browserPreview && (
@@ -1062,13 +1062,13 @@ export function QualityScreen({
         : "DISCOVERING SAVED WORKSPACE INPUTS & SUBPROJECT ROOTS…";
 
   return (
-    <section className="qs-page" aria-label="Code Quality">
+    <section className="qs-page" aria-label="Integrity">
       <header className="qs-command-bar">
         <div className="qs-command-main">
           <div className="qs-brand">
             <div className="qs-brand-row">
               <span className="eyebrow">
-                {project.name} // CODE QUALITY CONSOLE
+                {project.name} // INTEGRITY CONSOLE
                 {capabilities?.roots && capabilities.roots.length > 1
                   ? ` · ${capabilities.roots.length} ROOTS`
                   : ""}
@@ -1089,7 +1089,7 @@ export function QualityScreen({
                 </span>
               )}
             </div>
-            <h1 className="qs-title">Code Quality</h1>
+            <h1 className="qs-title">Integrity</h1>
           </div>
 
           <div
@@ -1406,7 +1406,7 @@ export function QualityScreen({
         </div>
       )}
 
-      <nav className="qs-subtabs" aria-label="Code Quality views">
+      <nav className="qs-subtabs" aria-label="Integrity views">
         <button
           type="button"
           className={`qs-subtab ${subView === "issues" ? "is-active" : ""}`}

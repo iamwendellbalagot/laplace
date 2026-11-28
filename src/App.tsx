@@ -3447,14 +3447,14 @@ export function App({ service, browserPreview = false }: AppProps) {
       items.push(
         {
           id: "open-code-quality",
-          label: "Code Quality: Open Workbench",
+          label: "Integrity: Open Workbench",
           description: "Inspect local analyzer findings and verify fixes",
           category: "action",
           run: () => navigateTracked("quality"),
         },
         {
           id: "quality-cancel-scan",
-          label: "Code Quality: Cancel Running Analysis",
+          label: "Integrity: Cancel Running Analysis",
           description: "Stop any active local quality analyzer processes",
           category: "action",
           run: () => void service.cancelQualityScan(activeProject.id),
@@ -3489,7 +3489,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         },
         {
           id: "open-workspace-review-palette",
-          label: "Review: Inspect Workspace Diff & Blast Radius",
+          label: "Delta: Inspect Workspace Diff & Blast Radius",
           description: "Compare edits against HEAD or checkpoint",
           category: "action",
           run: () => openWorkspaceReview(undefined, "head"),
@@ -3765,7 +3765,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       <section className="content-page" aria-labelledby="screen-title">
         <header className="page-heading">
           <p className="eyebrow">Agent capabilities</p>
-          <h1 id="screen-title">Tools &amp; capabilities</h1>
+          <h1 id="screen-title">Arsenal &amp; capabilities</h1>
         </header>
         <div className="empty-state anime-empty-panel">
           {renderAnimeEmptyEmblem()}
@@ -4357,7 +4357,7 @@ export function App({ service, browserPreview = false }: AppProps) {
                   (qualityScanning ? (
                     <span
                       className="system-nav-badge is-scanning"
-                      aria-label="Quality scanner running"
+                      aria-label="Integrity scanner running"
                     >
                       SCAN
                     </span>
@@ -4371,7 +4371,7 @@ export function App({ service, browserPreview = false }: AppProps) {
                       return count > 0 ? (
                         <span
                           className="system-nav-badge"
-                          aria-label={`${count} open quality findings`}
+                          aria-label={`${count} open integrity findings`}
                         >
                           {count > 99 ? "99+" : count}
                         </span>
@@ -4614,10 +4614,10 @@ export function App({ service, browserPreview = false }: AppProps) {
                 <button
                   type="button"
                   className="statusbar-quality-link"
-                  title="Open Code Quality workbench"
+                  title="Open Integrity workbench"
                   onClick={() => navigateTracked("quality")}
                 >
-                  Quality:{" "}
+                  Integrity:{" "}
                   {latestQuality.stale
                     ? "stale"
                     : `${latestQuality.run.findings.length} open`}

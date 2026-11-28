@@ -336,7 +336,7 @@ export function ProjectPulseHome({
                 type="button"
                 onClick={() => onNavigate("changes")}
               >
-                Review changes{dirtyTotal > 0 ? ` (${dirtyTotal})` : ""}
+                Inspect delta{dirtyTotal > 0 ? ` (${dirtyTotal})` : ""}
                 <kbd className="home-keycap" aria-hidden="true">
                   C
                 </kbd>

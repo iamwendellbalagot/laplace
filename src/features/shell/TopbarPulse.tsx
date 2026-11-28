@@ -107,8 +107,8 @@ export function TopbarPulse({
             className={`pulse-pill pulse-git-pill${dirtyTotal > 0 ? " is-dirty" : ""}`}
             title={
               dirtyTotal > 0
-                ? `Git branch ${branchName}${aheadBehind ? ` (${aheadBehind})` : ""} · ${dirtyTotal} modified — click to open Review`
-                : `Git branch ${branchName}${aheadBehind ? ` (${aheadBehind})` : ""} · clean working tree — click to open Review`
+                ? `Git branch ${branchName}${aheadBehind ? ` (${aheadBehind})` : ""} · ${dirtyTotal} modified — click to open Delta`
+                : `Git branch ${branchName}${aheadBehind ? ` (${aheadBehind})` : ""} · clean working tree — click to open Delta`
             }
             onClick={onOpenReview}
           >

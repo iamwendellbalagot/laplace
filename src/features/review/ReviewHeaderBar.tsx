@@ -66,7 +66,7 @@ export function ReviewHeaderBar({
         : "STANDBY";
 
   return (
-    <header className="rev-command-bar" aria-label="Review command header">
+    <header className="rev-command-bar" aria-label="Delta command header">
       <div className="rev-command-main">
         <div className="rev-brand-group">
           <span className="rev-reticle-badge" aria-hidden="true">
@@ -74,7 +74,7 @@ export function ReviewHeaderBar({
           </span>
           <div className="rev-title-stack">
             <div className="rev-title-row">
-              <span className="rev-kicker">REV-01 // DIFF &amp; GEN-LENS</span>
+              <span className="rev-kicker">REV-01 // DELTA &amp; GEN-LENS</span>
               <span className={`rev-status-badge ${beaconTone}`}>
                 <span className="rev-led" aria-hidden="true" />
                 {beaconLabel}
@@ -82,7 +82,7 @@ export function ReviewHeaderBar({
             </div>
             <div className="rev-title-row">
               <h1 id="screen-title" className="rev-title">
-                Review
+                Delta
               </h1>
               {snapshot && (
                 <div className="rev-meta-strip">

@@ -985,7 +985,7 @@ export function SecurityScreen({
           <div className="security-brand">
             <div className="security-brand-row">
               <span className="eyebrow">
-                {project?.name ?? "LOCAL WORKSPACE"} // SECURITY CONSOLE
+                {project?.name ?? "LOCAL WORKSPACE"} // DEFENSE CONSOLE
               </span>
               <span
                 className={`security-status-badge${scannerReady ? " is-ready" : scanning || (loading && !capabilities) ? " is-scanning" : " is-warn"}`}
@@ -996,7 +996,7 @@ export function SecurityScreen({
               </span>
             </div>
             <h1 id="screen-title" className="security-title">
-              Security
+              Defense
             </h1>
           </div>
 
@@ -1198,7 +1198,7 @@ export function SecurityScreen({
           </span>
           <h2>
             {browserPreview
-              ? "Open Security in Laplace Desktop"
+              ? "Open Defense in Laplace Desktop"
               : "Open a project to inspect"}
           </h2>
           <p>
