@@ -1,17 +1,46 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type {
   CapabilitiesSnapshot,
+  CapabilityMcpServerSummary,
+  CapabilitySkillSummary,
+  McpServerUpdateInput,
   ProjectSummary,
+  SaveSkillInput,
   SkillInspectResult,
 } from "../../services/contracts";
+import { BridgePanel } from "./BridgePanel";
+import { McpBusPanel } from "./McpBusPanel";
+import { type ForgeSeed, SkillForge } from "./SkillForge";
+import { SkillReadout } from "./SkillReadout";
+import { ToolsConfirmModal } from "./ToolsConfirmModal";
 import {
+  buildSkillDraftPrompt,
+  buildSkillMarkdown,
+  buildSkillTestPrompt,
   capabilityMonogram,
-  mcpStatePills,
-  parityStatusLabel,
+  filterMcpServers,
+  filterSkills,
+  readFrontmatterField,
+  type ScopeFilter,
+  skillKey,
+  slugifySkill,
+  SKILL_TEMPLATES,
 } from "./tools-helpers";
+import "./tools.css";
 
-type ToolsTab = "skills" | "mcp" | "parity";
+type ToolsTab = "skills" | "mcp" | "bridge";
+
+type PendingDelete =
+  | { kind: "skill"; skill: CapabilitySkillSummary }
+  | { kind: "mcp"; server: CapabilityMcpServerSummary };
+
+const FILTERS: { id: ScopeFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "project", label: "Project" },
+  { id: "global", label: "Global" },
+  { id: "alerts", label: "Alerts" },
+];
 
 function errorText(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message) return error.message;
@@ -26,6 +55,20 @@ function errorText(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function blankSeed(): ForgeSeed {
+  const blank = SKILL_TEMPLATES[SKILL_TEMPLATES.length - 1];
+  return {
+    mode: "new",
+    scope: "global",
+    slug: "",
+    content: buildSkillMarkdown({
+      name: "",
+      description: "",
+      body: blank.body,
+    }),
+  };
+}
+
 export function ToolsScreen({
   service,
   project,
@@ -33,6 +76,8 @@ export function ToolsScreen({
   onTrustWorkspace,
   onOpenRookWorkspace,
   onOpenRookTerminal,
+  onOpenProjectFile,
+  onDraftRookPrompt,
 }: {
   service: AppService;
   project: ProjectSummary;
@@ -40,6 +85,8 @@ export function ToolsScreen({
   onTrustWorkspace: () => Promise<void>;
   onOpenRookWorkspace: () => void;
   onOpenRookTerminal: (command?: string) => void;
+  onOpenProjectFile: (relativePath: string) => void;
+  onDraftRookPrompt: (prompt: string) => void;
 }) {
   const [tab, setTab] = useState<ToolsTab>("skills");
   const [snapshot, setSnapshot] = useState<CapabilitiesSnapshot>();
@@ -48,239 +95,357 @@ export function ToolsScreen({
   const [error, setError] = useState<string>();
   const [statusMessage, setStatusMessage] = useState<string>();
 
+  const [query, setQuery] = useState("");
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
+
   const [selectedSkillKey, setSelectedSkillKey] = useState<string>();
-  const [inspectedSkill, setInspectedSkill] = useState<SkillInspectResult>();
+  const [inspected, setInspected] = useState<SkillInspectResult>();
   const [inspectLoading, setInspectLoading] = useState(false);
+  const [forge, setForge] = useState<ForgeSeed | null>(null);
 
   const [selectedMcpName, setSelectedMcpName] = useState<string>();
-  const [showAddMcp, setShowAddMcp] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newScope, setNewScope] = useState<"global" | "project">("global");
-  const [newTransport, setNewTransport] = useState<"stdio" | "http">("stdio");
-  const [newCommand, setNewCommand] = useState("");
-  const [newArgs, setNewArgs] = useState("");
-  const [newUrl, setNewUrl] = useState("");
+  const [mcpAddSignal, setMcpAddSignal] = useState(0);
+  const [confirmDelete, setConfirmDelete] = useState<PendingDelete | null>(
+    null,
+  );
+
+  const applySnapshot = useCallback((next: CapabilitiesSnapshot) => {
+    setSnapshot(next);
+    setSelectedSkillKey((current) =>
+      current && next.skills.some((s) => skillKey(s) === current)
+        ? current
+        : next.skills[0] && skillKey(next.skills[0]),
+    );
+    setSelectedMcpName((current) =>
+      current && next.mcpServers.some((s) => s.name === current)
+        ? current
+        : next.mcpServers[0]?.name,
+    );
+  }, []);
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
     setError(undefined);
     try {
-      const next = await service.getCapabilitiesSnapshot(project.id);
-      setSnapshot(next);
-      if (next.skills.length > 0) {
-        setSelectedSkillKey((current) =>
-          current && next.skills.some((s) => `${s.scope}:${s.name}` === current)
-            ? current
-            : `${next.skills[0].scope}:${next.skills[0].name}`,
-        );
-      } else {
-        setSelectedSkillKey(undefined);
-      }
-      if (next.mcpServers.length > 0) {
-        setSelectedMcpName((current) =>
-          current && next.mcpServers.some((s) => s.name === current)
-            ? current
-            : next.mcpServers[0].name,
-        );
-      } else {
-        setSelectedMcpName(undefined);
-      }
+      applySnapshot(await service.getCapabilitiesSnapshot(project.id));
     } catch (failure) {
       setError(errorText(failure, "Capabilities could not be loaded."));
     } finally {
       setLoading(false);
     }
-  }, [project.id, service]);
+  }, [applySnapshot, project.id, service]);
 
   useEffect(() => {
     void loadSnapshot();
   }, [loadSnapshot, workspaceTrusted]);
 
-  const selectedSkill = snapshot?.skills.find(
-    (s) => `${s.scope}:${s.name}` === selectedSkillKey,
+  /** Runs one mutation; the backend returns the refreshed snapshot. */
+  async function mutate(
+    action: () => Promise<CapabilitiesSnapshot>,
+    success: string,
+    fallback: string,
+  ): Promise<boolean> {
+    setPending(true);
+    setError(undefined);
+    setStatusMessage(undefined);
+    try {
+      applySnapshot(await action());
+      setStatusMessage(success);
+      return true;
+    } catch (failure) {
+      setError(errorText(failure, fallback));
+      return false;
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const skills = snapshot?.skills ?? [];
+  const mcpServers = snapshot?.mcpServers ?? [];
+  const visibleSkills = useMemo(
+    () => filterSkills(skills, query, scopeFilter),
+    [skills, query, scopeFilter],
   );
-  const selectedMcp = snapshot?.mcpServers.find(
-    (s) => s.name === selectedMcpName,
+  const visibleMcp = useMemo(
+    () => filterMcpServers(mcpServers, query, scopeFilter),
+    [mcpServers, query, scopeFilter],
   );
+  const selectedSkill = skills.find((s) => skillKey(s) === selectedSkillKey);
 
   useEffect(() => {
-    setInspectedSkill(undefined);
-  }, [selectedSkillKey]);
-
-  async function handleInspectSkill() {
+    setInspected(undefined);
     if (!selectedSkill) return;
+    let cancelled = false;
     setInspectLoading(true);
-    setError(undefined);
-    try {
-      const result = await service.inspectSkillSource(
+    service
+      .inspectSkillSource(
         project.id,
         selectedSkill.name,
         selectedSkill.scope === "project" ? "project" : "global",
+      )
+      .then((result) => !cancelled && setInspected(result))
+      .catch(
+        (failure) =>
+          !cancelled &&
+          setError(errorText(failure, "SKILL.md could not be inspected.")),
+      )
+      .finally(() => !cancelled && setInspectLoading(false));
+    return () => {
+      cancelled = true;
+    };
+    // Re-read when the file changes on disk (digest) or the selection changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSkillKey, selectedSkill?.digest, project.id, service]);
+
+  function openForge(seed: ForgeSeed) {
+    setTab("skills");
+    setForge(seed);
+    setError(undefined);
+    setStatusMessage(undefined);
+  }
+
+  function editSkill(skill: CapabilitySkillSummary, override: boolean) {
+    if (!inspected || inspected.truncated) return;
+    const folder =
+      skill.baseDir.split(/[\\/]/).pop() ?? slugifySkill(skill.name);
+    openForge({
+      mode: override ? "override" : "edit",
+      scope: override
+        ? "project"
+        : skill.scope === "project"
+          ? "project"
+          : "global",
+      slug: override ? slugifySkill(skill.name) || folder : folder,
+      content: inspected.content,
+    });
+  }
+
+  async function saveSkill(input: SaveSkillInput) {
+    const ok = await mutate(
+      () => service.saveSkill(project.id, input),
+      `Saved ${input.scope === "project" ? ".rook/skills" : "~/.rook/skills"}/${input.slug}${input.publishToAgents ? " and published to ~/.agents/skills" : ""}.`,
+      "Skill could not be saved.",
+    );
+    if (ok) {
+      setForge(null);
+      setSelectedSkillKey(
+        `${input.scope}:${readFrontmatterField(input.content, "name")}`,
       );
-      setInspectedSkill(result);
-    } catch (failure) {
-      setError(errorText(failure, "SKILL.md could not be inspected."));
-    } finally {
-      setInspectLoading(false);
     }
   }
 
-  async function handleToggleMcp(
-    name: string,
-    scope: string,
-    enabled: boolean,
+  async function runConfirmedDelete() {
+    const target = confirmDelete;
+    if (!target) return;
+    const ok =
+      target.kind === "skill"
+        ? await mutate(
+            () =>
+              service.deleteSkill(
+                project.id,
+                target.skill.name,
+                target.skill.scope === "project" ? "project" : "global",
+              ),
+            `Deleted skill "${target.skill.name}".`,
+            "Skill could not be deleted.",
+          )
+        : await mutate(
+            () =>
+              service.updateMcpServerConfig(project.id, {
+                action: "remove",
+                scope: target.server.scope === "project" ? "project" : "global",
+                name: target.server.name,
+              }),
+            `Removed "${target.server.name}" from ${target.server.scope} mcp.json.`,
+            "MCP server could not be removed.",
+          );
+    setConfirmDelete(null);
+    if (ok && target.kind === "skill") setForge(null);
+  }
+
+  function updateMcp(input: McpServerUpdateInput) {
+    const verb =
+      input.action === "toggle"
+        ? input.enabled
+          ? "Enabled"
+          : "Disabled"
+        : input.action === "add"
+          ? "Mounted"
+          : "Updated";
+    return mutate(
+      () => service.updateMcpServerConfig(project.id, input),
+      `${verb} MCP server "${input.name}" in ${input.scope} mcp.json.`,
+      `Could not update MCP server "${input.name}".`,
+    );
+  }
+
+  function importSkill(
+    sourceKind: string,
+    dirName: string,
+    targetScope: "project" | "global",
+    overwrite: boolean,
   ) {
-    setPending(true);
-    setError(undefined);
-    setStatusMessage(undefined);
-    try {
-      const updated = await service.updateMcpServerConfig(project.id, {
-        action: "toggle",
-        scope: scope === "project" ? "project" : "global",
-        name,
-        enabled,
-      });
-      setSnapshot(updated);
-      setStatusMessage(
-        `${enabled ? "Enabled" : "Disabled"} MCP server "${name}" in ${scope} mcp.json.`,
-      );
-    } catch (failure) {
-      setError(errorText(failure, `Could not update MCP server "${name}".`));
-    } finally {
-      setPending(false);
-    }
+    void mutate(
+      () =>
+        service.importExternalSkill(project.id, {
+          sourceKind,
+          dirName,
+          targetScope,
+          overwrite,
+        }),
+      `Copied "${dirName}" into ${targetScope === "project" ? ".rook/skills" : "~/.rook/skills"}.`,
+      "Skill could not be imported.",
+    );
   }
 
-  async function handleAddMcp() {
-    if (!newName.trim()) {
-      setError("Server name is required.");
-      return;
-    }
-    setPending(true);
-    setError(undefined);
-    setStatusMessage(undefined);
-    try {
-      const updated = await service.updateMcpServerConfig(project.id, {
-        action: "add",
-        scope: newScope,
-        name: newName.trim(),
-        transport: newTransport,
-        ...(newTransport === "stdio"
-          ? {
-              command: newCommand.trim(),
-              args: newArgs.trim().split(/\s+/).filter(Boolean),
-            }
-          : { url: newUrl.trim() }),
-      });
-      setSnapshot(updated);
-      setSelectedMcpName(newName.trim());
-      setShowAddMcp(false);
-      setNewName("");
-      setNewCommand("");
-      setNewArgs("");
-      setNewUrl("");
-      setStatusMessage(
-        `Saved "${newName.trim()}" to ${newScope} mcp.json via Rook.`,
-      );
-    } catch (failure) {
-      setError(errorText(failure, "MCP server could not be saved."));
-    } finally {
-      setPending(false);
-    }
-  }
+  const armed = mcpServers.filter((s) => s.enabled).length;
+  const projectSkills = skills.filter((s) => s.scope === "project").length;
+  const live = snapshot?.runtimeSource === "rook_stdio";
+  const pad = (n: number) => String(n).padStart(2, "0");
 
-  async function handleRemoveMcp(name: string, scope: string) {
-    if (!window.confirm(`Remove MCP server "${name}" from ${scope} mcp.json?`))
-      return;
-    setPending(true);
-    setError(undefined);
-    setStatusMessage(undefined);
-    try {
-      const updated = await service.updateMcpServerConfig(project.id, {
-        action: "remove",
-        scope: scope === "project" ? "project" : "global",
-        name,
-      });
-      setSnapshot(updated);
-      setStatusMessage(`Removed "${name}" from ${scope} mcp.json.`);
-    } catch (failure) {
-      setError(errorText(failure, `Could not remove MCP server "${name}".`));
-    } finally {
-      setPending(false);
-    }
-  }
-
-  async function handleAcknowledgeProjectCaps() {
-    setPending(true);
-    setError(undefined);
-    try {
-      const updated = await service.acknowledgeWorkspaceCapabilities(
-        project.id,
-      );
-      setSnapshot(updated);
-      setStatusMessage("Recorded review of current workspace capabilities.");
-    } catch (failure) {
-      setError(errorText(failure, "Could not save capability review."));
-    } finally {
-      setPending(false);
-    }
-  }
+  const filterBar = (
+    <div className="tools-filterbar">
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Search name or description"
+        aria-label="Search capabilities"
+      />
+      <div className="tools-chips" role="group" aria-label="Scope filter">
+        {FILTERS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            className={`tools-chip${scopeFilter === f.id ? " is-active" : ""}`}
+            aria-pressed={scopeFilter === f.id}
+            onClick={() => setScopeFilter(f.id)}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
-    <section className="content-page tools-page" aria-labelledby="screen-title">
-      <header className="tools-header">
-        <div>
-          <span className="eyebrow">Agent capabilities</span>
-          <h1 id="screen-title" className="tools-title">
-            Tools &amp; capabilities
-          </h1>
-          <p className="tools-subtitle">
-            Inspect what Rook can access, where each capability comes from, and
-            what authority it carries. Enabled tools are never a substitute for
-            permission.
-          </p>
+    <section className="tools-page" aria-labelledby="screen-title">
+      <header className="tools-command-bar">
+        <div className="tools-command-main">
+          <span className="tools-reticle" aria-hidden="true">
+            04
+          </span>
+          <div className="tools-command-title">
+            <span className="tools-code">ARM-04 // CAPABILITY HANGAR</span>
+            <h1 id="screen-title">Tools &amp; capabilities</h1>
+          </div>
+          <dl className="tools-telemetry" aria-label="Capability telemetry">
+            <div>
+              <dt>Skills</dt>
+              <dd>
+                {pad(skills.length)}
+                <small> / {pad(projectSkills)} proj</small>
+              </dd>
+            </div>
+            <div>
+              <dt>MCP armed</dt>
+              <dd>
+                {pad(armed)}
+                <small> / {pad(mcpServers.length)}</small>
+              </dd>
+            </div>
+            <div>
+              <dt>Trust</dt>
+              <dd className={workspaceTrusted ? "is-ok" : "is-warn"}>
+                {workspaceTrusted ? "OK" : "OPEN"}
+              </dd>
+            </div>
+            <div>
+              <dt>Runtime</dt>
+              <dd className={live ? "is-ok" : ""}>{live ? "ROOK" : "DISK"}</dd>
+            </div>
+          </dl>
+          <div className="tools-command-actions">
+            <button
+              type="button"
+              className="button button-primary anime-cta-chamfer"
+              onClick={() => openForge(blankSeed())}
+            >
+              + Forge skill
+            </button>
+            <button
+              type="button"
+              className="button button-primary anime-cta-chamfer"
+              onClick={() => {
+                setTab("mcp");
+                setMcpAddSignal((n) => n + 1);
+              }}
+            >
+              + Mount MCP
+            </button>
+          </div>
         </div>
-        <div className="tools-header-actions">
-          <button
-            type="button"
-            className="button button-quiet"
-            onClick={onOpenRookWorkspace}
+        <div className="tools-command-foot">
+          <div
+            className="tools-tabs"
+            role="tablist"
+            aria-label="Capability categories"
           >
-            Open Rook workspace ↗
-          </button>
-          <button
-            type="button"
-            className="button button-quiet"
-            onClick={() => onOpenRookTerminal("rook")}
-          >
-            Rook Terminal ↗
-          </button>
-          <button
-            type="button"
-            className="button button-primary anime-cta-chamfer"
-            onClick={() => {
-              setTab("mcp");
-              setShowAddMcp((open) => !open);
-            }}
-          >
-            + Add MCP server
-          </button>
+            {(
+              [
+                ["skills", "01 Skills", pad(skills.length)],
+                ["mcp", "02 MCP bus", pad(mcpServers.length)],
+                [
+                  "bridge",
+                  "03 Bridge & audit",
+                  pad(snapshot?.externalSkills?.length ?? 0),
+                ],
+              ] as const
+            ).map(([id, label, count]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                className={`tools-tab${tab === id ? " is-active" : ""}`}
+                onClick={() => setTab(id)}
+              >
+                {label} <span>{count}</span>
+              </button>
+            ))}
+          </div>
+          <div className="tools-runtime-meta">
+            <span>
+              {live ? "LIVE ROOK STDIO" : "DISK MODE // EDITS WRITE DIRECTLY"}
+            </span>
+            <button
+              type="button"
+              className="button button-quiet"
+              disabled={loading}
+              onClick={() => void loadSnapshot()}
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              className="button button-quiet"
+              onClick={onOpenRookWorkspace}
+            >
+              Rook ↗
+            </button>
+          </div>
         </div>
       </header>
 
       {snapshot?.unreviewedProjectChanges && (
-        <div
-          className="tools-warning-banner"
-          role="alert"
-          aria-label="Unreviewed workspace capability definitions"
-        >
+        <div className="tools-warning-banner" role="alert">
           <div>
             <strong>
               Workspace defines or modified capabilities (
               {snapshot.changedProjectAreas.join(", ")}).
             </strong>{" "}
-            Review effective configuration below before trusting or activating
-            project-scoped capabilities.
+            Review them before trusting or activating project-scoped
+            capabilities.
           </div>
           <div className="tools-warning-actions">
             {!workspaceTrusted && (
@@ -296,68 +461,19 @@ export function ToolsScreen({
               type="button"
               className="button button-primary anime-cta-chamfer"
               disabled={pending}
-              onClick={() => void handleAcknowledgeProjectCaps()}
+              onClick={() =>
+                void mutate(
+                  () => service.acknowledgeWorkspaceCapabilities(project.id),
+                  "Recorded review of current workspace capabilities.",
+                  "Could not save capability review.",
+                )
+              }
             >
               Mark reviewed
             </button>
           </div>
         </div>
       )}
-
-      <div className="tools-toolbar">
-        <div
-          className="tools-tabs"
-          role="tablist"
-          aria-label="Capability categories"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "skills"}
-            className={`tools-tab${tab === "skills" ? " is-active" : ""}`}
-            onClick={() => setTab("skills")}
-          >
-            Skills{" "}
-            <span>{String(snapshot?.skills.length ?? 0).padStart(2, "0")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "mcp"}
-            className={`tools-tab${tab === "mcp" ? " is-active" : ""}`}
-            onClick={() => setTab("mcp")}
-          >
-            MCP servers{" "}
-            <span>
-              {String(snapshot?.mcpServers.length ?? 0).padStart(2, "0")}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "parity"}
-            className={`tools-tab${tab === "parity" ? " is-active" : ""}`}
-            onClick={() => setTab("parity")}
-          >
-            Providers &amp; Parity
-          </button>
-        </div>
-        <div className="tools-runtime-meta">
-          <span>
-            {snapshot?.runtimeSource === "rook_stdio"
-              ? "LIVE ROOK STDIO / MANAGED BY ROOK"
-              : "READ-ONLY DISK SCAN / OPEN ROOK TO EDIT MCP"}
-          </span>
-          <button
-            type="button"
-            className="button button-quiet"
-            disabled={loading}
-            onClick={() => void loadSnapshot()}
-          >
-            Refresh
-          </button>
-        </div>
-      </div>
 
       {error && (
         <p className="inline-error" role="alert">
@@ -370,539 +486,168 @@ export function ToolsScreen({
         </p>
       )}
 
-      {tab === "skills" && (
-        <div className="tools-grid">
-          <div className="tools-list-column">
-            {loading ? (
-              <p className="tools-empty">Scanning Rook skill directories…</p>
-            ) : (snapshot?.skills.length ?? 0) === 0 ? (
-              <div className="tools-empty-box">
-                <p>No Rook skills discovered in project or global scope.</p>
-                <small>
-                  Project: <code>{snapshot?.skillDirectories.project}</code>
-                  <br />
-                  Global: <code>{snapshot?.skillDirectories.global}</code>
-                </small>
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  onClick={() => onOpenRookTerminal("rook skills list")}
-                >
-                  Manage skills in Rook Terminal ↗
-                </button>
-              </div>
-            ) : (
-              <ul className="tools-row-list">
-                {snapshot!.skills.map((skill) => {
-                  const key = `${skill.scope}:${skill.name}`;
-                  const active = key === selectedSkillKey;
-                  return (
-                    <li key={key}>
-                      <button
-                        type="button"
-                        className={`tools-row${active ? " is-selected" : ""}`}
-                        onClick={() => setSelectedSkillKey(key)}
-                      >
-                        <span className="tools-monogram" aria-hidden="true">
-                          {capabilityMonogram(skill.name)}
-                        </span>
-                        <span className="tools-row-main">
-                          <strong>{skill.name}</strong>
-                          <span className="tools-row-desc">
-                            {skill.description ||
-                              "Skill instructions loaded by Rook from SKILL.md"}
-                          </span>
-                          <span className="tools-row-meta">
-                            {skill.scope === "project" ? "Project" : "Global"} /{" "}
-                            {skill.precedence === "active"
-                              ? "Active precedence"
-                              : "Shadowed by project"}
-                          </span>
-                        </span>
-                        <span
-                          className={`verify-status-pill verify-status-${skill.precedence === "active" ? "passed" : "stale"}`}
-                        >
-                          {skill.precedence}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            <p className="tools-footnote">
-              Skills are discovered from Rook&apos;s managed directories.
-              Inspecting a skill reads <code>SKILL.md</code> as plain text
-              without executing commands.
-            </p>
-          </div>
-
-          <aside className="tools-inspector" aria-label="Skill details">
-            {selectedSkill ? (
-              <>
-                <span className="eyebrow">Skill details</span>
-                <h2>{selectedSkill.name}</h2>
-                <p className="tools-inspector-desc">
-                  {selectedSkill.description ||
-                    "No description in frontmatter."}
-                </p>
-                <dl className="tools-dl">
-                  <div>
-                    <dt>Origin</dt>
-                    <dd>
-                      {selectedSkill.scope === "project"
-                        ? "Project (.rook/skills)"
-                        : "Global (~/.rook/skills)"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Precedence</dt>
-                    <dd>{selectedSkill.precedence}</dd>
-                  </div>
-                  <div>
-                    <dt>Authority</dt>
-                    <dd>Instructions only (policy enforced)</dd>
-                  </div>
-                  <div>
-                    <dt>Digest</dt>
-                    <dd>
-                      <code>{selectedSkill.digest.slice(0, 12) || "—"}</code>
-                    </dd>
-                  </div>
-                </dl>
-                <p className="tools-path-note">
-                  <code>{selectedSkill.skillFilePath}</code>
-                </p>
-                <div className="tools-inspector-actions">
-                  <button
-                    type="button"
-                    className="button button-primary anime-cta-chamfer"
-                    disabled={inspectLoading}
-                    onClick={() => void handleInspectSkill()}
-                  >
-                    {inspectLoading
-                      ? "Reading SKILL.md…"
-                      : "Inspect SKILL.md (read-only)"}
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    onClick={() => onOpenRookTerminal("rook skills list")}
-                  >
-                    Install / Remove in Terminal ↗
-                  </button>
-                </div>
-                {inspectedSkill && (
-                  <div className="tools-skill-preview">
-                    <span className="eyebrow">
-                      Read-only SKILL.md preview
-                      {inspectedSkill.truncated ? " (truncated at 64 KiB)" : ""}
-                    </span>
-                    <pre>{inspectedSkill.content}</pre>
-                  </div>
-                )}
-                <div className="tools-trust-callout">
-                  <span className="eyebrow">Trust boundary</span>
+      <div className="tools-body">
+        {tab === "skills" && (
+          <div className="tools-cockpit">
+            <div className="tools-rail">
+              {filterBar}
+              {loading ? (
+                <p className="tools-empty">Scanning Rook skill directories…</p>
+              ) : visibleSkills.length === 0 ? (
+                <div className="tools-empty-box">
                   <p>
-                    Skill instructions are untrusted text. Denied operations
-                    remain denied even if a skill requests broader access.
+                    {skills.length === 0
+                      ? "No Rook skills discovered in project or global scope."
+                      : "No skills match this filter."}
                   </p>
-                </div>
-              </>
-            ) : (
-              <p className="tools-empty">
-                Select a skill to inspect its origin.
-              </p>
-            )}
-          </aside>
-        </div>
-      )}
-
-      {tab === "mcp" && (
-        <div className="tools-grid">
-          <div className="tools-list-column">
-            {showAddMcp && (
-              <form
-                className="tools-add-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void handleAddMcp();
-                }}
-              >
-                <span className="eyebrow">
-                  Add MCP server (writes mcp.json via Rook)
-                </span>
-                <div className="tools-add-grid">
-                  <label>
-                    Name
-                    <input
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      placeholder="docs"
-                    />
-                  </label>
-                  <label>
-                    Scope
-                    <select
-                      value={newScope}
-                      onChange={(e) =>
-                        setNewScope(e.target.value as "global" | "project")
-                      }
-                    >
-                      <option value="global">
-                        Global (~/.pi/agent/mcp.json)
-                      </option>
-                      <option value="project" disabled={!workspaceTrusted}>
-                        Project (.pi/mcp.json)
-                        {!workspaceTrusted ? " — trust required" : ""}
-                      </option>
-                    </select>
-                  </label>
-                  <label>
-                    Transport
-                    <select
-                      value={newTransport}
-                      onChange={(e) =>
-                        setNewTransport(e.target.value as "stdio" | "http")
-                      }
-                    >
-                      <option value="stdio">stdio (local command)</option>
-                      <option value="http">HTTP(S) URL</option>
-                    </select>
-                  </label>
-                </div>
-                {newTransport === "stdio" ? (
-                  <div className="tools-add-grid">
-                    <label>
-                      Command
-                      <input
-                        value={newCommand}
-                        onChange={(e) => setNewCommand(e.target.value)}
-                        placeholder="npx"
-                      />
-                    </label>
-                    <label>
-                      Arguments
-                      <input
-                        value={newArgs}
-                        onChange={(e) => setNewArgs(e.target.value)}
-                        placeholder="-y @modelcontextprotocol/server-filesystem ."
-                      />
-                    </label>
-                  </div>
-                ) : (
-                  <label>
-                    HTTP(S) endpoint URL (no embedded credentials)
-                    <input
-                      value={newUrl}
-                      onChange={(e) => setNewUrl(e.target.value)}
-                      placeholder="https://example.com/mcp"
-                    />
-                  </label>
-                )}
-                <div className="tools-add-actions">
-                  <button
-                    type="submit"
-                    className="button button-primary anime-cta-chamfer"
-                    disabled={pending}
-                  >
-                    {pending ? "Saving…" : "Save to mcp.json"}
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    onClick={() => setShowAddMcp(false)}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {(snapshot?.mcpErrors.length ?? 0) > 0 && (
-              <ul
-                className="compare-warning-list"
-                aria-label="MCP configuration errors"
-              >
-                {snapshot!.mcpErrors.map((msg) => (
-                  <li key={msg}>{msg}</li>
-                ))}
-              </ul>
-            )}
-
-            {(snapshot?.mcpServers.length ?? 0) === 0 ? (
-              <div className="tools-empty-box">
-                <p>No MCP servers configured in global or project mcp.json.</p>
-                <small>
-                  Global: <code>{snapshot?.mcpConfigPaths.global}</code>
-                  <br />
-                  Project: <code>{snapshot?.mcpConfigPaths.project}</code>
-                </small>
-              </div>
-            ) : (
-              <ul className="tools-row-list">
-                {snapshot!.mcpServers.map((server) => {
-                  const active = server.name === selectedMcpName;
-                  return (
-                    <li key={`${server.scope}:${server.name}`}>
-                      <div
-                        className={`tools-row${active ? " is-selected" : ""}`}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setSelectedMcpName(server.name)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            setSelectedMcpName(server.name);
-                          }
-                        }}
-                      >
-                        <span className="tools-monogram" aria-hidden="true">
-                          {capabilityMonogram(server.name)}
-                        </span>
-                        <span className="tools-row-main">
-                          <strong>{server.name}</strong>
-                          <span className="tools-row-desc">
-                            <code>{server.target}</code>
-                          </span>
-                          <span className="tools-row-meta">
-                            {server.scope === "project" ? "Project" : "Global"}{" "}
-                            / {server.transport} /{" "}
-                            {server.connected ? "Connected" : "Not connected"}
-                          </span>
-                        </span>
-                        <label
-                          className="tools-switch-label"
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          <input
-                            type="checkbox"
-                            role="switch"
-                            aria-label={`Enable ${server.name} in ${server.scope} mcp.json`}
-                            checked={server.configEnabled}
-                            disabled={
-                              pending ||
-                              (server.scope === "project" && !workspaceTrusted)
-                            }
-                            onChange={(event) =>
-                              void handleToggleMcp(
-                                server.name,
-                                server.scope,
-                                event.target.checked,
-                              )
-                            }
-                          />
-                        </label>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            <p className="tools-footnote">
-              Changes write directly to Rook/Pi&apos;s <code>mcp.json</code> via
-              Rook stdio and survive restart. Laplace stdio sessions keep{" "}
-              <code>arbitraryMcp: false</code>; use Rook Terminal to connect and
-              authorize live MCP tools.
-            </p>
-          </div>
-
-          <aside className="tools-inspector" aria-label="MCP server details">
-            {selectedMcp ? (
-              <>
-                <span className="eyebrow">MCP server details</span>
-                <h2>{selectedMcp.name}</h2>
-                <div className="tools-state-pills">
-                  {mcpStatePills(selectedMcp).map((pill) => (
-                    <div key={pill.dimension} className="tools-state-pill-row">
-                      <span>{pill.dimension}</span>
-                      <span
-                        className={`verify-status-pill verify-status-${pill.tone}`}
-                      >
-                        {pill.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                <dl className="tools-dl">
-                  <div>
-                    <dt>Origin</dt>
-                    <dd>{selectedMcp.scope}</dd>
-                  </div>
-                  <div>
-                    <dt>Transport</dt>
-                    <dd>{selectedMcp.transport}</dd>
-                  </div>
-                  <div>
-                    <dt>Target</dt>
-                    <dd>
-                      <code>{selectedMcp.target}</code>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Exposure</dt>
-                    <dd>{selectedMcp.exposure}</dd>
-                  </div>
-                </dl>
-                <p className="tools-path-note">
-                  Source: <code>{selectedMcp.sourcePath}</code>
-                  {selectedMcp.overridePath && (
-                    <>
+                  {skills.length === 0 && (
+                    <small>
+                      Project: <code>{snapshot?.skillDirectories.project}</code>
                       <br />
-                      Project override: <code>{selectedMcp.overridePath}</code>
-                    </>
+                      Global: <code>{snapshot?.skillDirectories.global}</code>
+                    </small>
                   )}
-                </p>
-                {selectedMcp.redactedHeaders.length > 0 && (
-                  <p className="tools-path-note">
-                    Secrets redacted: {selectedMcp.redactedHeaders.join(", ")}
-                  </p>
-                )}
-                <p className="tools-inspector-desc">
-                  {selectedMcp.connectionNote}
-                </p>
-                {selectedMcp.errors.length > 0 && (
-                  <ul className="compare-warning-list">
-                    {selectedMcp.errors.map((err) => (
-                      <li key={err}>{err}</li>
-                    ))}
-                  </ul>
-                )}
-                <div className="tools-inspector-actions">
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    onClick={() => onOpenRookTerminal("rook")}
-                  >
-                    Connect in Rook Terminal ↗
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    disabled={
-                      pending ||
-                      (selectedMcp.scope === "project" && !workspaceTrusted)
-                    }
-                    onClick={() =>
-                      void handleRemoveMcp(selectedMcp.name, selectedMcp.scope)
-                    }
-                  >
-                    Remove
-                  </button>
                 </div>
-                <div className="tools-trust-callout">
-                  <span className="eyebrow">Trust boundary</span>
-                  <p>{selectedMcp.authorizationNote}</p>
-                </div>
-              </>
-            ) : (
-              <p className="tools-empty">
-                Select an MCP server to inspect its configuration and status.
+              ) : (
+                <ul className="tools-row-list">
+                  {visibleSkills.map((skill) => {
+                    const key = skillKey(skill);
+                    return (
+                      <li key={key}>
+                        <button
+                          type="button"
+                          className={`tools-row${key === selectedSkillKey ? " is-selected" : ""}`}
+                          onClick={() => {
+                            setSelectedSkillKey(key);
+                            setForge(null);
+                          }}
+                        >
+                          <span className="tools-monogram" aria-hidden="true">
+                            {capabilityMonogram(skill.name)}
+                          </span>
+                          <span className="tools-row-main">
+                            <strong>{skill.name}</strong>
+                            <span className="tools-row-desc">
+                              {skill.description ||
+                                "Instructions loaded from SKILL.md"}
+                            </span>
+                            <span className="tools-row-meta">
+                              {skill.scope === "project"
+                                ? "PROJECT"
+                                : "GLOBAL ROOK"}
+                            </span>
+                          </span>
+                          <span
+                            className={`verify-status-pill verify-status-${skill.precedence === "active" ? "passed" : "stale"}`}
+                          >
+                            {skill.precedence}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <p className="tools-footnote">
+                Global skills live in <code>~/.rook/skills</code> and apply to
+                every project and the <code>rook</code> CLI. Project skills live
+                in <code>.rook/skills</code>.
               </p>
-            )}
-          </aside>
-        </div>
-      )}
-
-      {tab === "parity" && (
-        <div className="tools-parity-layout">
-          <section className="tools-parity-card">
-            <div className="tools-parity-head">
-              <div>
-                <span className="eyebrow">
-                  Rook-owned provider configuration
-                </span>
-                <p className="tools-inspector-desc">
-                  Credentials stay in Rook/Pi storage. Laplace never stores
-                  provider API keys or executes a competing provider runtime.
-                </p>
-              </div>
-              <button
-                type="button"
-                className="button button-quiet"
-                onClick={onOpenRookWorkspace}
-              >
-                Sign in / Select model in Rook ↗
-              </button>
             </div>
-            {(snapshot?.workspaceProviders.length ?? 0) > 0 ? (
-              <ul className="tools-provider-list">
-                {snapshot!.workspaceProviders.map((provider) => (
-                  <li key={provider.id}>
-                    <strong>{provider.id}</strong>
-                    <span>
-                      Workspace <code>models.json</code> ·{" "}
-                      {provider.endpoint ?? "(no custom endpoint)"} ·
-                      fingerprint <code>{provider.endpointFingerprint}</code>
-                    </span>
-                    {provider.missingEnvironmentVariables.length > 0 && (
-                      <small>
-                        Missing env vars:{" "}
-                        {provider.missingEnvironmentVariables.join(", ")}
-                      </small>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="tools-empty">
-                No workspace-defined providers in <code>models.json</code>.
-                Active providers are configured in Rook.
-              </p>
-            )}
-          </section>
 
-          <section className="tools-parity-card">
-            <span className="eyebrow">Rook feature-parity inventory</span>
-            <ul className="tools-parity-list">
-              {(snapshot?.parityInventory ?? []).map((item) => (
-                <li key={item.id}>
-                  <div>
-                    <strong>{item.feature}</strong>
-                    <p>{item.detail}</p>
-                  </div>
-                  <div className="tools-parity-right">
-                    <span
-                      className={`verify-status-pill verify-status-${item.status === "native" ? "passed" : item.status === "terminal_handoff" ? "stale" : "inconclusive"}`}
-                    >
-                      {parityStatusLabel(item.status)}
-                    </span>
-                    {item.terminalCommand && (
-                      <button
-                        type="button"
-                        className="button button-quiet"
-                        onClick={() =>
-                          onOpenRookTerminal(item.terminalCommand ?? "rook")
-                        }
-                      >
-                        Run in Terminal ↗
-                      </button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
+            <aside className="tools-deck" aria-label="Skill details">
+              {forge ? (
+                <SkillForge
+                  key={`${forge.mode}:${forge.slug}:${forge.scope}`}
+                  seed={forge}
+                  workspaceTrusted={workspaceTrusted}
+                  pending={pending}
+                  onSave={(input) => void saveSkill(input)}
+                  onCancel={() => setForge(null)}
+                  onDraft={(goal) =>
+                    onDraftRookPrompt(buildSkillDraftPrompt(goal))
+                  }
+                />
+              ) : selectedSkill ? (
+                <SkillReadout
+                  skill={selectedSkill}
+                  inspected={inspected}
+                  inspectLoading={inspectLoading}
+                  workspaceTrusted={workspaceTrusted}
+                  pending={pending}
+                  onEdit={() => editSkill(selectedSkill, false)}
+                  onOverride={() => editSkill(selectedSkill, true)}
+                  onTest={() =>
+                    onDraftRookPrompt(buildSkillTestPrompt(selectedSkill.name))
+                  }
+                  onDelete={() =>
+                    setConfirmDelete({ kind: "skill", skill: selectedSkill })
+                  }
+                />
+              ) : (
+                <p className="tools-empty">
+                  Select a skill to inspect it, or forge a new one.
+                </p>
+              )}
+            </aside>
+          </div>
+        )}
 
-          {(snapshot?.recentActivity.length ?? 0) > 0 && (
-            <section className="tools-parity-card">
-              <span className="eyebrow">Recent capability activity</span>
-              <ul className="tools-activity-list">
-                {snapshot!.recentActivity.slice(0, 12).map((act) => (
-                  <li key={act.id}>
-                    <strong>
-                      {act.capabilityKind} · {act.capabilityName}
-                    </strong>
-                    <span>
-                      {act.sourceScope} · {act.decision} · {act.detail}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </div>
-      )}
+        {tab === "mcp" && (
+          <McpBusPanel
+            servers={visibleMcp}
+            totalCount={mcpServers.length}
+            selectedName={selectedMcpName}
+            mcpErrors={snapshot?.mcpErrors ?? []}
+            configPaths={snapshot?.mcpConfigPaths}
+            workspaceTrusted={workspaceTrusted}
+            pending={pending}
+            addSignal={mcpAddSignal}
+            filterBar={filterBar}
+            onSelect={setSelectedMcpName}
+            onUpdate={updateMcp}
+            onRequestRemove={(server) =>
+              setConfirmDelete({ kind: "mcp", server })
+            }
+            onOpenRookTerminal={onOpenRookTerminal}
+          />
+        )}
+
+        {tab === "bridge" && (
+          <BridgePanel
+            snapshot={snapshot}
+            workspaceTrusted={workspaceTrusted}
+            pending={pending}
+            onImport={importSkill}
+            onOpenProjectFile={onOpenProjectFile}
+            onOpenRookWorkspace={onOpenRookWorkspace}
+            onOpenRookTerminal={onOpenRookTerminal}
+          />
+        )}
+      </div>
+
+      <ToolsConfirmModal
+        open={confirmDelete !== null}
+        code={
+          confirmDelete?.kind === "skill"
+            ? "SYS-WARN // DELETE SKILL"
+            : "SYS-WARN // REMOVE MCP"
+        }
+        title={
+          confirmDelete?.kind === "skill"
+            ? `Delete skill "${confirmDelete.skill.name}"?`
+            : `Remove MCP server "${confirmDelete?.server.name ?? ""}"?`
+        }
+        body={
+          confirmDelete?.kind === "skill"
+            ? `This permanently deletes ${confirmDelete.skill.baseDir} from the ${confirmDelete.skill.scope} skills directory.`
+            : `This removes the entry from the ${confirmDelete?.server.scope ?? ""} mcp.json. Other keys in the file are kept.`
+        }
+        confirmLabel={confirmDelete?.kind === "skill" ? "Delete" : "Remove"}
+        pending={pending}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => void runConfirmedDelete()}
+      />
     </section>
   );
 }

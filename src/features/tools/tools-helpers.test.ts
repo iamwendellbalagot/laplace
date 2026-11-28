@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { CapabilityMcpServerSummary } from "../../services/contracts";
 import {
+  buildSkillMarkdown,
   capabilityMonogram,
+  filterMcpServers,
+  filterSkills,
+  isValidSkillSlug,
+  mcpEditBlockReason,
   mcpStatePills,
   parityStatusLabel,
+  readFrontmatterField,
+  setFrontmatterField,
+  slugifySkill,
 } from "./tools-helpers";
 
 describe("tools helpers", () => {
@@ -45,5 +53,94 @@ describe("tools helpers", () => {
     expect(parityStatusLabel("terminal_handoff")).toBe("Rook Terminal");
     expect(parityStatusLabel("blocked_protocol")).toBe("Blocked by protocol");
     expect(capabilityMonogram("auditor")).toBe("A");
+  });
+
+  it("slugifies and validates skill folder names", () => {
+    expect(slugifySkill("  My Cool Skill! ")).toBe("my-cool-skill");
+    expect(isValidSkillSlug("my-cool-skill")).toBe(true);
+    expect(isValidSkillSlug("../x")).toBe(false);
+    expect(isValidSkillSlug("")).toBe(false);
+  });
+
+  it("round-trips frontmatter and keeps unrelated keys", () => {
+    const md = buildSkillMarkdown({
+      name: "a",
+      description: "first",
+      body: "# Body",
+    });
+    expect(readFrontmatterField(md, "name")).toBe("a");
+    const next = setFrontmatterField(md, "description", "second  line");
+    expect(readFrontmatterField(next, "description")).toBe("second line");
+    expect(next.endsWith("# Body\n")).toBe(true);
+
+    const folded =
+      "---\nname: z\ndescription: >\n  long text\n  more\nlicense: MIT\n---\nbody";
+    expect(readFrontmatterField(folded, "description")).toBe("long text more");
+    const edited = setFrontmatterField(folded, "description", "short");
+    expect(edited).toBe(
+      "---\nname: z\ndescription: short\nlicense: MIT\n---\nbody",
+    );
+    expect(setFrontmatterField("plain", "name", "n")).toBe(
+      "---\nname: n\n---\n\nplain",
+    );
+  });
+
+  it("filters skills and MCP servers by query, scope, and alerts", () => {
+    const skills = [
+      {
+        name: "alpha",
+        description: "x",
+        scope: "project",
+        precedence: "active",
+      },
+      {
+        name: "beta",
+        description: "y",
+        scope: "global",
+        precedence: "shadowed",
+      },
+    ] as never[];
+    expect(filterSkills(skills, "alp", "all")).toHaveLength(1);
+    expect(filterSkills(skills, "", "global")).toHaveLength(1);
+    expect(filterSkills(skills, "", "alerts")[0].name).toBe("beta");
+
+    const servers = [
+      {
+        name: "ok",
+        target: "npx",
+        scope: "global",
+        configured: "valid",
+        binaryAvailable: true,
+      },
+      {
+        name: "bad",
+        target: "nope",
+        scope: "global",
+        configured: "valid",
+        binaryAvailable: false,
+      },
+    ] as never[];
+    expect(filterMcpServers(servers, "", "alerts")[0].name).toBe("bad");
+    expect(filterMcpServers(servers, "npx", "all")).toHaveLength(1);
+  });
+
+  it("blocks MCP edits that would write redacted or split arguments", () => {
+    const base = { transport: "stdio", target: "npx x", args: ["-y", "x"] };
+    expect(mcpEditBlockReason(base as never)).toBeUndefined();
+    expect(
+      mcpEditBlockReason({ ...base, args: ["--token=[redacted]"] } as never),
+    ).toMatch(/secrets/);
+    expect(mcpEditBlockReason({ ...base, args: ["a b"] } as never)).toMatch(
+      /spaces/,
+    );
+    expect(
+      mcpEditBlockReason({ transport: "http", target: "https://x" } as never),
+    ).toBeUndefined();
+    expect(
+      mcpEditBlockReason({
+        transport: "invalid",
+        target: "(unconfigured)",
+      } as never),
+    ).toMatch(/invalid/);
   });
 });

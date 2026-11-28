@@ -222,6 +222,9 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
       parityInventory: [],
       recentActivity: [],
     })),
+    saveSkill: vi.fn(async () => ({}) as never),
+    deleteSkill: vi.fn(async () => ({}) as never),
+    importExternalSkill: vi.fn(async () => ({}) as never),
     inspectSkillSource: vi.fn(
       async (_projectId: string, name: string, scope: string) => ({
         name,

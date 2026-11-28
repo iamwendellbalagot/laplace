@@ -3910,6 +3910,11 @@ export function App({ service, browserPreview = false }: AppProps) {
           }}
           onOpenRookWorkspace={() => focusDockedRook()}
           onOpenRookTerminal={openTerminalWithCommand}
+          onOpenProjectFile={(path) => void openProjectFile(path)}
+          onDraftRookPrompt={(prompt) => {
+            useRookStore.getState().setDraft(prompt);
+            focusDockedRook();
+          }}
         />
       );
     }

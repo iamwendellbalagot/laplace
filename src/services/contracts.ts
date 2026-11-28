@@ -1007,6 +1007,29 @@ export interface CapabilityMcpServerSummary {
   exposure: string;
   redactedHeaders: string[];
   errors: string[];
+  /** null for http servers; stdio commands are probed on PATH without executing. */
+  binaryAvailable?: boolean | null;
+  command?: string | null;
+  /** Secret-redacted; contains "[redacted]" when a value was masked. */
+  args?: string[];
+}
+
+export interface CapabilityExternalSkillSummary {
+  name: string;
+  description: string;
+  sourceKind: "global_agents" | "global_pi" | "project_agents" | string;
+  sourcePath: string;
+  dirName: string;
+  digest: string;
+  syncStatus: "not_in_rook" | "synced" | "drifted" | string;
+  rookScope: string | null;
+}
+
+export interface CapabilitySteeringFile {
+  label: string;
+  relativePath: string;
+  exists: boolean;
+  digest: string | null;
 }
 
 export interface CapabilityWorkspaceProviderSummary {
@@ -1052,6 +1075,25 @@ export interface CapabilitiesSnapshot {
   workspaceProviders: CapabilityWorkspaceProviderSummary[];
   parityInventory: RookParityItem[];
   recentActivity: CapabilityActivityRecord[];
+  externalSkills?: CapabilityExternalSkillSummary[];
+  steeringFiles?: CapabilitySteeringFile[];
+}
+
+export interface SaveSkillInput {
+  scope: "project" | "global";
+  /** Folder name under the skills directory. */
+  slug: string;
+  /** Full SKILL.md text (frontmatter included). */
+  content: string;
+  overwrite?: boolean;
+  publishToAgents?: boolean;
+}
+
+export interface ImportExternalSkillInput {
+  sourceKind: string;
+  dirName: string;
+  targetScope: "project" | "global";
+  overwrite?: boolean;
 }
 
 export interface SkillInspectResult {
@@ -1064,7 +1106,7 @@ export interface SkillInspectResult {
 }
 
 export interface McpServerUpdateInput {
-  action: "toggle" | "add" | "remove";
+  action: "toggle" | "add" | "edit" | "remove";
   scope: "global" | "project";
   name: string;
   enabled?: boolean;

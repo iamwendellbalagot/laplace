@@ -1138,6 +1138,18 @@ describe("TauriAppService", () => {
       enabled: false,
     });
     await service.acknowledgeWorkspaceCapabilities("/work/project");
+    await service.saveSkill("/work/project", {
+      scope: "global",
+      slug: "auditor",
+      content: "---\nname: auditor\n---\n",
+      publishToAgents: true,
+    });
+    await service.deleteSkill("/work/project", "auditor", "project");
+    await service.importExternalSkill("/work/project", {
+      sourceKind: "global_agents",
+      dirName: "wrangler",
+      targetScope: "global",
+    });
 
     expect(mocks.invoke).toHaveBeenNthCalledWith(
       1,
@@ -1177,6 +1189,25 @@ describe("TauriAppService", () => {
       "acknowledge_workspace_capabilities",
       expect.any(Object),
     );
+    expect(mocks.invoke).toHaveBeenNthCalledWith(5, "save_skill", {
+      request: expect.objectContaining({
+        scope: "global",
+        slug: "auditor",
+        overwrite: false,
+        publishToAgents: true,
+      }),
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(6, "delete_skill", {
+      request: expect.objectContaining({ name: "auditor", scope: "project" }),
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(7, "import_external_skill", {
+      request: expect.objectContaining({
+        sourceKind: "global_agents",
+        dirName: "wrangler",
+        targetScope: "global",
+        overwrite: false,
+      }),
+    });
   });
 
   it("queries workspace pulse and manages the filesystem watcher", async () => {

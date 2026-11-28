@@ -68,6 +68,8 @@ import {
   type ContextAnnotationRecord,
   type ContextPinnedLinkRecord,
   type CapabilitiesSnapshot,
+  type ImportExternalSkillInput,
+  type SaveSkillInput,
   type SkillInspectResult,
   type McpServerUpdateInput,
   type RuntimeDiagnostics,
@@ -506,6 +508,19 @@ export interface AppService {
   ): Promise<CapabilitiesSnapshot>;
   acknowledgeWorkspaceCapabilities(
     projectId: string,
+  ): Promise<CapabilitiesSnapshot>;
+  saveSkill(
+    projectId: string,
+    input: SaveSkillInput,
+  ): Promise<CapabilitiesSnapshot>;
+  deleteSkill(
+    projectId: string,
+    name: string,
+    scope: "project" | "global",
+  ): Promise<CapabilitiesSnapshot>;
+  importExternalSkill(
+    projectId: string,
+    input: ImportExternalSkillInput,
   ): Promise<CapabilitiesSnapshot>;
   recordCapabilityActivity(
     projectId: string,
@@ -2341,6 +2356,58 @@ export class TauriAppService implements AppService {
         "acknowledge_workspace_capabilities",
         { request },
       );
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async saveSkill(
+    projectId: string,
+    input: SaveSkillInput,
+  ): Promise<CapabilitiesSnapshot> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      scope: input.scope,
+      slug: input.slug,
+      content: input.content,
+      overwrite: input.overwrite ?? false,
+      publishToAgents: input.publishToAgents ?? false,
+    };
+    try {
+      return await invoke<CapabilitiesSnapshot>("save_skill", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async deleteSkill(
+    projectId: string,
+    name: string,
+    scope: "project" | "global",
+  ): Promise<CapabilitiesSnapshot> {
+    const request = { ...this.workspaceRequest(projectId), name, scope };
+    try {
+      return await invoke<CapabilitiesSnapshot>("delete_skill", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async importExternalSkill(
+    projectId: string,
+    input: ImportExternalSkillInput,
+  ): Promise<CapabilitiesSnapshot> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      sourceKind: input.sourceKind,
+      dirName: input.dirName,
+      targetScope: input.targetScope,
+      overwrite: input.overwrite ?? false,
+    };
+    try {
+      return await invoke<CapabilitiesSnapshot>("import_external_skill", {
+        request,
+      });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }

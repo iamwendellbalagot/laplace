@@ -35,6 +35,14 @@ pub(crate) struct CapabilityMcpServerSummary {
     pub(crate) exposure: String,
     pub(crate) redacted_headers: Vec<String>,
     pub(crate) errors: Vec<String>,
+    /// `None` for http/invalid servers; `Some` for stdio commands probed without executing.
+    #[serde(default)]
+    pub(crate) binary_available: Option<bool>,
+    /// stdio command and secret-redacted args, so the editor can detect lossy edits.
+    #[serde(default)]
+    pub(crate) command: Option<String>,
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,6 +104,71 @@ pub(crate) struct CapabilitiesSnapshot {
     pub(crate) workspace_providers: Vec<CapabilityWorkspaceProviderSummary>,
     pub(crate) parity_inventory: Vec<RookParityItem>,
     pub(crate) recent_activity: Vec<CapabilityActivityRecord>,
+    #[serde(default)]
+    pub(crate) external_skills: Vec<CapabilityExternalSkillSummary>,
+    #[serde(default)]
+    pub(crate) steering_files: Vec<CapabilitySteeringFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CapabilityExternalSkillSummary {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) source_kind: String,
+    pub(crate) source_path: String,
+    pub(crate) dir_name: String,
+    pub(crate) digest: String,
+    /// `not_in_rook` | `synced` | `drifted`
+    pub(crate) sync_status: String,
+    pub(crate) rook_scope: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CapabilitySteeringFile {
+    pub(crate) label: String,
+    pub(crate) relative_path: String,
+    pub(crate) exists: bool,
+    pub(crate) digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SaveSkillRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    scope: String,
+    slug: String,
+    content: String,
+    #[serde(default)]
+    overwrite: bool,
+    #[serde(default)]
+    publish_to_agents: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeleteSkillRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    scope: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImportExternalSkillRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    source_kind: String,
+    dir_name: String,
+    target_scope: String,
+    #[serde(default)]
+    overwrite: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -241,10 +314,13 @@ fn rook_skill_dirs(root: &Path) -> (PathBuf, PathBuf) {
 
 fn mcp_config_paths(root: &Path) -> (PathBuf, PathBuf) {
     let project = root.join(".pi").join("mcp.json");
-    let agent_dir = std::env::var_os("PI_CODING_AGENT_DIR")
+    (project, pi_agent_dir().join("mcp.json"))
+}
+
+fn pi_agent_dir() -> PathBuf {
+    std::env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".pi").join("agent"));
-    (project, agent_dir.join("mcp.json"))
+        .unwrap_or_else(|| home_dir().join(".pi").join("agent"))
 }
 
 fn sha256_bytes(bytes: &[u8]) -> String {
@@ -490,6 +566,24 @@ fn summarize_mcp_server(
         }
     }
 
+    let command_field = raw
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let binary_available = command_field.as_deref().map(command_on_path);
+    let args_field = redact_cli_args(
+        &raw.get("args")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+    );
+
     let (transport, target) = if let Some(cmd) = raw
         .get("command")
         .and_then(|v| v.as_str())
@@ -589,6 +683,9 @@ fn summarize_mcp_server(
         exposure,
         redacted_headers,
         errors,
+        binary_available,
+        command: command_field,
+        args: args_field,
     }
 }
 
@@ -837,6 +934,8 @@ fn build_disk_snapshot(root: &Path, project_trusted: bool) -> CapabilitiesSnapsh
         workspace_providers,
         parity_inventory: default_parity_inventory(),
         recent_activity: Vec::new(),
+        external_skills: Vec::new(),
+        steering_files: Vec::new(),
     }
 }
 
@@ -892,6 +991,8 @@ async fn attach_review_and_activity(
 
     snapshot.unreviewed_project_changes = !changed_areas.is_empty();
     snapshot.changed_project_areas = changed_areas;
+    snapshot.external_skills = scan_external_skills(root, &snapshot.skills);
+    snapshot.steering_files = steering_files(root);
 
     let activity_rows = sqlx::query(
         "SELECT id, project_id, session_id, capability_kind, capability_name, source_scope, decision, detail, created_at FROM capability_activity WHERE project_id = ? ORDER BY created_at DESC LIMIT 30",
@@ -943,6 +1044,8 @@ fn parse_rook_snapshot_json(
         parity_inventory: serde_json::from_value(value["parityInventory"].clone())
             .unwrap_or_else(|_| default_parity_inventory()),
         recent_activity: Vec::new(),
+        external_skills: Vec::new(),
+        steering_files: Vec::new(),
     }
 }
 
@@ -969,16 +1072,35 @@ pub(crate) async fn get_capabilities_snapshot(
             &request.operation_id,
         )
     })?;
-    let pool = open_domain_database(&app, &db).await?;
-    let project_trusted = check_workspace_trust(&pool, &trusted, &root).await;
-    let fallback = build_disk_snapshot(&root, project_trusted);
-
-    let mut snapshot = match send_rook_workspace_rpc(
+    snapshot_for_root(
+        &app,
+        &db,
+        &trusted,
         &processes,
         &root,
+        &request.operation_id,
+    )
+    .await
+}
+
+async fn snapshot_for_root(
+    app: &tauri::AppHandle,
+    db: &DomainDatabase,
+    trusted: &TrustedWorkspaces,
+    processes: &RookProcesses,
+    root: &Path,
+    operation_id: &str,
+) -> Result<CapabilitiesSnapshot, IpcError> {
+    let pool = open_domain_database(app, db).await?;
+    let project_trusted = check_workspace_trust(&pool, trusted, root).await;
+    let fallback = build_disk_snapshot(root, project_trusted);
+
+    let mut snapshot = match send_rook_workspace_rpc(
+        processes,
+        root,
         "capabilities/snapshot",
         serde_json::json!({ "projectTrusted": project_trusted }),
-        &request.operation_id,
+        operation_id,
     )
     .await
     {
@@ -986,7 +1108,7 @@ pub(crate) async fn get_capabilities_snapshot(
         _ => fallback,
     };
 
-    attach_review_and_activity(&pool, &root, &mut snapshot).await;
+    attach_review_and_activity(&pool, root, &mut snapshot).await;
     Ok(snapshot)
 }
 
@@ -1110,7 +1232,10 @@ pub(crate) async fn update_mcp_server_config(
 ) -> Result<CapabilitiesSnapshot, IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION
         || !validate_operation_id(&request.operation_id)
-        || !matches!(request.action.as_str(), "toggle" | "add" | "remove")
+        || !matches!(
+            request.action.as_str(),
+            "toggle" | "add" | "edit" | "remove"
+        )
         || !matches!(request.scope.as_str(), "global" | "project")
         || request.name.trim().is_empty()
     {
@@ -1155,14 +1280,13 @@ pub(crate) async fn update_mcp_server_config(
         rpc_params,
         &request.operation_id,
     )
-    .await?
-    .ok_or_else(|| {
-        terminal_error(
-            "rook_session_required",
-            "Open the Rook tab to connect Rook first so MCP configuration changes round-trip through Rook.",
-            &request.operation_id,
-        )
-    })?;
+    .await?;
+    // No live Rook session (or older Rook without mcp/update): edit mcp.json directly.
+    if rpc_result.is_none() {
+        update_mcp_json_on_disk(&root, &request).map_err(|message| {
+            terminal_error("invalid_mcp_update", &message, &request.operation_id)
+        })?;
+    }
 
     let project_id = root.to_string_lossy().into_owned();
     let _ = sqlx::query(
@@ -1174,7 +1298,7 @@ pub(crate) async fn update_mcp_server_config(
     .bind(&request.scope)
     .bind(&request.action)
     .bind(format!(
-        "Updated {} MCP server \"{}\" via Rook ({})",
+        "Updated {} MCP server \"{}\" ({})",
         request.scope, request.name, request.action
     ))
     .bind(now_ms())
@@ -1182,7 +1306,10 @@ pub(crate) async fn update_mcp_server_config(
     .await;
 
     let fallback = build_disk_snapshot(&root, project_trusted);
-    let mut snapshot = parse_rook_snapshot_json(rpc_result, &fallback);
+    let mut snapshot = match rpc_result {
+        Some(value) => parse_rook_snapshot_json(value, &fallback),
+        None => fallback,
+    };
     attach_review_and_activity(&pool, &root, &mut snapshot).await;
     Ok(snapshot)
 }
@@ -1283,9 +1410,727 @@ pub(crate) async fn record_capability_activity(
     Ok(())
 }
 
+const MAX_SKILL_BYTES: usize = 256 * 1024;
+const MAX_IMPORT_FILES: usize = 50;
+const MAX_IMPORT_BYTES: u64 = 2 * 1024 * 1024;
+
+fn valid_skill_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
+}
+
+fn slugify_skill_dir(raw: &str) -> String {
+    let mapped: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    mapped.trim_matches('-').chars().take(64).collect()
+}
+
+fn agents_skills_dir() -> PathBuf {
+    home_dir().join(".agents").join("skills")
+}
+
+fn command_on_path(cmd: &str) -> bool {
+    let path = Path::new(cmd);
+    if path.components().count() > 1 {
+        return path.is_file();
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default();
+    let home = home_dir();
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    dirs.extend([".cargo/bin", ".local/bin", "go/bin"].map(|d| home.join(d)));
+    // GUI-launched apps often miss nvm's node bin dirs.
+    if let Ok(entries) = fs::read_dir(home.join(".nvm").join("versions").join("node")) {
+        dirs.extend(entries.flatten().map(|e| e.path().join("bin")));
+    }
+    dirs.iter().any(|dir| dir.join(cmd).is_file())
+}
+
+fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
+    let parent = path.parent().ok_or("Invalid path.")?;
+    fs::create_dir_all(parent).map_err(|_| "Could not create directory.".to_owned())?;
+    let tmp = path.with_extension(format!("laplace-{}.tmp", crypto_operation_id()));
+    fs::write(&tmp, bytes).map_err(|_| "Could not write file.".to_owned())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match fs::metadata(path) {
+            Ok(meta) => meta.permissions().mode() & 0o777,
+            Err(_) if private => 0o600,
+            Err(_) => 0o644,
+        };
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+    }
+    fs::rename(&tmp, path).map_err(|_| {
+        let _ = fs::remove_file(&tmp);
+        "Could not replace file.".to_owned()
+    })
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn write_skill_to_root(
+    skills_root: &Path,
+    slug: &str,
+    content: &str,
+    overwrite: bool,
+) -> Result<PathBuf, String> {
+    if !valid_skill_slug(slug) {
+        return Err("Skill folder name must be lowercase letters, digits, '-' or '_'.".to_owned());
+    }
+    if is_symlink(skills_root) || skills_root.parent().is_some_and(is_symlink) {
+        return Err("Refusing to write through a symbolic link.".to_owned());
+    }
+    let dir = skills_root.join(slug);
+    if let Ok(meta) = fs::symlink_metadata(&dir) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("Skill path is not a regular directory.".to_owned());
+        }
+        if !overwrite {
+            return Err(format!("Skill \"{slug}\" already exists."));
+        }
+    }
+    let file = dir.join("SKILL.md");
+    if is_symlink(&file) {
+        return Err("SKILL.md is a symbolic link.".to_owned());
+    }
+    atomic_write(&file, content.as_bytes(), false)?;
+    Ok(dir)
+}
+
+fn copy_skill_tree(
+    src: &Path,
+    dst: &Path,
+    files: &mut usize,
+    bytes: &mut u64,
+    depth: u8,
+) -> Result<(), String> {
+    if depth > 4 {
+        return Err("Skill folder nests too deeply.".to_owned());
+    }
+    fs::create_dir_all(dst).map_err(|_| "Could not create skill folder.".to_owned())?;
+    let entries = fs::read_dir(src).map_err(|_| "Could not read skill folder.".to_owned())?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            return Err("Skill contains a symbolic link; Rook rejects those.".to_owned());
+        }
+        if meta.is_dir() {
+            copy_skill_tree(&path, &dst.join(&name), files, bytes, depth + 1)?;
+        } else if meta.is_file() {
+            *files += 1;
+            *bytes += meta.len();
+            if *files > MAX_IMPORT_FILES || *bytes > MAX_IMPORT_BYTES {
+                return Err("Skill folder exceeds the 50 file / 2 MiB import limit.".to_owned());
+            }
+            fs::copy(&path, dst.join(&name)).map_err(|_| "Could not copy file.".to_owned())?;
+        }
+    }
+    Ok(())
+}
+
+fn import_skill_dir(
+    src: &Path,
+    dest_root: &Path,
+    slug: &str,
+    overwrite: bool,
+) -> Result<(), String> {
+    if !valid_skill_slug(slug) {
+        return Err("Skill folder name is not a valid slug.".to_owned());
+    }
+    let src_meta = fs::symlink_metadata(src).map_err(|_| "Source skill not found.".to_owned())?;
+    if src_meta.file_type().is_symlink() || !src_meta.is_dir() {
+        return Err("Source skill must be a real directory.".to_owned());
+    }
+    if is_symlink(&src.join("SKILL.md")) || !src.join("SKILL.md").is_file() {
+        return Err("Source skill has no regular SKILL.md.".to_owned());
+    }
+    if is_symlink(dest_root) || dest_root.parent().is_some_and(is_symlink) {
+        return Err("Refusing to write through a symbolic link.".to_owned());
+    }
+    let dest = dest_root.join(slug);
+    if fs::symlink_metadata(&dest).is_ok() && !overwrite {
+        return Err(format!("Skill \"{slug}\" already exists in the target."));
+    }
+    fs::create_dir_all(dest_root).map_err(|_| "Could not create skills directory.".to_owned())?;
+    let staging = dest_root.join(format!(".laplace-import-{}", crypto_operation_id()));
+    let (mut files, mut bytes) = (0usize, 0u64);
+    let copied = copy_skill_tree(src, &staging, &mut files, &mut bytes, 0);
+    if let Err(message) = copied {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(message);
+    }
+    if fs::symlink_metadata(&dest).is_ok() {
+        fs::remove_dir_all(&dest).map_err(|_| {
+            let _ = fs::remove_dir_all(&staging);
+            "Could not replace the existing skill.".to_owned()
+        })?;
+    }
+    fs::rename(&staging, &dest).map_err(|_| {
+        let _ = fs::remove_dir_all(&staging);
+        "Could not finish import.".to_owned()
+    })
+}
+
+fn external_skill_dirs(root: &Path) -> Vec<(&'static str, PathBuf)> {
+    vec![
+        ("global_agents", agents_skills_dir()),
+        ("global_pi", pi_agent_dir().join("skills")),
+        ("project_agents", root.join(".agents").join("skills")),
+    ]
+}
+
+fn scan_external_skills_in(
+    dirs: &[(&'static str, PathBuf)],
+    rook: &[CapabilitySkillSummary],
+) -> Vec<CapabilityExternalSkillSummary> {
+    let mut out = Vec::new();
+    for (kind, dir) in dirs {
+        let mut found = Vec::new();
+        scan_skills_in_dir(dir, kind, &mut HashSet::new(), &mut found);
+        for skill in found {
+            let exact = rook
+                .iter()
+                .find(|r| r.name == skill.name && r.digest == skill.digest);
+            let any = rook.iter().find(|r| r.name == skill.name);
+            let (sync_status, rook_scope) = match (exact, any) {
+                (Some(r), _) => ("synced", Some(r.scope.clone())),
+                (None, Some(r)) => ("drifted", Some(r.scope.clone())),
+                _ => ("not_in_rook", None),
+            };
+            let dir_name = Path::new(&skill.base_dir)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.push(CapabilityExternalSkillSummary {
+                name: skill.name,
+                description: skill.description,
+                source_kind: (*kind).to_owned(),
+                source_path: skill.skill_file_path,
+                dir_name,
+                digest: skill.digest,
+                sync_status: sync_status.to_owned(),
+                rook_scope,
+            });
+        }
+    }
+    out
+}
+
+fn scan_external_skills(
+    root: &Path,
+    rook: &[CapabilitySkillSummary],
+) -> Vec<CapabilityExternalSkillSummary> {
+    scan_external_skills_in(&external_skill_dirs(root), rook)
+}
+
+fn steering_files(root: &Path) -> Vec<CapabilitySteeringFile> {
+    [
+        ("Agent rules", "AGENTS.md"),
+        ("Model providers", "models.json"),
+        ("Project MCP", ".pi/mcp.json"),
+    ]
+    .into_iter()
+    .map(|(label, rel)| {
+        let path = root.join(rel);
+        let digest = if is_symlink(&path) {
+            None
+        } else {
+            fs::read(&path).ok().map(|b| sha256_bytes(&b))
+        };
+        CapabilitySteeringFile {
+            label: label.to_owned(),
+            relative_path: rel.to_owned(),
+            exists: digest.is_some(),
+            digest,
+        }
+    })
+    .collect()
+}
+
+fn apply_mcp_transport(
+    entry: &mut serde_json::Map<String, serde_json::Value>,
+    request: &UpdateMcpServerRequest,
+) -> Result<(), String> {
+    match request.transport.as_deref() {
+        Some("stdio") => {
+            let command = request.command.as_deref().map(str::trim).unwrap_or("");
+            if command.is_empty() || command.chars().any(char::is_control) {
+                return Err("A non-empty command is required for stdio servers.".to_owned());
+            }
+            entry.remove("url");
+            entry.insert("command".to_owned(), command.into());
+            entry.insert(
+                "args".to_owned(),
+                serde_json::json!(request.args.clone().unwrap_or_default()),
+            );
+        }
+        Some("http") => {
+            let url = sanitize_http_url(request.url.as_deref().unwrap_or(""))?;
+            entry.remove("command");
+            entry.remove("args");
+            entry.insert("url".to_owned(), url.into());
+        }
+        _ => return Err("Transport must be stdio or http.".to_owned()),
+    }
+    Ok(())
+}
+
+fn update_mcp_json_on_disk(root: &Path, request: &UpdateMcpServerRequest) -> Result<(), String> {
+    let (project_path, global_path) = mcp_config_paths(root);
+    let path = if request.scope == "project" {
+        project_path
+    } else {
+        global_path
+    };
+    let name = request.name.trim();
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("Server name may only use letters, digits, '-', '_' and '.'.".to_owned());
+    }
+    if is_symlink(&path) {
+        return Err("Refusing to edit a symbolic-linked mcp.json.".to_owned());
+    }
+    let mut doc: serde_json::Value = match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|_| format!("{} is not valid JSON; fix it first.", path.display()))?,
+        Err(_) => serde_json::json!({}),
+    };
+    let servers = doc
+        .as_object_mut()
+        .ok_or("mcp.json must be a JSON object.")?
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or("\"mcpServers\" must be an object.")?;
+
+    match request.action.as_str() {
+        "toggle" => {
+            let enabled = request.enabled.ok_or("Toggle needs an enabled value.")?;
+            match servers.get_mut(name).and_then(|v| v.as_object_mut()) {
+                Some(entry) => {
+                    entry.insert("enabled".to_owned(), enabled.into());
+                }
+                None if request.scope == "project" => {
+                    servers.insert(name.to_owned(), serde_json::json!({ "enabled": enabled }));
+                }
+                None => return Err(format!("Server \"{name}\" is not in this mcp.json.")),
+            }
+        }
+        "add" => {
+            if servers.contains_key(name) {
+                return Err(format!("Server \"{name}\" already exists in this scope."));
+            }
+            let mut entry = serde_json::Map::new();
+            apply_mcp_transport(&mut entry, request)?;
+            servers.insert(name.to_owned(), serde_json::Value::Object(entry));
+        }
+        "edit" => {
+            let entry = servers
+                .get_mut(name)
+                .and_then(|v| v.as_object_mut())
+                .ok_or_else(|| format!("Server \"{name}\" is not in this mcp.json."))?;
+            apply_mcp_transport(entry, request)?;
+        }
+        "remove" => {
+            if servers.remove(name).is_none() {
+                return Err(format!("Server \"{name}\" is not in this mcp.json."));
+            }
+        }
+        _ => return Err("Unknown MCP action.".to_owned()),
+    }
+    let text = serde_json::to_string_pretty(&doc).map_err(|_| "Could not encode mcp.json.")?;
+    atomic_write(&path, format!("{text}\n").as_bytes(), true)
+}
+
+fn resolve_capability_root(
+    schema_version: u16,
+    operation_id: &str,
+    project_id: &str,
+) -> Result<PathBuf, IpcError> {
+    if schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(operation_id) {
+        return Err(terminal_error(
+            "invalid_capabilities_request",
+            "The capabilities request is invalid.",
+            operation_id,
+        ));
+    }
+    fs::canonicalize(project_id).map_err(|_| {
+        terminal_error(
+            "workspace_unavailable",
+            "The workspace is no longer available.",
+            operation_id,
+        )
+    })
+}
+
+async fn log_skill_activity(
+    pool: &SqlitePool,
+    project_id: &str,
+    name: &str,
+    scope: &str,
+    decision: &str,
+    detail: String,
+) {
+    let _ = sqlx::query(
+        "INSERT INTO capability_activity (id, project_id, session_id, capability_kind, capability_name, source_scope, decision, detail, created_at) VALUES (?, ?, NULL, 'skill_config', ?, ?, ?, ?, ?)",
+    )
+    .bind(crypto_operation_id())
+    .bind(project_id)
+    .bind(name)
+    .bind(scope)
+    .bind(decision)
+    .bind(detail)
+    .bind(now_ms())
+    .execute(pool)
+    .await;
+}
+
+#[tauri::command]
+pub(crate) async fn save_skill(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DomainDatabase>,
+    trusted: tauri::State<'_, TrustedWorkspaces>,
+    processes: tauri::State<'_, RookProcesses>,
+    request: SaveSkillRequest,
+) -> Result<CapabilitiesSnapshot, IpcError> {
+    let op = request.operation_id.as_str();
+    let root = resolve_capability_root(request.schema_version, op, &request.project_id)?;
+    let (name, _) = parse_skill_frontmatter(&request.content, "");
+    if !matches!(request.scope.as_str(), "project" | "global")
+        || !valid_skill_slug(&request.slug)
+        || request.content.len() > MAX_SKILL_BYTES
+        || name.trim().is_empty()
+    {
+        return Err(terminal_error(
+            "invalid_skill",
+            "A valid folder name, scope, and SKILL.md with a frontmatter name are required.",
+            op,
+        ));
+    }
+    let pool = open_domain_database(&app, &db).await?;
+    if request.scope == "project" && !check_workspace_trust(&pool, &trusted, &root).await {
+        return Err(terminal_error(
+            "workspace_not_trusted",
+            "Trust this workspace before changing project skills.",
+            op,
+        ));
+    }
+    let (project_dir, global_dir) = rook_skill_dirs(&root);
+    let target = if request.scope == "project" {
+        project_dir
+    } else {
+        global_dir
+    };
+    write_skill_to_root(&target, &request.slug, &request.content, request.overwrite)
+        .map_err(|m| terminal_error("skill_save_failed", &m, op))?;
+    if request.publish_to_agents {
+        write_skill_to_root(&agents_skills_dir(), &request.slug, &request.content, true).map_err(
+            |m| {
+                terminal_error(
+                    "skill_publish_failed",
+                    &format!("Saved, but publish failed: {m}"),
+                    op,
+                )
+            },
+        )?;
+    }
+    log_skill_activity(
+        &pool,
+        root.to_string_lossy().as_ref(),
+        &name,
+        &request.scope,
+        "save",
+        format!("Saved {} skill \"{}\"", request.scope, name),
+    )
+    .await;
+    snapshot_for_root(&app, &db, &trusted, &processes, &root, op).await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_skill(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DomainDatabase>,
+    trusted: tauri::State<'_, TrustedWorkspaces>,
+    processes: tauri::State<'_, RookProcesses>,
+    request: DeleteSkillRequest,
+) -> Result<CapabilitiesSnapshot, IpcError> {
+    let op = request.operation_id.as_str();
+    let root = resolve_capability_root(request.schema_version, op, &request.project_id)?;
+    if !matches!(request.scope.as_str(), "project" | "global") || request.name.trim().is_empty() {
+        return Err(terminal_error(
+            "invalid_skill",
+            "A skill name and scope are required.",
+            op,
+        ));
+    }
+    let pool = open_domain_database(&app, &db).await?;
+    if request.scope == "project" && !check_workspace_trust(&pool, &trusted, &root).await {
+        return Err(terminal_error(
+            "workspace_not_trusted",
+            "Trust this workspace before changing project skills.",
+            op,
+        ));
+    }
+    let (project_dir, global_dir) = rook_skill_dirs(&root);
+    let target = if request.scope == "project" {
+        project_dir
+    } else {
+        global_dir
+    };
+    delete_skill_from_root(&target, &request.scope, &request.name)
+        .map_err(|m| terminal_error("skill_delete_failed", &m, op))?;
+    log_skill_activity(
+        &pool,
+        root.to_string_lossy().as_ref(),
+        &request.name,
+        &request.scope,
+        "delete",
+        format!("Deleted {} skill \"{}\"", request.scope, request.name),
+    )
+    .await;
+    snapshot_for_root(&app, &db, &trusted, &processes, &root, op).await
+}
+
+fn delete_skill_from_root(target: &Path, scope: &str, name: &str) -> Result<(), String> {
+    let mut found = Vec::new();
+    scan_skills_in_dir(target, scope, &mut HashSet::new(), &mut found);
+    let skill = found
+        .into_iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| format!("No {scope} skill named \"{name}\" was found."))?;
+    let base = PathBuf::from(&skill.base_dir);
+    let canonical_root = fs::canonicalize(target).map_err(|_| "Skills directory unavailable.")?;
+    let canonical_base = fs::canonicalize(&base).map_err(|_| "Skill directory unavailable.")?;
+    if is_symlink(&base) || canonical_base.parent() != Some(canonical_root.as_path()) {
+        return Err("Refusing to delete outside Rook's managed skill directory.".to_owned());
+    }
+    fs::remove_dir_all(&canonical_base).map_err(|_| "Skill could not be deleted.".to_owned())
+}
+
+#[tauri::command]
+pub(crate) async fn import_external_skill(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DomainDatabase>,
+    trusted: tauri::State<'_, TrustedWorkspaces>,
+    processes: tauri::State<'_, RookProcesses>,
+    request: ImportExternalSkillRequest,
+) -> Result<CapabilitiesSnapshot, IpcError> {
+    let op = request.operation_id.as_str();
+    let root = resolve_capability_root(request.schema_version, op, &request.project_id)?;
+    let dir_ok = !request.dir_name.is_empty()
+        && !request.dir_name.starts_with('.')
+        && !request.dir_name.contains(['/', '\\']);
+    let source = external_skill_dirs(&root)
+        .into_iter()
+        .find(|(kind, _)| *kind == request.source_kind);
+    let (true, Some((_, source_dir)), true) = (
+        dir_ok,
+        source,
+        matches!(request.target_scope.as_str(), "project" | "global"),
+    ) else {
+        return Err(terminal_error(
+            "invalid_skill",
+            "A known source, skill folder, and target scope are required.",
+            op,
+        ));
+    };
+    let pool = open_domain_database(&app, &db).await?;
+    if request.target_scope == "project" && !check_workspace_trust(&pool, &trusted, &root).await {
+        return Err(terminal_error(
+            "workspace_not_trusted",
+            "Trust this workspace before changing project skills.",
+            op,
+        ));
+    }
+    let (project_dir, global_dir) = rook_skill_dirs(&root);
+    let dest = if request.target_scope == "project" {
+        project_dir
+    } else {
+        global_dir
+    };
+    let slug = slugify_skill_dir(&request.dir_name);
+    import_skill_dir(
+        &source_dir.join(&request.dir_name),
+        &dest,
+        &slug,
+        request.overwrite,
+    )
+    .map_err(|m| terminal_error("skill_import_failed", &m, op))?;
+    log_skill_activity(
+        &pool,
+        root.to_string_lossy().as_ref(),
+        &request.dir_name,
+        &request.target_scope,
+        "import",
+        format!(
+            "Imported \"{}\" from {}",
+            request.dir_name, request.source_kind
+        ),
+    )
+    .await;
+    snapshot_for_root(&app, &db, &trusted, &processes, &root, op).await
+}
+
 #[cfg(test)]
 mod capabilities_tests {
     use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("laplace-{tag}-{}", crypto_operation_id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn skill_md(name: &str) -> String {
+        format!("---\nname: {name}\ndescription: demo\n---\n\nBody\n")
+    }
+
+    #[test]
+    fn validates_slugs_and_rejects_overwrite_and_symlinks() {
+        assert!(valid_skill_slug("code-review_2"));
+        assert!(!valid_skill_slug("../x"));
+        assert!(!valid_skill_slug("Upper"));
+        assert!(!valid_skill_slug(""));
+        assert_eq!(slugify_skill_dir(" My Skill! "), "my-skill");
+
+        let root = temp_dir("skillw");
+        let skills = root.join(".rook").join("skills");
+        write_skill_to_root(&skills, "demo", &skill_md("demo"), false).unwrap();
+        assert!(write_skill_to_root(&skills, "demo", &skill_md("demo"), false).is_err());
+        write_skill_to_root(&skills, "demo", &skill_md("demo2"), true).unwrap();
+        let mut found = Vec::new();
+        scan_skills_in_dir(&skills, "project", &mut HashSet::new(), &mut found);
+        assert_eq!(found[0].name, "demo2");
+
+        #[cfg(unix)]
+        {
+            let outside = temp_dir("outside");
+            std::os::unix::fs::symlink(&outside, skills.join("evil")).unwrap();
+            assert!(write_skill_to_root(&skills, "evil", &skill_md("evil"), true).is_err());
+            assert!(delete_skill_from_root(&skills, "project", "evil").is_err());
+            let _ = fs::remove_dir_all(&outside);
+        }
+
+        delete_skill_from_root(&skills, "project", "demo2").unwrap();
+        assert!(!skills.join("demo").exists());
+        assert!(delete_skill_from_root(&skills, "project", "demo2").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn external_scan_reports_sync_status_and_import_copies_files() {
+        let base = temp_dir("ext");
+        let ext = base.join("agents");
+        let rook_dir = base.join("rook");
+        write_skill_to_root(&ext, "alpha", &skill_md("alpha"), false).unwrap();
+        fs::write(ext.join("alpha").join("notes.txt"), "hi").unwrap();
+        let dirs = vec![("global_agents", ext.clone())];
+
+        let status = |rook: &Vec<CapabilitySkillSummary>| {
+            scan_external_skills_in(&dirs, rook)[0].sync_status.clone()
+        };
+        let mut rook = Vec::new();
+        assert_eq!(status(&rook), "not_in_rook");
+
+        import_skill_dir(&ext.join("alpha"), &rook_dir, "alpha", false).unwrap();
+        assert!(rook_dir.join("alpha").join("notes.txt").is_file());
+        assert!(import_skill_dir(&ext.join("alpha"), &rook_dir, "alpha", false).is_err());
+        scan_skills_in_dir(&rook_dir, "global", &mut HashSet::new(), &mut rook);
+        assert_eq!(status(&rook), "synced");
+
+        fs::write(
+            ext.join("alpha").join("SKILL.md"),
+            skill_md("alpha") + "more",
+        )
+        .unwrap();
+        assert_eq!(status(&rook), "drifted");
+        import_skill_dir(&ext.join("alpha"), &rook_dir, "alpha", true).unwrap();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_disk_add_edit_toggle_remove_preserves_secrets() {
+        let root = temp_dir("mcpd");
+        let req =
+            |action: &str, transport: Option<&str>, command: Option<&str>| UpdateMcpServerRequest {
+                schema_version: 1,
+                operation_id: "op".to_owned(),
+                project_id: String::new(),
+                action: action.to_owned(),
+                scope: "project".to_owned(),
+                name: "docs".to_owned(),
+                enabled: Some(false),
+                transport: transport.map(str::to_owned),
+                command: command.map(str::to_owned),
+                args: Some(vec!["-y".to_owned()]),
+                url: Some("https://example.com/mcp".to_owned()),
+            };
+        update_mcp_json_on_disk(&root, &req("add", Some("stdio"), Some("npx"))).unwrap();
+        assert!(update_mcp_json_on_disk(&root, &req("add", Some("stdio"), Some("npx"))).is_err());
+        let path = root.join(".pi").join("mcp.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        doc["mcpServers"]["docs"]["env"] = serde_json::json!({ "TOKEN": "secret" });
+        fs::write(&path, doc.to_string()).unwrap();
+
+        update_mcp_json_on_disk(&root, &req("edit", Some("http"), None)).unwrap();
+        update_mcp_json_on_disk(&root, &req("toggle", None, None)).unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let entry = &after["mcpServers"]["docs"];
+        assert_eq!(entry["url"], "https://example.com/mcp");
+        assert!(entry.get("command").is_none());
+        assert_eq!(entry["enabled"], false);
+        assert_eq!(entry["env"]["TOKEN"], "secret");
+
+        assert!(update_mcp_json_on_disk(&root, &req("edit", Some("stdio"), Some(" "))).is_err());
+        update_mcp_json_on_disk(&root, &req("remove", None, None)).unwrap();
+        assert!(update_mcp_json_on_disk(&root, &req("remove", None, None)).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probes_binaries_and_steering_files() {
+        assert!(command_on_path("sh"));
+        assert!(!command_on_path("definitely-not-a-real-binary-xyz"));
+        let root = temp_dir("steer");
+        fs::write(root.join("AGENTS.md"), "x").unwrap();
+        let files = steering_files(&root);
+        assert!(files[0].exists && files[0].digest.is_some());
+        assert!(!files[1].exists);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn redacts_mcp_secrets_and_distinguishes_configured_enabled_connected_authorized() {
