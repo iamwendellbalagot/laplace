@@ -1510,9 +1510,7 @@ kbd,
   margin: 0;
 }
 .rook-chat-topbar,
-.rook-chat-actions,
-.rook-provider-heading,
-.rook-provider-row {
+.rook-chat-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1849,239 +1847,763 @@ kbd,
 .editor-tab-conflict {
   color: var(--brass-light);
 }
+/* ==========================================================================
+   Rook Model Catalog & Provider Setup Modals (1990s Anime Technical Console)
+   ========================================================================== */
+
+.rook-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: rgb(0 0 0 / 68%);
+  backdrop-filter: blur(2px);
+}
+
 .rook-model-dialog {
   position: fixed;
-  z-index: 11;
+  z-index: 1000;
   top: 50%;
   left: 50%;
-  width: min(768px, calc(100vw - 32px));
-  max-height: min(680px, 82vh);
-  overflow: auto;
   transform: translate(-50%, -50%);
-  padding: 28px 32px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 28px 80px rgb(0 0 0 / 45%);
-}
-.rook-model-heading {
+  width: min(760px, calc(100vw - 32px));
+  height: min(600px, 86vh);
   display: flex;
-  align-items: center;
-  gap: 20px;
-  margin-bottom: 22px;
-}
-.rook-model-icon {
-  display: grid;
-  width: 52px;
-  height: 58px;
-  flex: none;
-  place-items: center;
-  border-right: 1px solid var(--border);
-  color: var(--brass-light);
-  font-size: 32px;
-}
-.rook-model-heading > div {
-  flex: 1;
-}
-.rook-model-heading h2 {
-  margin: 0 0 5px;
-  font: 500 24px var(--sans);
-}
-.rook-model-heading p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 14px;
-}
-.rook-model-close {
-  align-self: flex-start;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  font-size: 28px;
-  line-height: 1;
-}
-.rook-model-search {
-  display: flex;
-  min-height: 54px;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 14px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--canvas);
-  color: var(--text-secondary);
-  font-size: 20px;
-}
-.rook-model-search input {
-  width: 100%;
-  min-height: 52px;
+  flex-direction: column;
   padding: 0;
-  border: 0;
-  outline: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.rook-model-head {
+  flex: 0 0 auto;
+}
+
+.rook-model-search-deck {
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+}
+
+.rook-model-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  transition:
+    border-color 100ms ease,
+    box-shadow 100ms ease;
+}
+
+.rook-model-search-bar:focus-within {
+  border-color: color-mix(in srgb, var(--brass) 65%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brass) 40%, transparent);
+}
+
+.rook-model-search-icon {
+  color: var(--muted);
+  font: 500 14px/1 var(--mono);
+  user-select: none;
+}
+
+.rook-model-search-bar input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
   background: transparent;
   color: var(--text);
-  font-size: 17px;
+  font: 500 11.5px var(--mono);
+  letter-spacing: 0.4px;
 }
-.rook-model-search kbd {
-  flex: none;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-hover);
+
+.rook-model-search-bar input::placeholder {
   color: var(--muted);
-  font: 12px var(--mono);
+  font: 500 11px var(--mono);
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
 }
+
+.rook-model-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: 500 14px/1 var(--mono);
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.rook-model-search-clear:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.rook-model-search-kbd {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--muted);
+  font: 600 9.5px/1 var(--mono);
+  user-select: none;
+}
+
 .rook-model-list {
-  display: grid;
-  max-height: min(48vh, 410px);
-  overflow: auto;
-  gap: 5px;
-}
-.rook-model-list button {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
   display: flex;
-  min-height: 51px;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rook-model-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rook-model-group-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  user-select: none;
+}
+
+.rook-model-group-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  flex: 0 0 5px;
+}
+
+.rook-model-group-dot.is-online {
+  background: var(--green);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--green) 70%, transparent);
+}
+
+.rook-model-group-dot.is-offline {
+  background: var(--amber);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--amber) 70%, transparent);
+}
+
+.rook-model-group-title {
+  color: var(--brass-light);
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.rook-model-group-pill {
+  font: 600 9px/1.2 var(--mono);
+  padding: 1px 5px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.rook-model-group-pill.is-online {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green) 30%, transparent);
+}
+
+.rook-model-group-pill.is-offline {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent);
+}
+
+.rook-model-group-line {
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.rook-model-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rook-model-slot {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 16px;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  background: transparent;
+  gap: 12px;
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-left: 2px solid transparent;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 100ms ease,
+    background-color 100ms ease;
+}
+
+.rook-model-slot:hover {
+  border-color: color-mix(in srgb, var(--brass) 45%, var(--border));
+  background: color-mix(in srgb, var(--brass) 6%, var(--surface));
+}
+
+.rook-model-slot.is-selected {
+  border-color: color-mix(in srgb, var(--brass) 60%, var(--border));
+  border-left: 3px solid var(--brass);
+  background: color-mix(in srgb, var(--brass) 12%, var(--surface));
+}
+
+.rook-model-slot.is-unconfigured:not(.is-selected):hover {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+  background: color-mix(in srgb, var(--amber) 6%, var(--surface));
+}
+
+.rook-model-slot-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.rook-model-slot-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rook-model-slot-beacon {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  flex: 0 0 6px;
+}
+
+.rook-model-slot-beacon.is-ready {
+  background: var(--green);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--green) 70%, transparent);
+}
+
+.rook-model-slot-beacon.is-selected {
+  background: var(--brass);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--brass) 80%, transparent);
+}
+
+.rook-model-slot-beacon.is-alert {
+  background: var(--amber);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--amber) 70%, transparent);
+}
+
+.rook-model-slot-name {
+  color: var(--text);
+  font: 600 12.5px/1.2 var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rook-model-slot-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rook-model-slot-id {
+  color: var(--muted);
+  font: 10px/1.2 var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rook-model-tag.is-ws {
+  color: var(--cyan);
+  font: 600 9px/1 var(--mono);
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent);
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+
+.rook-model-slot-state {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+
+.rook-model-status-badge {
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.5px;
+  padding: 3px 6px;
+  border-radius: 2px;
+  user-select: none;
+}
+
+.rook-model-status-badge.is-active {
+  color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brass) 38%, transparent);
+}
+
+.rook-model-status-badge.is-select {
+  color: var(--muted);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.rook-model-status-badge.is-setup {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+}
+
+.rook-model-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 40px 16px;
+  text-align: center;
+}
+
+.rook-model-empty-code {
+  color: var(--amber);
+  font: 600 10.5px/1 var(--mono);
+  letter-spacing: 1px;
+}
+
+.rook-model-empty p {
+  color: var(--muted);
+  font: 12px var(--sans);
+  margin: 0;
+}
+
+/* ==========================================================================
+   Rook Provider Setup Modal (.rook-setup-dialog)
+   ========================================================================== */
+
+.rook-setup-overlay {
+  z-index: 1010;
+}
+
+.rook-setup-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1020;
+  width: min(540px, calc(100vw - 32px));
+  max-height: min(580px, 86vh);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.rook-setup-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rook-setup-target-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-left: 2px solid var(--amber);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+}
+
+.rook-setup-target-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rook-setup-label {
+  color: var(--muted);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.6px;
+  user-select: none;
+}
+
+.rook-setup-val {
+  color: var(--text);
+  font: 600 11.5px/1 var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rook-setup-status-tag.is-offline {
+  color: var(--amber);
+  font: 600 9px/1.2 var(--mono);
+  padding: 2px 5px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+  letter-spacing: 0.5px;
+}
+
+.rook-setup-env-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed color-mix(in srgb, var(--amber) 50%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--amber) 8%, transparent);
+}
+
+.rook-setup-env-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--amber);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.8px;
+}
+
+.rook-setup-alert-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--amber);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--amber) 75%, transparent);
+}
+
+.rook-setup-env-code {
+  display: block;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--text);
+  font: 11px/1.3 var(--mono);
+}
+
+.rook-setup-env-tip {
+  margin: 0;
+  color: var(--muted);
+  font: 11px/1.3 var(--sans);
+}
+
+.rook-setup-methods-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rook-setup-section-label {
+  color: var(--brass-light);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.7px;
+  user-select: none;
+}
+
+.rook-setup-methods-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 6px;
+}
+
+.rook-setup-method-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--brass) 30%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
   color: var(--text);
   cursor: pointer;
   text-align: left;
-  font-size: 16px;
+  transition: all 120ms ease;
 }
-.rook-model-list button:hover,
-.rook-model-list button.is-selected {
-  border-color: color-mix(in srgb, var(--brass) 35%, var(--border));
-  background: var(--brass-tint);
+
+.rook-setup-method-btn:hover:not(:disabled) {
+  border-color: var(--brass);
+  background: color-mix(in srgb, var(--brass) 12%, var(--surface));
 }
-.rook-model-group h3 {
+
+.rook-setup-method-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.rook-setup-method-badge {
+  color: var(--brass-light);
+  font: 600 9px/1 var(--mono);
+  user-select: none;
+}
+
+.rook-setup-method-name {
+  font: 600 11px/1.2 var(--sans);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rook-setup-no-auth {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.rook-setup-no-auth-tag {
+  color: var(--muted);
+  font: 600 9.5px/1 var(--mono);
+}
+
+.rook-setup-no-auth p {
+  margin: 0;
+  color: var(--muted);
+  font: 11px/1.3 var(--sans);
+}
+
+.rook-setup-active-login {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--amber) 50%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+}
+
+.rook-setup-active-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rook-setup-spinner {
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  flex: 0 0 7px;
+  background: var(--amber);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--amber) 80%, transparent);
+  animation: rook-setup-pulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes rook-setup-pulse {
+  from {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.rook-setup-login-text {
+  color: var(--amber);
+  font: 600 9.5px/1.2 var(--mono);
+  letter-spacing: 0.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rook-setup-cancel-btn {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 0 8px;
+  font: 600 9.5px/1 var(--mono);
+}
+
+.rook-setup-event-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+}
+
+.rook-setup-device-code-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rook-setup-deck-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.6px;
+}
+
+.rook-setup-deck-badge {
+  color: var(--cyan);
+}
+
+.rook-setup-deck-instructions {
+  margin: 0;
+  color: var(--text-secondary);
+  font: 11.5px/1.3 var(--sans);
+}
+
+.rook-setup-code-frame {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  margin: 15px 5px 4px;
-  color: var(--muted);
-  font: 15px var(--sans);
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--cyan) 40%, var(--border));
+  border-radius: 2px;
+  background: var(--canvas);
 }
-.rook-model-group h3::after {
-  height: 1px;
+
+.rook-setup-code-label {
+  color: var(--muted);
+  font: 600 9.5px/1 var(--mono);
+}
+
+.rook-setup-code-display {
+  color: var(--cyan);
+  font: 700 18px/1 var(--mono);
+  letter-spacing: 2px;
+}
+
+.rook-setup-code-copy {
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--cyan) 45%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  color: var(--cyan);
+  font: 600 9.5px/1 var(--mono);
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.rook-setup-code-copy:hover {
+  background: color-mix(in srgb, var(--cyan) 22%, transparent);
+  border-color: var(--cyan);
+}
+
+.rook-setup-url-actions {
+  display: flex;
+}
+
+.rook-setup-url-btn {
+  width: 100%;
+  min-height: 28px;
+  font: 600 10.5px/1 var(--mono);
+  justify-content: center;
+}
+
+.rook-setup-event-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-secondary);
+  font: 11.5px/1.3 var(--mono);
+}
+
+.rook-setup-msg-icon {
+  color: var(--brass-light);
+  font-weight: bold;
+}
+
+.rook-setup-prompt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+
+.rook-setup-prompt-label {
+  color: var(--muted);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.6px;
+}
+
+.rook-setup-prompt-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.rook-setup-select,
+.rook-setup-input {
   flex: 1;
-  background: var(--border);
-  content: "";
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--text);
+  font: 11.5px var(--mono);
 }
-.rook-setup-overlay {
-  z-index: 12;
+
+.rook-setup-select:focus,
+.rook-setup-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--brass) 65%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brass) 40%, transparent);
 }
-.rook-setup-dialog {
-  z-index: 13;
-  width: min(520px, calc(100vw - 32px));
-  padding: 24px;
+
+.rook-setup-submit-btn {
+  min-height: 32px;
+  padding: 0 14px;
+  font: 600 10px/1 var(--mono);
 }
-.rook-setup-dialog .rook-model-heading {
-  margin-bottom: 18px;
-}
-.rook-setup-dialog .rook-model-heading h2 {
-  font-size: 20px;
-}
-.rook-setup-dialog > h3 {
-  margin: 0 0 6px;
-  font: 500 15px var(--sans);
-}
-.rook-setup-dialog > p {
-  margin: 0 0 10px;
-  color: var(--muted);
-  font-size: 13px;
-}
-.rook-setup-actions {
+
+.rook-setup-footer {
+  flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;
-  margin-top: 18px;
-}
-.rook-model-list small,
-.rook-provider-row small {
-  display: block;
-  margin-top: 4px;
-  color: var(--muted);
-  font: 9px var(--mono);
-}
-.rook-provider-controls {
-  display: grid;
-  gap: 10px;
-  margin: 14px 0;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface);
-}
-.rook-provider-heading h3 {
-  margin: 0;
-  font: 400 17px var(--serif);
-}
-.rook-provider-row {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  padding: 10px 0;
+  padding: 10px 14px;
   border-top: 1px solid var(--border);
-}
-.rook-provider-row > div {
-  min-width: 220px;
-  flex: 1;
-}
-.rook-setup-hint {
-  color: var(--muted);
-  font-size: 11px;
-}
-.rook-draft-action {
-  align-self: flex-end;
-  border: 0;
-  background: transparent;
-  color: var(--brass-light);
-  cursor: pointer;
-  font-size: 11px;
-}
-.rook-setup-hint button {
-  border: 0;
-  background: none;
-  color: var(--brass);
-  cursor: pointer;
-  text-decoration: underline;
-}
-.rook-auth-prompt {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: end;
-}
-.rook-auth-prompt label {
-  width: 100%;
-  color: var(--muted);
-  font-size: 11px;
-}
-.rook-auth-prompt input,
-.rook-auth-prompt select {
-  min-height: 36px;
-  flex: 1;
-  padding: 0 9px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--text);
-}
-.rook-auth-event {
-  padding: 10px;
-  border: 1px solid var(--border);
-  color: var(--text-secondary);
-}
-.rook-auth-status {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  color: var(--muted);
-  font-size: 11px;
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
 .rook-version-note {
   align-self: center;
