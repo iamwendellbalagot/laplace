@@ -1848,15 +1848,20 @@ kbd,
   color: var(--brass-light);
 }
 /* ==========================================================================
-   Rook Model Catalog & Provider Setup Modals (1990s Anime Technical Console)
+   Rook Model Catalog & Provider Setup Modals (1990s Mecha Anime Console)
    ========================================================================== */
 
 .rook-modal-overlay {
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: rgb(0 0 0 / 68%);
-  backdrop-filter: blur(2px);
+  background: rgb(4 7 10 / 74%);
+  backdrop-filter: blur(3px);
+  overscroll-behavior: contain;
+}
+
+.app-shell[data-theme="light"] .rook-modal-overlay {
+  background: rgb(15 23 42 / 36%);
 }
 
 .rook-model-dialog {
@@ -1865,58 +1870,244 @@ kbd,
   top: 50% !important;
   left: 50% !important;
   transform: translate(-50%, -50%) !important;
-  width: min(760px, calc(100vw - 32px)) !important;
-  height: min(600px, 86vh) !important;
-  max-height: min(600px, 86vh) !important;
+  width: min(920px, calc(100vw - 32px)) !important;
+  height: min(640px, 86vh) !important;
+  max-height: min(640px, 86vh) !important;
   display: flex !important;
   flex-direction: column !important;
   padding: 0 !important;
   overflow: visible !important;
+  overscroll-behavior: contain;
   box-sizing: border-box !important;
-  border: 1px solid color-mix(in srgb, var(--brass) 44%, var(--border)) !important;
+  border: 1px solid color-mix(in srgb, var(--brass) 48%, var(--border)) !important;
   border-left: 3px solid var(--brass) !important;
   border-radius: 2px !important;
-  background: color-mix(in srgb, var(--shell) 95%, var(--canvas)) !important;
+  background-color: color-mix(
+    in srgb,
+    var(--shell) 96%,
+    var(--canvas)
+  ) !important;
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--brass) 22%, transparent),
-    0 28px 80px rgb(0 0 0 / 65%) !important;
+    inset 0 1px 0 color-mix(in srgb, var(--brass) 24%, transparent),
+    inset 0 0 40px color-mix(in srgb, var(--brass) 4%, transparent),
+    0 32px 90px rgb(0 0 0 / 72%) !important;
   background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 3px,
+      rgb(255 255 255 / 1.4%) 3px,
+      rgb(255 255 255 / 1.4%) 4px
+    ),
     linear-gradient(
       to right,
-      color-mix(in srgb, var(--brass) 3.5%, transparent) 1px,
+      color-mix(in srgb, var(--cyan) 4%, transparent) 1px,
       transparent 1px
     ),
     linear-gradient(
       to bottom,
-      color-mix(in srgb, var(--brass) 3.5%, transparent) 1px,
+      color-mix(in srgb, var(--cyan) 4%, transparent) 1px,
+      transparent 1px
+    ) !important;
+  background-size:
+    100% 4px,
+    28px 28px,
+    28px 28px !important;
+}
+
+.app-shell[data-theme="light"] .rook-model-dialog {
+  background-color: var(--surface) !important;
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--brass) 18%, transparent),
+    0 24px 64px rgb(15 23 42 / 20%) !important;
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--cyan) 6%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--cyan) 6%, transparent) 1px,
       transparent 1px
     ) !important;
   background-size: 28px 28px !important;
 }
 
-.app-shell[data-theme="light"] .rook-model-dialog {
-  background: var(--surface) !important;
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--brass) 18%, transparent),
-    0 20px 56px rgb(15 23 42 / 18%) !important;
+.rook-mecha-corner {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  z-index: 4;
 }
 
-.rook-model-head {
-  flex: 0 0 auto;
+.rook-mecha-corner.is-tl {
+  top: -4px;
+  left: -4px;
+  border-top: 2px solid var(--brass);
+  border-left: 2px solid var(--brass);
 }
 
-.rook-model-search-deck {
+.rook-mecha-corner.is-tr {
+  top: -4px;
+  right: -4px;
+  border-top: 2px solid var(--cyan);
+  border-right: 2px solid var(--cyan);
+}
+
+.rook-mecha-corner.is-bl {
+  bottom: -4px;
+  left: -4px;
+  border-bottom: 2px solid var(--cyan);
+  border-left: 2px solid var(--cyan);
+}
+
+.rook-mecha-corner.is-br {
+  bottom: -4px;
+  right: -4px;
+  border-bottom: 2px solid var(--brass);
+  border-right: 2px solid var(--brass);
+}
+
+.rook-mecha-corner.is-warning.is-tl,
+.rook-mecha-corner.is-warning.is-br {
+  border-color: var(--amber);
+}
+
+.rook-mecha-corner.is-warning.is-tr,
+.rook-mecha-corner.is-warning.is-bl {
+  border-color: color-mix(in srgb, var(--amber) 65%, var(--cyan));
+}
+
+.rook-mecha-head {
   flex: 0 0 auto;
-  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 50px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--brass) 9%, var(--surface)) 0%,
+    color-mix(in srgb, var(--surface) 88%, transparent) 48%,
+    color-mix(in srgb, var(--cyan) 6%, var(--surface)) 100%
+  );
 }
 
-.rook-model-search-bar {
+.rook-mecha-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rook-mecha-unit-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--brass) 65%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--brass) 14%, var(--canvas));
+  color: var(--brass-light);
+  font: 700 10px/1 var(--mono);
+  letter-spacing: 0.9px;
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  user-select: none;
+}
+
+.rook-mecha-title-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rook-mecha-subcode {
+  color: var(--cyan);
+  font: 600 9px/1 var(--mono);
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.rook-mecha-title {
+  margin: 0;
+  color: var(--text);
+  font: 700 13.5px/1.15 var(--sans);
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+}
+
+.rook-mecha-head-right {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 36px;
+  flex: 0 0 auto;
+}
+
+.rook-mecha-mounted-readout {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--brass) 35%, var(--border));
+  border-radius: 2px;
+  background: var(--canvas);
+}
+
+.rook-mecha-readout-label {
+  color: var(--muted);
+  font: 600 8.5px/1 var(--mono);
+  letter-spacing: 0.7px;
+  white-space: nowrap;
+}
+
+.rook-mecha-readout-val {
+  color: var(--brass-light);
+  font: 600 10.5px/1.1 var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rook-mecha-count-pill {
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--text-secondary);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.rook-mecha-close {
+  border-color: color-mix(in srgb, var(--border) 75%, transparent);
+  background: var(--canvas);
+}
+
+.rook-mecha-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 74%, transparent);
+}
+
+.rook-mecha-search-bar {
+  flex: 1 1 260px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: 2px;
@@ -1926,18 +2117,19 @@ kbd,
     box-shadow 100ms ease;
 }
 
-.rook-model-search-bar:focus-within {
-  border-color: color-mix(in srgb, var(--brass) 65%, var(--border));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brass) 40%, transparent);
+.rook-mecha-search-bar:focus-within {
+  border-color: color-mix(in srgb, var(--cyan) 72%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cyan) 36%, transparent);
 }
 
-.rook-model-search-icon {
-  color: var(--muted);
-  font: 500 14px/1 var(--mono);
+.rook-mecha-search-prompt {
+  color: var(--cyan);
+  font: 700 10px/1 var(--mono);
+  letter-spacing: 0.6px;
   user-select: none;
 }
 
-.rook-model-search-bar input {
+.rook-mecha-search-bar input {
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -1947,22 +2139,21 @@ kbd,
   background: transparent;
   color: var(--text);
   font: 500 11.5px var(--mono);
-  letter-spacing: 0.4px;
+  letter-spacing: 0.3px;
 }
 
-.rook-model-search-bar input::placeholder {
+.rook-mecha-search-bar input::placeholder {
   color: var(--muted);
-  font: 500 11px var(--mono);
+  font: 500 10.5px var(--mono);
   letter-spacing: 0.6px;
-  text-transform: uppercase;
 }
 
 .rook-model-search-clear {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: none;
   background: transparent;
@@ -1988,27 +2179,205 @@ kbd,
   user-select: none;
 }
 
-.rook-model-list {
+.rook-mecha-filter-tabs {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  overflow: hidden;
+}
+
+.rook-mecha-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.6px;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.rook-mecha-filter-btn:last-child {
+  border-right: 0;
+}
+
+.rook-mecha-filter-btn span {
+  color: var(--dim);
+  font-size: 9px;
+}
+
+.rook-mecha-filter-btn:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.rook-mecha-filter-btn.is-active {
+  background: color-mix(in srgb, var(--brass) 16%, var(--surface));
+  color: var(--brass-light);
+}
+
+.rook-mecha-filter-btn.is-active span {
+  color: var(--brass);
+}
+
+.rook-mecha-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.rook-mecha-rail {
+  flex: 0 0 198px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--canvas) 76%, var(--shell));
+}
+
+.rook-mecha-rail-head {
+  flex: 0 0 auto;
+  padding: 9px 12px 7px;
+  color: var(--muted);
+  font: 600 9px/1 var(--mono);
+  letter-spacing: 0.8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  user-select: none;
+}
+
+.rook-mecha-rail-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 3px;
 }
 
-.rook-model-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.rook-model-group-banner {
+.rook-mecha-division-btn {
   display: flex;
   align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-left: 2px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 11px/1.15 var(--mono);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 90ms ease,
+    border-color 90ms ease,
+    color 90ms ease;
+}
+
+.rook-mecha-division-btn:hover {
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  border-color: color-mix(in srgb, var(--border) 70%, transparent);
+  color: var(--text);
+}
+
+.rook-mecha-division-btn.is-active {
+  border-color: color-mix(in srgb, var(--brass) 45%, var(--border));
+  border-left: 3px solid var(--brass);
+  background: color-mix(in srgb, var(--brass) 12%, var(--surface));
+  color: var(--text);
+}
+
+.rook-mecha-div-led {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  flex: 0 0 5px;
+}
+
+.rook-mecha-div-led.is-all {
+  background: var(--cyan);
+}
+
+.rook-mecha-div-led.is-online {
+  background: var(--green);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--green) 70%, transparent);
+}
+
+.rook-mecha-div-led.is-offline {
+  background: var(--amber);
+}
+
+.rook-mecha-div-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rook-mecha-div-count {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--muted);
+  font: 600 9px/1.2 var(--mono);
+}
+
+.rook-mecha-deck {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 12px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rook-mecha-sector {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+}
+
+.rook-mecha-sector-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   user-select: none;
+}
+
+.rook-mecha-sector-idx {
+  padding: 2px 5px;
+  border: 1px solid color-mix(in srgb, var(--cyan) 40%, var(--border));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--cyan) 10%, var(--canvas));
+  color: var(--cyan);
+  font: 700 9px/1 var(--mono);
+}
+
+.rook-mecha-sector-endpoint {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+  font: 9.5px/1 var(--mono);
 }
 
 .rook-model-group-dot {
@@ -2030,14 +2399,14 @@ kbd,
 
 .rook-model-group-title {
   color: var(--brass-light);
-  font: 600 10px/1 var(--mono);
+  font: 700 10px/1 var(--mono);
   letter-spacing: 0.8px;
   text-transform: uppercase;
   white-space: nowrap;
 }
 
 .rook-model-group-pill {
-  font: 600 9px/1.2 var(--mono);
+  font: 600 8.5px/1.2 var(--mono);
   padding: 1px 5px;
   border-radius: 2px;
   white-space: nowrap;
@@ -2046,75 +2415,107 @@ kbd,
 .rook-model-group-pill.is-online {
   color: var(--green);
   background: color-mix(in srgb, var(--green) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--green) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green) 32%, transparent);
 }
 
 .rook-model-group-pill.is-offline {
   color: var(--amber);
   background: color-mix(in srgb, var(--amber) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--amber) 32%, transparent);
 }
 
 .rook-model-group-line {
   flex: 1;
   height: 1px;
-  background: color-mix(in srgb, var(--border) 60%, transparent);
+  background: color-mix(in srgb, var(--border) 65%, transparent);
 }
 
-.rook-model-slots {
+.rook-core-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 8px;
+}
+
+.rook-core-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 98px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--surface) 74%, var(--canvas));
+  background-image: linear-gradient(
+    225deg,
+    color-mix(in srgb, var(--brass) 16%, transparent) 0,
+    color-mix(in srgb, var(--brass) 16%, transparent) 7px,
+    transparent 7px
+  );
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 100ms ease,
+    background-color 100ms ease,
+    transform 100ms ease;
 }
 
-.rook-model-slot {
+.rook-core-card:hover:not(:disabled),
+.rook-core-card:focus-visible {
+  border-color: color-mix(in srgb, var(--cyan) 58%, var(--border));
+  border-left-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 7%, var(--surface));
+  outline: none;
+}
+
+.rook-core-card.is-selected {
+  border-color: color-mix(in srgb, var(--brass) 75%, var(--border));
+  border-left: 3px solid var(--brass);
+  background: color-mix(in srgb, var(--brass) 13%, var(--surface));
+  background-image: linear-gradient(
+    225deg,
+    var(--brass) 0,
+    var(--brass) 8px,
+    transparent 8px
+  );
+  box-shadow: inset 0 0 18px color-mix(in srgb, var(--brass) 8%, transparent);
+}
+
+.rook-core-card.is-unconfigured {
+  border-style: dashed;
+  border-left-style: solid;
+  border-left-color: color-mix(in srgb, var(--amber) 60%, var(--border));
+  background-image: linear-gradient(
+    225deg,
+    color-mix(in srgb, var(--amber) 24%, transparent) 0,
+    color-mix(in srgb, var(--amber) 24%, transparent) 7px,
+    transparent 7px
+  );
+}
+
+.rook-core-card.is-unconfigured:hover:not(:disabled),
+.rook-core-card.is-unconfigured:focus-visible {
+  border-color: color-mix(in srgb, var(--amber) 65%, var(--border));
+  border-left-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 8%, var(--surface));
+}
+
+.rook-core-card-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 46px;
-  padding: 7px 12px;
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-left: 2px solid transparent;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--surface) 60%, transparent);
-  cursor: pointer;
-  text-align: left;
-  transition:
-    border-color 100ms ease,
-    background-color 100ms ease;
-}
-
-.rook-model-slot:hover {
-  border-color: color-mix(in srgb, var(--brass) 45%, var(--border));
-  background: color-mix(in srgb, var(--brass) 6%, var(--surface));
-}
-
-.rook-model-slot.is-selected {
-  border-color: color-mix(in srgb, var(--brass) 60%, var(--border));
-  border-left: 3px solid var(--brass);
-  background: color-mix(in srgb, var(--brass) 12%, var(--surface));
-}
-
-.rook-model-slot.is-unconfigured:not(.is-selected):hover {
-  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
-  background: color-mix(in srgb, var(--amber) 6%, var(--surface));
-}
-
-.rook-model-slot-main {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
-}
-
-.rook-model-slot-head {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  min-width: 0;
+}
+
+.rook-core-serial {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font: 600 9px/1 var(--mono);
+  letter-spacing: 0.7px;
 }
 
 .rook-model-slot-beacon {
@@ -2131,7 +2532,7 @@ kbd,
 
 .rook-model-slot-beacon.is-selected {
   background: var(--brass);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--brass) 80%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--brass) 85%, transparent);
 }
 
 .rook-model-slot-beacon.is-alert {
@@ -2139,22 +2540,47 @@ kbd,
   box-shadow: 0 0 6px color-mix(in srgb, var(--amber) 70%, transparent);
 }
 
-.rook-model-slot-name {
-  color: var(--text);
-  font: 600 12.5px/1.2 var(--sans);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.rook-core-state-tag {
+  padding: 2px 5px;
+  border-radius: 2px;
+  font: 700 8.5px/1 var(--mono);
+  letter-spacing: 0.6px;
 }
 
-.rook-model-slot-meta {
+.rook-core-state-tag.is-active {
+  color: var(--on-accent);
+  background: var(--brass);
+}
+
+.rook-core-state-tag.is-ready {
+  color: var(--green);
+  border: 1px solid color-mix(in srgb, var(--green) 36%, transparent);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+
+.rook-core-state-tag.is-setup {
+  color: var(--amber);
+  border: 1px solid color-mix(in srgb, var(--amber) 40%, transparent);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+
+.rook-core-card-body {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 3px;
   min-width: 0;
 }
 
-.rook-model-slot-id {
+.rook-core-name {
+  color: var(--text);
+  font: 600 13px/1.25 var(--sans);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rook-core-id {
   color: var(--muted);
   font: 10px/1.2 var(--mono);
   overflow: hidden;
@@ -2162,45 +2588,92 @@ kbd,
   white-space: nowrap;
 }
 
-.rook-model-tag.is-ws {
-  color: var(--cyan);
-  font: 600 9px/1 var(--mono);
-  background: color-mix(in srgb, var(--cyan) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent);
-  padding: 1px 4px;
-  border-radius: 2px;
-}
-
-.rook-model-slot-state {
-  flex: 0 0 auto;
+.rook-core-card-foot {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
 
-.rook-model-status-badge {
-  font: 600 9.5px/1 var(--mono);
-  letter-spacing: 0.5px;
-  padding: 3px 6px;
+.rook-core-tier {
+  color: var(--dim);
+  font: 600 8.5px/1 var(--mono);
+  letter-spacing: 0.6px;
+}
+
+.rook-model-tag.is-ws {
+  color: var(--cyan);
+  font: 700 8.5px/1 var(--mono);
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cyan) 35%, transparent);
+  padding: 2px 5px;
   border-radius: 2px;
-  user-select: none;
 }
 
-.rook-model-status-badge.is-active {
-  color: var(--brass);
-  background: color-mix(in srgb, var(--brass) 15%, transparent);
-  border: 1px solid color-mix(in srgb, var(--brass) 38%, transparent);
-}
-
-.rook-model-status-badge.is-select {
+.rook-core-action {
   color: var(--muted);
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  font: 700 9px/1 var(--mono);
+  letter-spacing: 0.5px;
+  transition: color 90ms ease;
 }
 
-.rook-model-status-badge.is-setup {
+.rook-core-card:hover .rook-core-action,
+.rook-core-card:focus-visible .rook-core-action {
+  color: var(--cyan);
+}
+
+.rook-core-card.is-selected .rook-core-action {
+  color: var(--brass-light);
+}
+
+.rook-core-card.is-unconfigured:hover .rook-core-action,
+.rook-core-card.is-unconfigured:focus-visible .rook-core-action {
   color: var(--amber);
-  background: color-mix(in srgb, var(--amber) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+}
+
+.rook-mecha-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--canvas) 78%, var(--shell));
+  color: var(--dim);
+  font: 600 9.5px/1 var(--mono);
+}
+
+.rook-mecha-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.rook-mecha-hints kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: 600 9px/1 var(--mono);
+}
+
+.rook-mecha-link-telemetry {
+  color: var(--muted);
+  letter-spacing: 0.4px;
+}
+
+.rook-mecha-reset-btn {
+  min-height: 28px;
+  padding: 0 12px;
+  font: 600 10px/1 var(--mono);
+  border: 1px solid var(--border);
 }
 
 .rook-model-empty {
@@ -2208,14 +2681,14 @@ kbd,
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 40px 16px;
+  gap: 10px;
+  padding: 48px 16px;
   text-align: center;
 }
 
 .rook-model-empty-code {
   color: var(--amber);
-  font: 600 10.5px/1 var(--mono);
+  font: 700 11px/1 var(--mono);
   letter-spacing: 1px;
 }
 
@@ -2223,6 +2696,42 @@ kbd,
   color: var(--muted);
   font: 12px var(--sans);
   margin: 0;
+}
+
+@media (max-width: 720px) {
+  .rook-mecha-mounted-readout {
+    display: none;
+  }
+
+  .rook-mecha-body {
+    flex-direction: column;
+  }
+
+  .rook-mecha-rail {
+    flex: 0 0 auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .rook-mecha-rail-head {
+    display: none;
+  }
+
+  .rook-mecha-rail-list {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 6px 10px;
+  }
+
+  .rook-mecha-division-btn {
+    width: auto;
+    flex: 0 0 auto;
+    border-left: 1px solid transparent;
+  }
+
+  .rook-mecha-division-btn.is-active {
+    border-left: 1px solid color-mix(in srgb, var(--brass) 65%, var(--border));
+  }
 }
 
 /* ==========================================================================
@@ -2233,8 +2742,9 @@ kbd,
   position: fixed;
   inset: 0;
   z-index: 1020;
-  background: rgb(0 0 0 / 68%);
-  backdrop-filter: blur(2px);
+  background: rgb(4 7 10 / 74%);
+  backdrop-filter: blur(3px);
+  overscroll-behavior: contain;
 }
 
 .rook-setup-dialog {
@@ -2249,15 +2759,27 @@ kbd,
   display: flex !important;
   flex-direction: column !important;
   overflow: visible !important;
+  overscroll-behavior: contain;
   box-sizing: border-box !important;
   border: 1px solid color-mix(in srgb, var(--amber) 48%, var(--border)) !important;
   border-left: 3px solid var(--amber) !important;
   border-radius: 2px !important;
-  background: color-mix(in srgb, var(--shell) 95%, var(--canvas)) !important;
+  background-color: color-mix(
+    in srgb,
+    var(--shell) 96%,
+    var(--canvas)
+  ) !important;
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--amber) 24%, transparent),
-    0 28px 80px rgb(0 0 0 / 65%) !important;
+    0 28px 80px rgb(0 0 0 / 68%) !important;
   background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 3px,
+      rgb(255 255 255 / 1.4%) 3px,
+      rgb(255 255 255 / 1.4%) 4px
+    ),
     linear-gradient(
       to right,
       color-mix(in srgb, var(--amber) 3.5%, transparent) 1px,
@@ -2268,18 +2790,29 @@ kbd,
       color-mix(in srgb, var(--amber) 3.5%, transparent) 1px,
       transparent 1px
     ) !important;
-  background-size: 28px 28px !important;
+  background-size:
+    100% 4px,
+    28px 28px,
+    28px 28px !important;
 }
 
 .app-shell[data-theme="light"] .rook-setup-dialog {
-  background: var(--surface) !important;
+  background-color: var(--surface) !important;
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--amber) 20%, transparent),
     0 20px 56px rgb(15 23 42 / 18%) !important;
-}
-
-.rook-setup-dialog .anime-modal-reticles {
-  stroke: color-mix(in srgb, var(--amber) 70%, transparent);
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--amber) 4.5%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--amber) 4.5%, transparent) 1px,
+      transparent 1px
+    ) !important;
+  background-size: 28px 28px !important;
 }
 
 .rook-auto-approve-modal {
