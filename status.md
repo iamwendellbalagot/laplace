@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Scope-Aware Gen-Lens Commit Log Isolation (`src/features/review/diff-lens.ts`, `src/features/review/diff-lens-runner.ts`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`, `src/features/review/diff-lens.test.ts`):
+  - **Scope-Isolated Keys**: Updated `diffLensKey(projectId, filePath, scope)` to incorporate normalized scope (`archive:<base>..<head>` for commit comparisons, `working:<baseline>` for working tree). Prevents diff audit results from leaking across different Git log commits while retaining cached results when returning to a previously scanned commit.
+  - **Coordinated UI Invalidation**: Synchronized `lensMapKey`, left sidebar file list status diamonds, single/batch runners, and `ReviewInspectorDock`'s `commitRollup` to compute and index entries against `activeLensScope`.
+  - **Automatic Transition Cancellation**: Injected `cancelAllDiffLens(service)` and `batchCancelledRef.current = true` into `enterCommitCompare` and `handleSelectScope` to cleanly abort in-flight workers when switching between log commits or returning to the working tree.
+  - Verified with `npx prettier --write`, `npx tsc --noEmit`, `npx vitest run src/features/review/diff-lens.test.ts src/features/review/review-domain.test.ts` (2 files, 9 passed), `npx vite build` (1432 modules), and `git diff --check`. Native app and UI tests not run per `AGENTS.md`.
+
 - Completed: Fixed Gen-Lens Sidebar Results Rendering, Resilience & Commit Rollup (`src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`, `src/features/review/diff-lens.ts`, `src/features/review/diff-lens.test.ts`, `src/features/review/ReviewHeaderBar.tsx`, `src/features/review/review.css`):
   - **Commit Rollup in Right Sidebar**: Added a dedicated `COMMIT GEN-LENS ROLLUP` card at the top of inspector dock tab `01 Lens` displaying overall commit risk pill, audited/total files counter, total risk flags, and clickable file chips for immediate navigation between audited files in a commit.
   - **Left Sidebar Status Telemetry**: Upgraded file list diamonds with real-time states: pulsing cyan beacon (`is-running`) during hunk scans, amber/red warning beacon (`is-error`) with failure tooltip if preflight fails, and color-coded risk diamonds (`is-high`, `is-medium`, `is-low`) when ready.

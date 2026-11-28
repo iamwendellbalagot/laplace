@@ -51,8 +51,13 @@ const VALID_KINDS = new Set<DiffLensFindingKind>([
   "test_gap",
 ]);
 
-export function diffLensKey(projectId: string, filePath: string): string {
-  return `${projectId}\0${filePath}`;
+export function diffLensKey(
+  projectId: string,
+  filePath: string,
+  scope?: string | null,
+): string {
+  const normalizedScope = scope?.trim() || "working:head";
+  return `${projectId}\0${normalizedScope}\0${filePath}`;
 }
 
 export function validateDiffLensModel(

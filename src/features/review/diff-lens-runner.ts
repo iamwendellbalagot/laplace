@@ -136,14 +136,23 @@ export async function runDiffLens(options: {
   service: AppService;
   projectId: string;
   filePath: string;
+  scope?: string | null;
   digest: string;
   hunks: DiffHunk[];
   impact?: ImpactFileAnalysis;
   baselineLabel: string;
 }): Promise<void> {
-  const { service, projectId, filePath, digest, hunks, impact, baselineLabel } =
-    options;
-  const key = diffLensKey(projectId, filePath);
+  const {
+    service,
+    projectId,
+    filePath,
+    scope,
+    digest,
+    hunks,
+    impact,
+    baselineLabel,
+  } = options;
+  const key = diffLensKey(projectId, filePath, scope);
   const store = useDiffLensStore.getState();
   if (store.entries[key]?.status === "running") return;
 

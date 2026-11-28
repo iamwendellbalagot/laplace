@@ -344,6 +344,9 @@ export function WorkspaceReviewScreen({
   const enterCommitCompare = useCallback(
     async (range: ReviewCompareRange) => {
       if (!service.listGitRefDiffFiles) return;
+      batchCancelledRef.current = true;
+      setBatchLensProgress(null);
+      cancelAllDiffLens(service);
       setError(undefined);
       setLoading(true);
       try {
@@ -408,6 +411,9 @@ export function WorkspaceReviewScreen({
 
   const handleSelectScope = useCallback(
     (next: ReviewScopeMode) => {
+      batchCancelledRef.current = true;
+      setBatchLensProgress(null);
+      cancelAllDiffLens(service);
       if (next === "history") {
         setScopeMode("history");
         setViewMode("commits");
@@ -613,12 +619,17 @@ export function WorkspaceReviewScreen({
     );
   }, [activeWalkthroughStep, inWalkthroughMode, selectedFile]);
 
+  const activeLensScope =
+    isArchiveMode && compareRange
+      ? `archive:${compareRange.baseRef}..${compareRange.headRef}`
+      : `working:${workingBaseline}`;
+
   const activeDigest = isArchiveMode
     ? `${compareRange?.baseRef ?? ""}:${compareRange?.headRef ?? ""}`
     : (snapshot?.sourceDigest ?? "");
 
   const lensMapKey = selectedFile
-    ? diffLensKey(project.id, selectedFile)
+    ? diffLensKey(project.id, selectedFile, activeLensScope)
     : undefined;
   const allLensEntries = useDiffLensStore((s) => s.entries);
   const activeLensEntry = lensMapKey ? allLensEntries[lensMapKey] : undefined;
@@ -702,6 +713,7 @@ export function WorkspaceReviewScreen({
       service,
       projectId: project.id,
       filePath: selectedFile,
+      scope: activeLensScope,
       digest: activeDigest || "live",
       hunks: targetHunks,
       impact: activeFileImpact,
@@ -714,6 +726,7 @@ export function WorkspaceReviewScreen({
   }, [
     activeDigest,
     activeFileImpact,
+    activeLensScope,
     compareRange?.label,
     hunks,
     isArchiveMode,
@@ -776,12 +789,13 @@ export function WorkspaceReviewScreen({
               service,
               projectId: project.id,
               filePath: file.path,
+              scope: activeLensScope,
               digest: activeDigest || "live",
               hunks: fileHunks,
               impact: fileAnalysisByPath.get(file.path),
               baselineLabel,
             });
-            const key = diffLensKey(project.id, file.path);
+            const key = diffLensKey(project.id, file.path, activeLensScope);
             const entry = useDiffLensStore.getState().entries[key];
             if (entry?.status === "ready") {
               succeeded++;
@@ -822,6 +836,7 @@ export function WorkspaceReviewScreen({
     }
   }, [
     activeDigest,
+    activeLensScope,
     compareRange?.label,
     fileAnalysisByPath,
     isArchiveMode,
@@ -1640,7 +1655,9 @@ export function WorkspaceReviewScreen({
                         const active = selectedFile === file.path;
                         const fileImpact = fileAnalysisByPath.get(file.path);
                         const fileLensEntry =
-                          allLensEntries[diffLensKey(project.id, file.path)];
+                          allLensEntries[
+                            diffLensKey(project.id, file.path, activeLensScope)
+                          ];
                         const fileLens = fileLensEntry?.result;
                         const cleanPath = file.path.replace(/\/+$/, "");
                         const baseName =
@@ -2272,6 +2289,7 @@ export function WorkspaceReviewScreen({
           batchLensProgress={batchLensProgress}
           allFiles={rawVisibleFiles}
           onSelectFile={setSelectedFile}
+          scope={activeLensScope}
           impactReport={impactReport}
           activeFileImpact={activeFileImpact}
           isArchiveMode={isArchiveMode}

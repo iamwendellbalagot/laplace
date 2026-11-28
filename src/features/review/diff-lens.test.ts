@@ -242,4 +242,99 @@ The variable a was bumped from 1 to 99.
     expect(unconfigured?.message).toContain("Gen-Lens");
     expect(unconfigured?.message).toContain("ANTHROPIC_API_KEY");
   });
+
+  it("isolates cache keys and scan results across distinct commit and working scopes", async () => {
+    const filePath = "src/scoped.ts";
+    const kCommit1 = diffLensKey("/tmp/proj", filePath, "archive:base1..head1");
+    const kCommit2 = diffLensKey("/tmp/proj", filePath, "archive:base2..head2");
+    const kWorking = diffLensKey("/tmp/proj", filePath, "working:head");
+
+    expect(kCommit1).not.toBe(kCommit2);
+    expect(kCommit1).not.toBe(kWorking);
+    expect(kCommit1).toBe("/tmp/proj\0archive:base1..head1\0src/scoped.ts");
+    expect(kCommit2).toBe("/tmp/proj\0archive:base2..head2\0src/scoped.ts");
+    expect(kWorking).toBe("/tmp/proj\0working:head\0src/scoped.ts");
+
+    const hunks = computeDiffHunks("const v = 1;\n", "const v = 2;\n");
+    let rookListener: ((event: RookEvent) => void) | undefined;
+    const mockService = {
+      startRookAsk: vi.fn(async () => ({
+        providers: [
+          {
+            id: "openai",
+            name: "OpenAI",
+            source: "provider" as const,
+            authMethods: [],
+            configured: true,
+          },
+        ],
+        currentModel: {
+          id: "gpt-test",
+          name: "GPT Test",
+          provider: "openai",
+          configured: true,
+        },
+        capabilities: { modelCatalog: false },
+      })),
+      listenRook: vi.fn(async (listener: (event: RookEvent) => void) => {
+        rookListener = listener;
+        return () => {
+          rookListener = undefined;
+        };
+      }),
+      promptRookAsk: vi.fn(async (sessionId: string) => {
+        rookListener?.({
+          sessionId,
+          message: {
+            method: "session/update",
+            params: {
+              event: {
+                type: "text_delta",
+                text: JSON.stringify({
+                  summary: "Commit 1 audit.",
+                  overallRisk: "low",
+                  hunks: [
+                    {
+                      hunkIndex: 0,
+                      intent: "Update v",
+                      risk: "low",
+                      findings: [],
+                    },
+                  ],
+                }),
+              },
+            },
+          },
+        } as RookEvent);
+        rookListener?.({
+          sessionId,
+          message: {
+            method: "session/update",
+            params: { event: { type: "run_settled", aborted: false } },
+          },
+        } as RookEvent);
+      }),
+      stopRookAsk: vi.fn(async () => undefined),
+    } as unknown as AppService;
+
+    // Run for Commit 1
+    await runDiffLens({
+      service: mockService,
+      projectId: "/tmp/proj",
+      filePath,
+      scope: "archive:base1..head1",
+      digest: "dig-1",
+      hunks,
+      baselineLabel: "Commit 1",
+    });
+
+    // Commit 1 has ready entry
+    const store = useDiffLensStore.getState();
+    expect(store.entries[kCommit1]?.status).toBe("ready");
+    expect(store.entries[kCommit1]?.result?.summary).toBe("Commit 1 audit.");
+
+    // Commit 2 and working scope must be empty (isolated)
+    expect(store.entries[kCommit2]).toBeUndefined();
+    expect(store.entries[kWorking]).toBeUndefined();
+  });
 });

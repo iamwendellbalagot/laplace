@@ -40,6 +40,7 @@ export function ReviewInspectorDock({
   batchLensProgress,
   allFiles,
   onSelectFile,
+  scope,
   impactReport,
   activeFileImpact,
   isArchiveMode,
@@ -94,6 +95,7 @@ export function ReviewInspectorDock({
   batchLensProgress?: BatchLensProgress | null;
   allFiles?: Array<{ path: string }>;
   onSelectFile?: (path: string) => void;
+  scope?: string;
   impactReport?: WorkspaceImpactReport;
   activeFileImpact?: ImpactFileAnalysis;
   isArchiveMode: boolean;
@@ -172,7 +174,7 @@ export function ReviewInspectorDock({
     }> = [];
 
     for (const file of allFiles) {
-      const key = diffLensKey(projectId, file.path);
+      const key = diffLensKey(projectId, file.path, scope);
       const entry = allLensEntries[key];
       if (!entry) continue;
       if (entry.status === "ready" && entry.result) {
@@ -205,7 +207,7 @@ export function ReviewInspectorDock({
       totalFindings,
       fileEntries,
     };
-  }, [allFiles, allLensEntries, batchLensProgress?.running, projectId]);
+  }, [allFiles, allLensEntries, batchLensProgress?.running, projectId, scope]);
 
   const visibleComments = useMemo(
     () =>
