@@ -77,7 +77,6 @@ input:focus-visible,
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 100vh;
   height: 100dvh;
   max-height: 100dvh;
   min-height: 0;
@@ -8959,7 +8958,6 @@ dialog.anime-modal::backdrop {
   display: flex;
   flex-direction: column;
   width: min(392px, calc(100vw - 32px));
-  max-height: calc(100vh - 88px);
   max-height: calc(100dvh - 88px);
   border: 1px solid color-mix(in srgb, var(--brass) 48%, var(--border));
   border-left: 3px solid var(--brass);
