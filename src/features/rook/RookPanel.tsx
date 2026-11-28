@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import type { AppService } from "../../services/app-service";
 import type {
@@ -201,6 +201,11 @@ export function RookPanel({
   const [availabilityFilter, setAvailabilityFilter] =
     useState<ModelAvailabilityFilter>("all");
   const [sessionSearch, setSessionSearch] = useState("");
+  const modelTitleId = useId();
+  const setupTitleId = useId();
+  const modelDialogRef = useRef<HTMLDialogElement>(null);
+  const setupDialogRef = useRef<HTMLDialogElement>(null);
+  const outsidePressRef = useRef(false);
   const searchInput = useRef<HTMLInputElement>(null);
   const deckRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -233,6 +238,75 @@ export function RookPanel({
     availabilityFilter,
   });
   const selectedModelAvailable = Boolean(currentModel);
+
+  function closeSetupModal() {
+    if (activeLogin && session) {
+      void service
+        .cancelRookLogin(session, activeLogin)
+        .catch((failure) =>
+          setError(errorMessage(failure, "Sign-in cancellation failed.")),
+        );
+      setActiveLogin(undefined);
+      setActiveLoginProvider(undefined);
+      setAuthPrompt(undefined);
+      setAuthValue("");
+    }
+    setSetupModel(undefined);
+  }
+
+  function closeModelPicker() {
+    closeSetupModal();
+    setModelPickerOpen(false);
+  }
+
+  function openModelPicker() {
+    setSearch("");
+    setProviderFilter("all");
+    setAvailabilityFilter("all");
+    setSetupModel(undefined);
+    setModelPickerOpen(true);
+  }
+
+  function isPointerOutsideDialog(
+    event: React.PointerEvent<HTMLDialogElement>,
+  ) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    );
+  }
+
+  useEffect(() => {
+    const dialog = modelDialogRef.current;
+    if (!dialog) return;
+    if (modelPickerOpen) {
+      if (!dialog.open) {
+        if (typeof dialog.showModal === "function") dialog.showModal();
+        else dialog.setAttribute("open", "");
+      }
+      searchInput.current?.focus();
+    } else if (dialog.open || dialog.hasAttribute("open")) {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    }
+  }, [modelPickerOpen]);
+
+  useEffect(() => {
+    const dialog = setupDialogRef.current;
+    if (!dialog) return;
+    if (setupModel) {
+      if (!dialog.open) {
+        if (typeof dialog.showModal === "function") dialog.showModal();
+        else dialog.setAttribute("open", "");
+      }
+    } else if (dialog.open || dialog.hasAttribute("open")) {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    }
+  }, [setupModel]);
 
   function activateModelOption(model: RookModel, ready: boolean) {
     if (!ready) {
@@ -310,7 +384,7 @@ export function RookPanel({
       providerControlsAvailable
     ) {
       pendingModelPickerOpenRef.current = false;
-      setModelPickerOpen(true);
+      openModelPicker();
     }
   }, [
     activeProject,
@@ -1653,59 +1727,373 @@ export function RookPanel({
                 </div>
 
                 {providerControlsAvailable && (
-                  <Dialog.Root
-                    open={modelPickerOpen}
-                    onOpenChange={(open) => {
-                      if (!open && activeLogin) {
-                        void service
-                          .cancelRookLogin(session!, activeLogin)
-                          .catch((failure) =>
-                            setError(
-                              errorMessage(
-                                failure,
-                                "Sign-in cancellation failed.",
-                              ),
-                            ),
-                          );
-                        setActiveLogin(undefined);
-                        setActiveLoginProvider(undefined);
-                        setAuthPrompt(undefined);
-                        setAuthValue("");
-                      }
-                      setModelPickerOpen(open);
-                      if (open) {
-                        setSearch("");
-                        setProviderFilter("all");
-                        setAvailabilityFilter("all");
-                        setSetupModel(undefined);
-                      } else setSetupModel(undefined);
-                    }}
-                  >
-                    <Dialog.Trigger asChild>
-                      <button
-                        className="rook-model-trigger"
-                        type="button"
-                        disabled={!session}
-                        title={currentModel?.name ?? "Choose a model"}
-                      >
-                        <span className="rook-model-diamond" aria-hidden="true">
-                          ◇
-                        </span>
-                        <span className="rook-model-name">
-                          {currentModel?.name ?? "Choose model"}
-                        </span>
-                        <span className="rook-model-chevron" aria-hidden="true">
-                          ⌄
-                        </span>
-                      </button>
-                    </Dialog.Trigger>
-                    <Dialog.Portal>
-                      <Dialog.Overlay className="palette-overlay rook-modal-overlay" />
-                      <Dialog.Content
-                        className="rook-model-dialog"
-                        aria-describedby="rook-model-desc"
-                      >
-                        <div className="anime-modal-frame rook-catalog-frame">
+                  <>
+                    <button
+                      className="rook-model-trigger"
+                      type="button"
+                      disabled={!session}
+                      title={currentModel?.name ?? "Choose a model"}
+                      onClick={openModelPicker}
+                    >
+                      <span className="rook-model-diamond" aria-hidden="true">
+                        ◇
+                      </span>
+                      <span className="rook-model-name">
+                        {currentModel?.name ?? "Choose model"}
+                      </span>
+                      <span className="rook-model-chevron" aria-hidden="true">
+                        ⌄
+                      </span>
+                    </button>
+
+                    <dialog
+                      ref={modelDialogRef}
+                      className="anime-modal rook-model-dialog"
+                      aria-labelledby={modelTitleId}
+                      aria-describedby="rook-model-desc"
+                      onClose={closeModelPicker}
+                      onPointerDown={(event) => {
+                        outsidePressRef.current = isPointerOutsideDialog(event);
+                      }}
+                      onPointerUp={(event) => {
+                        if (
+                          outsidePressRef.current &&
+                          isPointerOutsideDialog(event)
+                        ) {
+                          closeModelPicker();
+                        }
+                        outsidePressRef.current = false;
+                      }}
+                    >
+                      <div className="anime-modal-frame rook-catalog-frame">
+                        <svg
+                          className="anime-modal-reticles"
+                          viewBox="0 0 600 400"
+                          preserveAspectRatio="none"
+                          aria-hidden="true"
+                        >
+                          <path d="M2 18V2H18" />
+                          <path d="M582 2H598V18" />
+                          <path d="M2 382V398H18" />
+                          <path d="M582 398H598V382" />
+                        </svg>
+                        <header className="anime-modal-head">
+                          <div className="anime-modal-head-left">
+                            <span
+                              className="anime-modal-beacon"
+                              aria-hidden="true"
+                            />
+                            <span className="anime-modal-code">
+                              SYS-RK // MODEL MANAGER
+                            </span>
+                            <h2 id={modelTitleId} className="anime-modal-title">
+                              Select Model
+                            </h2>
+                            <p id="rook-model-desc" className="visually-hidden">
+                              Select an AI neural routing model for active Rook
+                              session.
+                            </p>
+                          </div>
+                          <div className="anime-modal-head-right">
+                            <span className="anime-modal-count">
+                              {catalogView.readyModelsCount}/
+                              {catalogView.totalModelsCount} READY ·{" "}
+                              {catalogView.configuredProvidersCount}/
+                              {catalogView.totalProvidersCount} ONLINE
+                            </span>
+                            <button
+                              className="anime-modal-close"
+                              type="button"
+                              aria-label="Close model catalog"
+                              onClick={closeModelPicker}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </header>
+
+                        <div className="security-remediate-body">
+                          <p className="rook-catalog-copy">
+                            {currentModel
+                              ? `Active model: ${currentModel.name} (${currentModel.provider}:${currentModel.id}). `
+                              : "No active model selected. "}
+                            Select a ready model to switch immediately, or
+                            configure provider credentials for offline models.
+                          </p>
+
+                          <div className="rook-catalog-bar">
+                            <div
+                              className="rook-catalog-tabs"
+                              role="tablist"
+                              aria-label="Filter models by readiness"
+                            >
+                              <button
+                                type="button"
+                                role="tab"
+                                aria-selected={availabilityFilter === "all"}
+                                className={`rook-catalog-tab${
+                                  availabilityFilter === "all"
+                                    ? " is-active"
+                                    : ""
+                                }`}
+                                onClick={() => setAvailabilityFilter("all")}
+                              >
+                                All ({catalogView.totalModelsCount})
+                              </button>
+                              <button
+                                type="button"
+                                role="tab"
+                                aria-selected={availabilityFilter === "ready"}
+                                className={`rook-catalog-tab${
+                                  availabilityFilter === "ready"
+                                    ? " is-active"
+                                    : ""
+                                }`}
+                                onClick={() => setAvailabilityFilter("ready")}
+                              >
+                                Ready ({catalogView.readyModelsCount})
+                              </button>
+                              {catalogView.localModelsCount > 0 && (
+                                <button
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={availabilityFilter === "local"}
+                                  className={`rook-catalog-tab${
+                                    availabilityFilter === "local"
+                                      ? " is-active"
+                                      : ""
+                                  }`}
+                                  onClick={() => setAvailabilityFilter("local")}
+                                >
+                                  Local ({catalogView.localModelsCount})
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="rook-catalog-controls">
+                              {catalogView.divisions.length > 1 && (
+                                <select
+                                  className="rook-catalog-provider-select"
+                                  aria-label="Filter by provider"
+                                  value={providerFilter}
+                                  onChange={(event) =>
+                                    setProviderFilter(event.currentTarget.value)
+                                  }
+                                >
+                                  <option value="all">
+                                    All providers (
+                                    {catalogView.divisions.length})
+                                  </option>
+                                  {catalogView.divisions.map((division) => (
+                                    <option
+                                      key={division.id}
+                                      value={division.id}
+                                    >
+                                      {division.name} ({division.totalCount})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+
+                              <label className="rook-catalog-search">
+                                <input
+                                  ref={searchInput}
+                                  aria-label="Filter neural models"
+                                  placeholder="Filter models…"
+                                  value={search}
+                                  onChange={(event) =>
+                                    setSearch(event.currentTarget.value)
+                                  }
+                                  onKeyDown={(event) => {
+                                    if (event.key === "ArrowDown") {
+                                      const firstRow =
+                                        deckRef.current?.querySelector<HTMLButtonElement>(
+                                          ".rook-catalog-row:not(:disabled)",
+                                        );
+                                      if (firstRow) {
+                                        event.preventDefault();
+                                        firstRow.focus();
+                                      }
+                                    } else if (event.key === "Enter") {
+                                      const flatModels =
+                                        catalogView.groups.flatMap(
+                                          (g) => g.models,
+                                        );
+                                      if (flatModels.length === 1) {
+                                        event.preventDefault();
+                                        const onlyModel = flatModels[0]!;
+                                        const provider = providers.find(
+                                          (p) => p.id === onlyModel.provider,
+                                        );
+                                        activateModelOption(
+                                          onlyModel,
+                                          isModelReady(onlyModel, provider),
+                                        );
+                                      }
+                                    }
+                                  }}
+                                />
+                                {search && (
+                                  <button
+                                    type="button"
+                                    className="rook-model-search-clear"
+                                    onClick={() => setSearch("")}
+                                    title="Clear filter"
+                                    aria-label="Clear filter"
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                                <kbd className="rook-model-search-kbd">⌘K</kbd>
+                              </label>
+                            </div>
+                          </div>
+
+                          <div
+                            ref={deckRef}
+                            className="rook-catalog-list"
+                            onKeyDown={handleDeckKeyDown}
+                          >
+                            {!models.length ? (
+                              <p className="security-remediate-notice">
+                                No models available. Configure a provider
+                                credential to initialize catalog.
+                              </p>
+                            ) : !catalogView.filteredModelsCount ? (
+                              <div className="security-remediate-notice rook-catalog-empty">
+                                <span>
+                                  No models matched the current filter.
+                                </span>
+                                <button
+                                  type="button"
+                                  className="rook-catalog-mini-btn"
+                                  onClick={() => {
+                                    setSearch("");
+                                    setProviderFilter("all");
+                                    setAvailabilityFilter("all");
+                                    searchInput.current?.focus();
+                                  }}
+                                >
+                                  Reset filters
+                                </button>
+                              </div>
+                            ) : (
+                              catalogView.groups.flatMap((group) => {
+                                const provider = providers.find(
+                                  (item) => item.id === group.provider,
+                                );
+                                return group.models.map((model) => {
+                                  const ready = isModelReady(model, provider);
+                                  const selected =
+                                    currentModel?.provider === model.provider &&
+                                    currentModel.id === model.id;
+                                  const ledClass = selected
+                                    ? "is-selected"
+                                    : ready
+                                      ? "is-ready"
+                                      : "is-warn";
+                                  return (
+                                    <button
+                                      key={`${model.provider}/${model.id}`}
+                                      type="button"
+                                      disabled={pending}
+                                      className={`rook-catalog-row${
+                                        selected
+                                          ? " is-selected"
+                                          : ready
+                                            ? " is-ready"
+                                            : " is-untested"
+                                      }`}
+                                      onClick={() =>
+                                        activateModelOption(model, ready)
+                                      }
+                                    >
+                                      <div className="rook-catalog-row-top">
+                                        <span className="rook-catalog-title">
+                                          <span
+                                            className={`rook-catalog-led ${ledClass}`}
+                                            aria-hidden="true"
+                                          />
+                                          <span>{model.name}</span>
+                                          <span className="rook-catalog-role-tag">
+                                            {group.name}
+                                          </span>
+                                        </span>
+
+                                        <span className="rook-catalog-meta">
+                                          {model.source === "workspace" && (
+                                            <span className="rook-catalog-tag is-new">
+                                              LOCAL
+                                            </span>
+                                          )}
+                                          <span
+                                            className={`rook-catalog-status-pill ${ledClass}`}
+                                          >
+                                            {selected
+                                              ? "ACTIVE"
+                                              : ready
+                                                ? "READY"
+                                                : "AUTH REQUIRED"}
+                                          </span>
+                                          <span
+                                            className={`rook-catalog-mini-btn${
+                                              selected
+                                                ? " is-active"
+                                                : !ready
+                                                  ? " is-amber"
+                                                  : ""
+                                            }`}
+                                            aria-hidden="true"
+                                          >
+                                            {selected
+                                              ? "Mounted"
+                                              : ready
+                                                ? "Select"
+                                                : "Configure ↗"}
+                                          </span>
+                                        </span>
+                                      </div>
+
+                                      <div className="rook-catalog-path">
+                                        {model.provider}:{model.id}
+                                        {group.endpoint
+                                          ? ` · ${group.endpoint}`
+                                          : ""}
+                                      </div>
+                                    </button>
+                                  );
+                                });
+                              })
+                            )}
+                          </div>
+
+                          <p className="rook-catalog-copy">
+                            Use ↑↓ to navigate models, Enter to select, ⌘K to
+                            jump to search, or Esc to close.
+                          </p>
+                        </div>
+
+                        <footer className="security-remediate-foot">
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            onClick={closeModelPicker}
+                          >
+                            Close
+                          </button>
+                        </footer>
+                      </div>
+                    </dialog>
+
+                    <dialog
+                      ref={setupDialogRef}
+                      className="anime-modal rook-setup-dialog"
+                      aria-labelledby={setupTitleId}
+                      aria-describedby="rook-setup-desc"
+                      onClose={closeSetupModal}
+                    >
+                      {setupModel && (
+                        <div className="anime-modal-frame is-warning rook-setup-frame">
                           <svg
                             className="anime-modal-reticles"
                             viewBox="0 0 600 400"
@@ -1720,846 +2108,444 @@ export function RookPanel({
                           <header className="anime-modal-head">
                             <div className="anime-modal-head-left">
                               <span
-                                className="anime-modal-beacon"
+                                className="anime-modal-beacon is-warning"
                                 aria-hidden="true"
                               />
-                              <span className="anime-modal-code">
-                                SYS-RK // MODEL MANAGER
+                              <span className="anime-modal-code is-warning">
+                                AUTH-GATE //{" "}
+                                {providers
+                                  .find(
+                                    (item) => item.id === setupModel.provider,
+                                  )
+                                  ?.name.toUpperCase() ??
+                                  setupModel.provider.toUpperCase()}
                               </span>
-                              <Dialog.Title className="anime-modal-title">
-                                Select Model
-                              </Dialog.Title>
-                              <Dialog.Description
-                                id="rook-model-desc"
+                              <h2
+                                id={setupTitleId}
+                                className="anime-modal-title"
+                              >
+                                Set up{" "}
+                                {providers.find(
+                                  (item) => item.id === setupModel.provider,
+                                )?.name ?? setupModel.provider}
+                              </h2>
+                              <p
+                                id="rook-setup-desc"
                                 className="visually-hidden"
                               >
-                                Select an AI neural routing model for active
-                                Rook session.
-                              </Dialog.Description>
+                                Configure authentication credentials to enable{" "}
+                                {setupModel.name}.
+                              </p>
                             </div>
                             <div className="anime-modal-head-right">
-                              <span className="anime-modal-count">
-                                {catalogView.readyModelsCount}/
-                                {catalogView.totalModelsCount} READY ·{" "}
-                                {catalogView.configuredProvidersCount}/
-                                {catalogView.totalProvidersCount} ONLINE
-                              </span>
-                              <Dialog.Close asChild>
-                                <button
-                                  className="anime-modal-close"
-                                  type="button"
-                                  aria-label="Close model catalog"
-                                >
-                                  ×
-                                </button>
-                              </Dialog.Close>
+                              <span className="anime-modal-count">SEC-01</span>
+                              <button
+                                className="anime-modal-close"
+                                type="button"
+                                aria-label="Close setup modal"
+                                onClick={closeSetupModal}
+                              >
+                                ×
+                              </button>
                             </div>
                           </header>
 
-                          <div className="security-remediate-body">
-                            <p className="rook-catalog-copy">
-                              {currentModel
-                                ? `Active model: ${currentModel.name} (${currentModel.provider}:${currentModel.id}). `
-                                : "No active model selected. "}
-                              Select a ready model to switch immediately, or
-                              configure provider credentials for offline models.
-                            </p>
-
-                            <div className="rook-catalog-bar">
-                              <div
-                                className="rook-catalog-tabs"
-                                role="tablist"
-                                aria-label="Filter models by readiness"
-                              >
-                                <button
-                                  type="button"
-                                  role="tab"
-                                  aria-selected={availabilityFilter === "all"}
-                                  className={`rook-catalog-tab${
-                                    availabilityFilter === "all"
-                                      ? " is-active"
-                                      : ""
-                                  }`}
-                                  onClick={() => setAvailabilityFilter("all")}
-                                >
-                                  All ({catalogView.totalModelsCount})
-                                </button>
-                                <button
-                                  type="button"
-                                  role="tab"
-                                  aria-selected={availabilityFilter === "ready"}
-                                  className={`rook-catalog-tab${
-                                    availabilityFilter === "ready"
-                                      ? " is-active"
-                                      : ""
-                                  }`}
-                                  onClick={() => setAvailabilityFilter("ready")}
-                                >
-                                  Ready ({catalogView.readyModelsCount})
-                                </button>
-                                {catalogView.localModelsCount > 0 && (
-                                  <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={
-                                      availabilityFilter === "local"
-                                    }
-                                    className={`rook-catalog-tab${
-                                      availabilityFilter === "local"
-                                        ? " is-active"
-                                        : ""
-                                    }`}
-                                    onClick={() =>
-                                      setAvailabilityFilter("local")
-                                    }
-                                  >
-                                    Local ({catalogView.localModelsCount})
-                                  </button>
-                                )}
+                          <div className="rook-setup-body">
+                            <div className="rook-setup-target-card">
+                              <div className="rook-setup-target-row">
+                                <span className="rook-setup-label">
+                                  TARGET MODEL:
+                                </span>
+                                <span className="rook-setup-val">
+                                  {setupModel.name}
+                                </span>
                               </div>
-
-                              <div className="rook-catalog-controls">
-                                {catalogView.divisions.length > 1 && (
-                                  <select
-                                    className="rook-catalog-provider-select"
-                                    aria-label="Filter by provider"
-                                    value={providerFilter}
-                                    onChange={(event) =>
-                                      setProviderFilter(
-                                        event.currentTarget.value,
-                                      )
-                                    }
-                                  >
-                                    <option value="all">
-                                      All providers (
-                                      {catalogView.divisions.length})
-                                    </option>
-                                    {catalogView.divisions.map((division) => (
-                                      <option
-                                        key={division.id}
-                                        value={division.id}
-                                      >
-                                        {division.name} ({division.totalCount})
-                                      </option>
-                                    ))}
-                                  </select>
-                                )}
-
-                                <label className="rook-catalog-search">
-                                  <input
-                                    ref={searchInput}
-                                    autoFocus
-                                    aria-label="Filter neural models"
-                                    placeholder="Filter models…"
-                                    value={search}
-                                    onChange={(event) =>
-                                      setSearch(event.currentTarget.value)
-                                    }
-                                    onKeyDown={(event) => {
-                                      if (event.key === "ArrowDown") {
-                                        const firstRow =
-                                          deckRef.current?.querySelector<HTMLButtonElement>(
-                                            ".rook-catalog-row:not(:disabled)",
-                                          );
-                                        if (firstRow) {
-                                          event.preventDefault();
-                                          firstRow.focus();
-                                        }
-                                      } else if (event.key === "Enter") {
-                                        const flatModels =
-                                          catalogView.groups.flatMap(
-                                            (g) => g.models,
-                                          );
-                                        if (flatModels.length === 1) {
-                                          event.preventDefault();
-                                          const onlyModel = flatModels[0]!;
-                                          const provider = providers.find(
-                                            (p) => p.id === onlyModel.provider,
-                                          );
-                                          activateModelOption(
-                                            onlyModel,
-                                            isModelReady(onlyModel, provider),
-                                          );
-                                        }
-                                      }
-                                    }}
-                                  />
-                                  {search && (
-                                    <button
-                                      type="button"
-                                      className="rook-model-search-clear"
-                                      onClick={() => setSearch("")}
-                                      title="Clear filter"
-                                      aria-label="Clear filter"
-                                    >
-                                      ×
-                                    </button>
-                                  )}
-                                  <kbd className="rook-model-search-kbd">
-                                    ⌘K
-                                  </kbd>
-                                </label>
+                              <div className="rook-setup-target-row">
+                                <span className="rook-setup-label">
+                                  PROVIDER:
+                                </span>
+                                <span className="rook-setup-val">
+                                  {providers.find(
+                                    (item) => item.id === setupModel.provider,
+                                  )?.name ?? setupModel.provider}
+                                </span>
+                              </div>
+                              <div className="rook-setup-target-row">
+                                <span className="rook-setup-label">
+                                  LINK STATUS:
+                                </span>
+                                <span className="rook-setup-status-tag is-offline">
+                                  OFFLINE // AUTHENTICATION REQUIRED
+                                </span>
                               </div>
                             </div>
 
-                            <div
-                              ref={deckRef}
-                              className="rook-catalog-list"
-                              onKeyDown={handleDeckKeyDown}
-                            >
-                              {!models.length ? (
-                                <p className="security-remediate-notice">
-                                  No models available. Configure a provider
-                                  credential to initialize catalog.
+                            {providers.find(
+                              (item) => item.id === setupModel.provider,
+                            )?.missingEnvironmentVariables?.length ? (
+                              <div className="rook-setup-env-alert">
+                                <div className="rook-setup-env-header">
+                                  <span
+                                    className="rook-setup-alert-dot"
+                                    aria-hidden="true"
+                                  />
+                                  <span>MISSING ENVIRONMENT VARIABLE(S)</span>
+                                </div>
+                                <code className="rook-setup-env-code">
+                                  {providers
+                                    .find(
+                                      (item) => item.id === setupModel.provider,
+                                    )
+                                    ?.missingEnvironmentVariables?.join(", ")}
+                                </code>
+                                <p className="rook-setup-env-tip">
+                                  Export the keys above in your shell
+                                  environment, or authenticate via an
+                                  interactive method below.
                                 </p>
-                              ) : !catalogView.filteredModelsCount ? (
-                                <div className="security-remediate-notice rook-catalog-empty">
-                                  <span>
-                                    No models matched the current filter.
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className="rook-catalog-mini-btn"
-                                    onClick={() => {
-                                      setSearch("");
-                                      setProviderFilter("all");
-                                      setAvailabilityFilter("all");
-                                      searchInput.current?.focus();
-                                    }}
-                                  >
-                                    Reset filters
-                                  </button>
+                              </div>
+                            ) : null}
+
+                            <div className="rook-setup-methods-deck">
+                              <span className="rook-setup-section-label">
+                                // AVAILABLE AUTHENTICATION PROTOCOLS
+                              </span>
+                              {providers.find(
+                                (item) => item.id === setupModel.provider,
+                              )?.authMethods.length ? (
+                                <div className="rook-setup-methods-grid">
+                                  {providers
+                                    .find(
+                                      (item) => item.id === setupModel.provider,
+                                    )
+                                    ?.authMethods.map((method) => (
+                                      <button
+                                        key={method.type}
+                                        className="rook-setup-method-btn anime-cta-chamfer"
+                                        type="button"
+                                        disabled={Boolean(activeLogin)}
+                                        onClick={() => {
+                                          const loginId = crypto
+                                            .randomUUID()
+                                            .replaceAll("-", "");
+                                          setActiveLogin(loginId);
+                                          setActiveLoginProvider(
+                                            setupModel.provider,
+                                          );
+                                          setAuthEvent(undefined);
+                                          void service
+                                            .loginRookProvider(
+                                              session!,
+                                              loginId,
+                                              setupModel.provider,
+                                              method.type,
+                                            )
+                                            .then(async (result) => {
+                                              setProviders(result.providers);
+                                              setModels(result.models);
+                                              setCurrentModel(
+                                                result.currentModel,
+                                              );
+                                              if (
+                                                result.providers.find(
+                                                  (provider) =>
+                                                    provider.id ===
+                                                    setupModel.provider,
+                                                )?.configured
+                                              ) {
+                                                const selected =
+                                                  await service.selectRookModel(
+                                                    session!,
+                                                    setupModel,
+                                                  );
+                                                setCurrentModel(selected);
+                                                setSetupModel(undefined);
+                                                setModelPickerOpen(false);
+                                                void service
+                                                  .setRookThinkingLevel?.(
+                                                    session!,
+                                                  )
+                                                  .then((info) => {
+                                                    if (info?.current) {
+                                                      setThinkingLevel(
+                                                        info.current,
+                                                      );
+                                                    }
+                                                    if (
+                                                      Array.isArray(
+                                                        info?.available,
+                                                      )
+                                                    ) {
+                                                      setAvailableThinkingLevels(
+                                                        info.available,
+                                                      );
+                                                    }
+                                                  })
+                                                  .catch(() => undefined);
+                                              }
+                                            })
+                                            .catch((failure) =>
+                                              setError(
+                                                errorMessage(
+                                                  failure,
+                                                  "Sign-in failed.",
+                                                ),
+                                              ),
+                                            )
+                                            .finally(() => {
+                                              setActiveLogin(undefined);
+                                              setActiveLoginProvider(undefined);
+                                              setAuthPrompt(undefined);
+                                            });
+                                        }}
+                                      >
+                                        <span
+                                          className="rook-setup-method-badge"
+                                          aria-hidden="true"
+                                        >
+                                          [{method.type.toUpperCase()}]
+                                        </span>
+                                        <span className="rook-setup-method-name">
+                                          {method.loginLabel ?? method.name}
+                                        </span>
+                                      </button>
+                                    ))}
                                 </div>
                               ) : (
-                                catalogView.groups.flatMap((group) => {
-                                  const provider = providers.find(
-                                    (item) => item.id === group.provider,
-                                  );
-                                  return group.models.map((model) => {
-                                    const ready = isModelReady(model, provider);
-                                    const selected =
-                                      currentModel?.provider ===
-                                        model.provider &&
-                                      currentModel.id === model.id;
-                                    const ledClass = selected
-                                      ? "is-selected"
-                                      : ready
-                                        ? "is-ready"
-                                        : "is-warn";
-                                    return (
-                                      <button
-                                        key={`${model.provider}/${model.id}`}
-                                        type="button"
-                                        disabled={pending}
-                                        className={`rook-catalog-row${
-                                          selected
-                                            ? " is-selected"
-                                            : ready
-                                              ? " is-ready"
-                                              : " is-untested"
-                                        }`}
-                                        onClick={() =>
-                                          activateModelOption(model, ready)
-                                        }
-                                      >
-                                        <div className="rook-catalog-row-top">
-                                          <span className="rook-catalog-title">
-                                            <span
-                                              className={`rook-catalog-led ${ledClass}`}
-                                              aria-hidden="true"
-                                            />
-                                            <span>{model.name}</span>
-                                            <span className="rook-catalog-role-tag">
-                                              {group.name}
-                                            </span>
-                                          </span>
-
-                                          <span className="rook-catalog-meta">
-                                            {model.source === "workspace" && (
-                                              <span className="rook-catalog-tag is-new">
-                                                LOCAL
-                                              </span>
-                                            )}
-                                            <span
-                                              className={`rook-catalog-status-pill ${ledClass}`}
-                                            >
-                                              {selected
-                                                ? "ACTIVE"
-                                                : ready
-                                                  ? "READY"
-                                                  : "AUTH REQUIRED"}
-                                            </span>
-                                            <span
-                                              className={`rook-catalog-mini-btn${
-                                                selected
-                                                  ? " is-active"
-                                                  : !ready
-                                                    ? " is-amber"
-                                                    : ""
-                                              }`}
-                                              aria-hidden="true"
-                                            >
-                                              {selected
-                                                ? "Mounted"
-                                                : ready
-                                                  ? "Select"
-                                                  : "Configure ↗"}
-                                            </span>
-                                          </span>
-                                        </div>
-
-                                        <div className="rook-catalog-path">
-                                          {model.provider}:{model.id}
-                                          {group.endpoint
-                                            ? ` · ${group.endpoint}`
-                                            : ""}
-                                        </div>
-                                      </button>
-                                    );
-                                  });
-                                })
+                                <div className="rook-setup-no-auth">
+                                  <span className="rook-setup-no-auth-tag">
+                                    NO_INTERACTIVE_AUTH
+                                  </span>
+                                  <p>
+                                    This provider does not advertise interactive
+                                    sign-in methods. Configure its API
+                                    credentials in your environment variables,
+                                    then restart Rook.
+                                  </p>
+                                </div>
                               )}
                             </div>
 
-                            <p className="rook-catalog-copy">
-                              Use ↑↓ to navigate models, Enter to select, ⌘K to
-                              jump to search, or Esc to close.
-                            </p>
-                          </div>
-
-                          <footer className="security-remediate-foot">
-                            <Dialog.Close asChild>
-                              <button
-                                type="button"
-                                className="button button-quiet"
+                            {activeLogin && (
+                              <div
+                                className="rook-setup-active-login"
+                                role="status"
                               >
-                                Close
-                              </button>
-                            </Dialog.Close>
-                          </footer>
-                        </div>
-                      </Dialog.Content>
-                      {setupModel && (
-                        <Dialog.Root
-                          open
-                          onOpenChange={(open) => {
-                            if (!open) {
-                              if (activeLogin) {
-                                void service
-                                  .cancelRookLogin(session!, activeLogin)
-                                  .catch((failure) =>
-                                    setError(
-                                      errorMessage(
-                                        failure,
-                                        "Sign-in cancellation failed.",
-                                      ),
-                                    ),
-                                  );
-                                setActiveLogin(undefined);
-                                setActiveLoginProvider(undefined);
-                                setAuthPrompt(undefined);
-                                setAuthValue("");
-                              }
-                              setSetupModel(undefined);
-                            }
-                          }}
-                        >
-                          <Dialog.Portal>
-                            <Dialog.Overlay className="palette-overlay rook-setup-overlay" />
-                            <Dialog.Content
-                              className="rook-setup-dialog is-warning"
-                              aria-describedby="rook-setup-desc"
-                            >
-                              <svg
-                                className="anime-modal-reticles"
-                                viewBox="0 0 600 400"
-                                preserveAspectRatio="none"
-                                aria-hidden="true"
-                              >
-                                <path d="M2 18V2H18" />
-                                <path d="M582 2H598V18" />
-                                <path d="M2 382V398H18" />
-                                <path d="M582 398H598V382" />
-                              </svg>
-                              <header className="anime-modal-head">
-                                <div className="anime-modal-head-left">
+                                <div className="rook-setup-active-left">
                                   <span
-                                    className="anime-modal-beacon is-warning"
+                                    className="rook-setup-spinner"
                                     aria-hidden="true"
                                   />
-                                  <span className="anime-modal-code is-warning">
-                                    AUTH-GATE //{" "}
-                                    {providers
-                                      .find(
-                                        (item) =>
-                                          item.id === setupModel.provider,
-                                      )
-                                      ?.name.toUpperCase() ??
-                                      setupModel.provider.toUpperCase()}
+                                  <span className="rook-setup-login-text">
+                                    LINK IN PROGRESS // WAITING FOR PROVIDER
+                                    RESPONSE…
                                   </span>
-                                  <Dialog.Title className="visually-hidden">
-                                    Set up{" "}
-                                    {providers.find(
-                                      (item) => item.id === setupModel.provider,
-                                    )?.name ?? setupModel.provider}
-                                  </Dialog.Title>
-                                  <Dialog.Description
-                                    id="rook-setup-desc"
-                                    className="visually-hidden"
-                                  >
-                                    Configure authentication credentials to
-                                    enable {setupModel.name}.
-                                  </Dialog.Description>
                                 </div>
-                                <div className="anime-modal-head-right">
-                                  <span className="anime-modal-count">
-                                    SEC-01
-                                  </span>
-                                  <button
-                                    className="anime-modal-close"
-                                    type="button"
-                                    aria-label="Close setup modal"
-                                    onClick={() => {
-                                      if (activeLogin) {
-                                        void service
-                                          .cancelRookLogin(
-                                            session!,
-                                            activeLogin,
-                                          )
-                                          .catch(() => undefined);
+                                <button
+                                  type="button"
+                                  className="button anime-btn-danger anime-cta-chamfer rook-setup-cancel-btn"
+                                  onClick={() =>
+                                    void service
+                                      .cancelRookLogin(session!, activeLogin)
+                                      .catch((failure) =>
+                                        setError(
+                                          errorMessage(
+                                            failure,
+                                            "Sign-in cancellation failed.",
+                                          ),
+                                        ),
+                                      )
+                                      .finally(() => {
                                         setActiveLogin(undefined);
                                         setActiveLoginProvider(undefined);
                                         setAuthPrompt(undefined);
                                         setAuthValue("");
-                                      }
-                                      setSetupModel(undefined);
-                                    }}
-                                  >
-                                    ×
-                                  </button>
-                                </div>
-                              </header>
+                                      })
+                                  }
+                                >
+                                  ABORT LINK
+                                </button>
+                              </div>
+                            )}
 
-                              <div className="rook-setup-body">
-                                <div className="rook-setup-target-card">
-                                  <div className="rook-setup-target-row">
-                                    <span className="rook-setup-label">
-                                      TARGET MODEL:
-                                    </span>
-                                    <span className="rook-setup-val">
-                                      {setupModel.name}
-                                    </span>
-                                  </div>
-                                  <div className="rook-setup-target-row">
-                                    <span className="rook-setup-label">
-                                      PROVIDER:
-                                    </span>
-                                    <span className="rook-setup-val">
-                                      {providers.find(
-                                        (item) =>
-                                          item.id === setupModel.provider,
-                                      )?.name ?? setupModel.provider}
-                                    </span>
-                                  </div>
-                                  <div className="rook-setup-target-row">
-                                    <span className="rook-setup-label">
-                                      LINK STATUS:
-                                    </span>
-                                    <span className="rook-setup-status-tag is-offline">
-                                      OFFLINE // AUTHENTICATION REQUIRED
-                                    </span>
-                                  </div>
-                                </div>
-
-                                {providers.find(
-                                  (item) => item.id === setupModel.provider,
-                                )?.missingEnvironmentVariables?.length ? (
-                                  <div className="rook-setup-env-alert">
-                                    <div className="rook-setup-env-header">
-                                      <span
-                                        className="rook-setup-alert-dot"
-                                        aria-hidden="true"
-                                      />
-                                      <span>
-                                        MISSING ENVIRONMENT VARIABLE(S)
+                            {authEvent && (
+                              <div
+                                className="rook-setup-event-card"
+                                aria-live="polite"
+                              >
+                                {authEvent.type === "device_code" ? (
+                                  <div className="rook-setup-device-code-deck">
+                                    <div className="rook-setup-deck-head">
+                                      <span className="rook-setup-deck-badge">
+                                        DEVICE_CODE_EXCHANGE
                                       </span>
+                                      <span>FOLLOW INSTRUCTIONS BELOW</span>
                                     </div>
-                                    <code className="rook-setup-env-code">
-                                      {providers
-                                        .find(
-                                          (item) =>
-                                            item.id === setupModel.provider,
-                                        )
-                                        ?.missingEnvironmentVariables?.join(
-                                          ", ",
-                                        )}
-                                    </code>
-                                    <p className="rook-setup-env-tip">
-                                      Export the keys above in your shell
-                                      environment, or authenticate via an
-                                      interactive method below.
+                                    <p className="rook-setup-deck-instructions">
+                                      Navigate to the verification URL and input
+                                      code:
                                     </p>
-                                  </div>
-                                ) : null}
-
-                                <div className="rook-setup-methods-deck">
-                                  <span className="rook-setup-section-label">
-                                    // AVAILABLE AUTHENTICATION PROTOCOLS
-                                  </span>
-                                  {providers.find(
-                                    (item) => item.id === setupModel.provider,
-                                  )?.authMethods.length ? (
-                                    <div className="rook-setup-methods-grid">
-                                      {providers
-                                        .find(
-                                          (item) =>
-                                            item.id === setupModel.provider,
-                                        )
-                                        ?.authMethods.map((method) => (
-                                          <button
-                                            key={method.type}
-                                            className="rook-setup-method-btn anime-cta-chamfer"
-                                            type="button"
-                                            disabled={Boolean(activeLogin)}
-                                            onClick={() => {
-                                              const loginId = crypto
-                                                .randomUUID()
-                                                .replaceAll("-", "");
-                                              setActiveLogin(loginId);
-                                              setActiveLoginProvider(
-                                                setupModel.provider,
-                                              );
-                                              setAuthEvent(undefined);
-                                              void service
-                                                .loginRookProvider(
-                                                  session!,
-                                                  loginId,
-                                                  setupModel.provider,
-                                                  method.type,
-                                                )
-                                                .then(async (result) => {
-                                                  setProviders(
-                                                    result.providers,
-                                                  );
-                                                  setModels(result.models);
-                                                  setCurrentModel(
-                                                    result.currentModel,
-                                                  );
-                                                  if (
-                                                    result.providers.find(
-                                                      (provider) =>
-                                                        provider.id ===
-                                                        setupModel.provider,
-                                                    )?.configured
-                                                  ) {
-                                                    const selected =
-                                                      await service.selectRookModel(
-                                                        session!,
-                                                        setupModel,
-                                                      );
-                                                    setCurrentModel(selected);
-                                                    setSetupModel(undefined);
-                                                    setModelPickerOpen(false);
-                                                    void service
-                                                      .setRookThinkingLevel?.(
-                                                        session!,
-                                                      )
-                                                      .then((info) => {
-                                                        if (info?.current) {
-                                                          setThinkingLevel(
-                                                            info.current,
-                                                          );
-                                                        }
-                                                        if (
-                                                          Array.isArray(
-                                                            info?.available,
-                                                          )
-                                                        ) {
-                                                          setAvailableThinkingLevels(
-                                                            info.available,
-                                                          );
-                                                        }
-                                                      })
-                                                      .catch(() => undefined);
-                                                  }
-                                                })
-                                                .catch((failure) =>
-                                                  setError(
-                                                    errorMessage(
-                                                      failure,
-                                                      "Sign-in failed.",
-                                                    ),
-                                                  ),
-                                                )
-                                                .finally(() => {
-                                                  setActiveLogin(undefined);
-                                                  setActiveLoginProvider(
-                                                    undefined,
-                                                  );
-                                                  setAuthPrompt(undefined);
-                                                });
-                                            }}
-                                          >
-                                            <span
-                                              className="rook-setup-method-badge"
-                                              aria-hidden="true"
-                                            >
-                                              [{method.type.toUpperCase()}]
-                                            </span>
-                                            <span className="rook-setup-method-name">
-                                              {method.loginLabel ?? method.name}
-                                            </span>
-                                          </button>
-                                        ))}
-                                    </div>
-                                  ) : (
-                                    <div className="rook-setup-no-auth">
-                                      <span className="rook-setup-no-auth-tag">
-                                        NO_INTERACTIVE_AUTH
+                                    <div className="rook-setup-code-frame">
+                                      <span className="rook-setup-code-label">
+                                        USER CODE:
                                       </span>
-                                      <p>
-                                        This provider does not advertise
-                                        interactive sign-in methods. Configure
-                                        its API credentials in your environment
-                                        variables, then restart Rook.
-                                      </p>
-                                    </div>
-                                  )}
-                                </div>
-
-                                {activeLogin && (
-                                  <div
-                                    className="rook-setup-active-login"
-                                    role="status"
-                                  >
-                                    <div className="rook-setup-active-left">
-                                      <span
-                                        className="rook-setup-spinner"
-                                        aria-hidden="true"
-                                      />
-                                      <span className="rook-setup-login-text">
-                                        LINK IN PROGRESS // WAITING FOR PROVIDER
-                                        RESPONSE…
+                                      <span className="rook-setup-code-display">
+                                        {authEvent.userCode}
                                       </span>
+                                      <button
+                                        type="button"
+                                        className="rook-setup-code-copy anime-cta-chamfer"
+                                        onClick={() => {
+                                          if (authEvent.userCode) {
+                                            void navigator.clipboard.writeText(
+                                              authEvent.userCode,
+                                            );
+                                            setCodeCopied(true);
+                                            setTimeout(
+                                              () => setCodeCopied(false),
+                                              2000,
+                                            );
+                                          }
+                                        }}
+                                        title="Copy verification code"
+                                      >
+                                        {codeCopied ? "COPIED ✓" : "COPY CODE"}
+                                      </button>
                                     </div>
-                                    <button
-                                      type="button"
-                                      className="button anime-btn-danger anime-cta-chamfer rook-setup-cancel-btn"
-                                      onClick={() =>
-                                        void service
-                                          .cancelRookLogin(
-                                            session!,
-                                            activeLogin,
-                                          )
-                                          .catch((failure) =>
-                                            setError(
-                                              errorMessage(
-                                                failure,
-                                                "Sign-in cancellation failed.",
-                                              ),
-                                            ),
-                                          )
-                                          .finally(() => {
-                                            setActiveLogin(undefined);
-                                            setActiveLoginProvider(undefined);
-                                            setAuthPrompt(undefined);
-                                            setAuthValue("");
-                                          })
-                                      }
-                                    >
-                                      ABORT LINK
-                                    </button>
-                                  </div>
-                                )}
-
-                                {authEvent && (
-                                  <div
-                                    className="rook-setup-event-card"
-                                    aria-live="polite"
-                                  >
-                                    {authEvent.type === "device_code" ? (
-                                      <div className="rook-setup-device-code-deck">
-                                        <div className="rook-setup-deck-head">
-                                          <span className="rook-setup-deck-badge">
-                                            DEVICE_CODE_EXCHANGE
-                                          </span>
-                                          <span>FOLLOW INSTRUCTIONS BELOW</span>
-                                        </div>
-                                        <p className="rook-setup-deck-instructions">
-                                          Navigate to the verification URL and
-                                          input code:
-                                        </p>
-                                        <div className="rook-setup-code-frame">
-                                          <span className="rook-setup-code-label">
-                                            USER CODE:
-                                          </span>
-                                          <span className="rook-setup-code-display">
-                                            {authEvent.userCode}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            className="rook-setup-code-copy anime-cta-chamfer"
-                                            onClick={() => {
-                                              if (authEvent.userCode) {
-                                                void navigator.clipboard.writeText(
-                                                  authEvent.userCode,
-                                                );
-                                                setCodeCopied(true);
-                                                setTimeout(
-                                                  () => setCodeCopied(false),
-                                                  2000,
-                                                );
-                                              }
-                                            }}
-                                            title="Copy verification code"
-                                          >
-                                            {codeCopied
-                                              ? "COPIED ✓"
-                                              : "COPY CODE"}
-                                          </button>
-                                        </div>
-                                        {authEvent.verificationUri && (
-                                          <div className="rook-setup-url-actions">
-                                            <button
-                                              type="button"
-                                              className="button button-primary anime-cta-chamfer rook-setup-url-btn"
-                                              onClick={() => {
-                                                void service.openRookAuthUrl(
-                                                  authEvent.verificationUri!,
-                                                );
-                                              }}
-                                            >
-                                              OPEN BROWSER TO VERIFY (
-                                              {authEvent.verificationUri}) ↗
-                                            </button>
-                                          </div>
-                                        )}
-                                      </div>
-                                    ) : (
-                                      <div className="rook-setup-event-msg">
-                                        <span className="rook-setup-msg-icon">
-                                          ℹ
-                                        </span>
-                                        <span>
-                                          {authEvent.message ??
-                                            authEvent.instructions ??
-                                            authEvent.url}
-                                        </span>
+                                    {authEvent.verificationUri && (
+                                      <div className="rook-setup-url-actions">
+                                        <button
+                                          type="button"
+                                          className="button button-primary anime-cta-chamfer rook-setup-url-btn"
+                                          onClick={() => {
+                                            void service.openRookAuthUrl(
+                                              authEvent.verificationUri!,
+                                            );
+                                          }}
+                                        >
+                                          OPEN BROWSER TO VERIFY (
+                                          {authEvent.verificationUri}) ↗
+                                        </button>
                                       </div>
                                     )}
                                   </div>
+                                ) : (
+                                  <div className="rook-setup-event-msg">
+                                    <span className="rook-setup-msg-icon">
+                                      ℹ
+                                    </span>
+                                    <span>
+                                      {authEvent.message ??
+                                        authEvent.instructions ??
+                                        authEvent.url}
+                                    </span>
+                                  </div>
                                 )}
+                              </div>
+                            )}
 
-                                {authPrompt && (
-                                  <form
-                                    className="rook-setup-prompt-form"
-                                    onSubmit={(event) => {
-                                      event.preventDefault();
-                                      void service
-                                        .respondRookAuthPrompt(
-                                          session!,
-                                          authPrompt.id,
-                                          authValue,
-                                        )
-                                        .then(() => {
-                                          setAuthPrompt(undefined);
-                                          setAuthValue("");
-                                        })
-                                        .catch((failure) =>
-                                          setError(
-                                            errorMessage(
-                                              failure,
-                                              "Sign-in response failed.",
-                                            ),
-                                          ),
-                                        );
-                                    }}
-                                  >
-                                    <label
-                                      className="rook-setup-prompt-label"
-                                      htmlFor="rook-auth-input"
+                            {authPrompt && (
+                              <form
+                                className="rook-setup-prompt-form"
+                                onSubmit={(event) => {
+                                  event.preventDefault();
+                                  void service
+                                    .respondRookAuthPrompt(
+                                      session!,
+                                      authPrompt.id,
+                                      authValue,
+                                    )
+                                    .then(() => {
+                                      setAuthPrompt(undefined);
+                                      setAuthValue("");
+                                    })
+                                    .catch((failure) =>
+                                      setError(
+                                        errorMessage(
+                                          failure,
+                                          "Sign-in response failed.",
+                                        ),
+                                      ),
+                                    );
+                                }}
+                              >
+                                <label
+                                  className="rook-setup-prompt-label"
+                                  htmlFor="rook-auth-input"
+                                >
+                                  // CHALLENGE: {authPrompt.prompt.message}
+                                </label>
+                                <div className="rook-setup-prompt-controls">
+                                  {authPrompt.prompt.type === "select" ? (
+                                    <select
+                                      id="rook-auth-input"
+                                      className="rook-setup-select"
+                                      value={authValue}
+                                      onChange={(event) =>
+                                        setAuthValue(event.currentTarget.value)
+                                      }
                                     >
-                                      // CHALLENGE: {authPrompt.prompt.message}
-                                    </label>
-                                    <div className="rook-setup-prompt-controls">
-                                      {authPrompt.prompt.type === "select" ? (
-                                        <select
-                                          id="rook-auth-input"
-                                          className="rook-setup-select"
-                                          value={authValue}
-                                          onChange={(event) =>
-                                            setAuthValue(
-                                              event.currentTarget.value,
-                                            )
-                                          }
-                                        >
-                                          <option value="">
-                                            CHOOSE OPTION…
+                                      <option value="">CHOOSE OPTION…</option>
+                                      {authPrompt.prompt.options?.map(
+                                        (option) => (
+                                          <option
+                                            key={option.id}
+                                            value={option.id}
+                                          >
+                                            {option.label}
+                                            {option.description
+                                              ? ` — ${option.description}`
+                                              : ""}
                                           </option>
-                                          {authPrompt.prompt.options?.map(
-                                            (option) => (
-                                              <option
-                                                key={option.id}
-                                                value={option.id}
-                                              >
-                                                {option.label}
-                                                {option.description
-                                                  ? ` — ${option.description}`
-                                                  : ""}
-                                              </option>
-                                            ),
-                                          )}
-                                        </select>
-                                      ) : (
-                                        <input
-                                          id="rook-auth-input"
-                                          className="rook-setup-input"
-                                          placeholder={
-                                            authPrompt.prompt.placeholder ??
-                                            "ENTER CREDENTIAL SECRET…"
-                                          }
-                                          type={
-                                            authPrompt.prompt.type === "secret"
-                                              ? "password"
-                                              : "text"
-                                          }
-                                          autoComplete="off"
-                                          value={authValue}
-                                          onChange={(event) =>
-                                            setAuthValue(
-                                              event.currentTarget.value,
-                                            )
-                                          }
-                                        />
+                                        ),
                                       )}
-                                      <button
-                                        type="submit"
-                                        className="button button-primary anime-cta-chamfer rook-setup-submit-btn"
-                                        disabled={!authValue}
-                                      >
-                                        CONFIRM
-                                      </button>
-                                    </div>
-                                  </form>
-                                )}
-
-                                <div className="rook-setup-footer">
+                                    </select>
+                                  ) : (
+                                    <input
+                                      id="rook-auth-input"
+                                      className="rook-setup-input"
+                                      placeholder={
+                                        authPrompt.prompt.placeholder ??
+                                        "ENTER CREDENTIAL SECRET…"
+                                      }
+                                      type={
+                                        authPrompt.prompt.type === "secret"
+                                          ? "password"
+                                          : "text"
+                                      }
+                                      autoComplete="off"
+                                      value={authValue}
+                                      onChange={(event) =>
+                                        setAuthValue(event.currentTarget.value)
+                                      }
+                                    />
+                                  )}
                                   <button
-                                    className="button button-quiet anime-cta-chamfer"
-                                    type="button"
-                                    disabled={Boolean(activeLogin)}
-                                    onClick={() => setSetupModel(undefined)}
+                                    type="submit"
+                                    className="button button-primary anime-cta-chamfer rook-setup-submit-btn"
+                                    disabled={!authValue}
                                   >
-                                    ← RETURN TO CATALOG
+                                    CONFIRM
                                   </button>
                                 </div>
-                              </div>
-                            </Dialog.Content>
-                          </Dialog.Portal>
-                        </Dialog.Root>
+                              </form>
+                            )}
+                          </div>
+
+                          <footer className="security-remediate-foot">
+                            <button
+                              className="button button-quiet"
+                              type="button"
+                              disabled={Boolean(activeLogin)}
+                              onClick={closeSetupModal}
+                            >
+                              ← Return to catalog
+                            </button>
+                          </footer>
+                        </div>
                       )}
-                    </Dialog.Portal>
-                  </Dialog.Root>
+                    </dialog>
+                  </>
                 )}
               </div>
 
