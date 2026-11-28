@@ -275,7 +275,7 @@ export function RookPanel({
     }
     const cards = Array.from(
       deckRef.current?.querySelectorAll<HTMLButtonElement>(
-        ".rook-core-card:not(:disabled)",
+        ".rook-catalog-row:not(:disabled)",
       ) ?? [],
     );
     if (!cards.length) return;
@@ -1705,456 +1705,339 @@ export function RookPanel({
                         className="rook-model-dialog"
                         aria-describedby="rook-model-desc"
                       >
-                        <span
-                          className="rook-mecha-corner is-tl"
-                          aria-hidden="true"
-                        />
-                        <span
-                          className="rook-mecha-corner is-tr"
-                          aria-hidden="true"
-                        />
-                        <span
-                          className="rook-mecha-corner is-bl"
-                          aria-hidden="true"
-                        />
-                        <span
-                          className="rook-mecha-corner is-br"
-                          aria-hidden="true"
-                        />
-                        <header className="rook-mecha-head">
-                          <div className="rook-mecha-head-left">
-                            <span
-                              className="rook-mecha-unit-badge"
-                              aria-hidden="true"
-                            >
-                              SYS-02
-                            </span>
-                            <div className="rook-mecha-title-stack">
+                        <div className="anime-modal-frame rook-catalog-frame">
+                          <svg
+                            className="anime-modal-reticles"
+                            viewBox="0 0 600 400"
+                            preserveAspectRatio="none"
+                            aria-hidden="true"
+                          >
+                            <path d="M2 18V2H18" />
+                            <path d="M582 2H598V18" />
+                            <path d="M2 382V398H18" />
+                            <path d="M582 398H598V382" />
+                          </svg>
+                          <header className="anime-modal-head">
+                            <div className="anime-modal-head-left">
                               <span
-                                className="rook-mecha-subcode"
+                                className="anime-modal-beacon"
                                 aria-hidden="true"
-                              >
-                                MAGI // NEURAL CORE MATRIX
+                              />
+                              <span className="anime-modal-code">
+                                SYS-RK // MODEL MANAGER
                               </span>
-                              <Dialog.Title className="rook-mecha-title">
+                              <Dialog.Title className="anime-modal-title">
                                 Select Model
                               </Dialog.Title>
+                              <Dialog.Description
+                                id="rook-model-desc"
+                                className="visually-hidden"
+                              >
+                                Select an AI neural routing model for active
+                                Rook session.
+                              </Dialog.Description>
                             </div>
-                            <Dialog.Description
-                              id="rook-model-desc"
-                              className="visually-hidden"
-                            >
-                              Select an AI neural routing model for active Rook
-                              session.
-                            </Dialog.Description>
-                          </div>
-                          <div className="rook-mecha-head-right">
-                            <div className="rook-mecha-mounted-readout">
-                              <span className="rook-mecha-readout-label">
-                                ACTIVE CORE
+                            <div className="anime-modal-head-right">
+                              <span className="anime-modal-count">
+                                {catalogView.readyModelsCount}/
+                                {catalogView.totalModelsCount} READY ·{" "}
+                                {catalogView.configuredProvidersCount}/
+                                {catalogView.totalProvidersCount} ONLINE
                               </span>
-                              <span className="rook-mecha-readout-val">
-                                {currentModel?.name ?? "UNASSIGNED"}
-                              </span>
+                              <Dialog.Close asChild>
+                                <button
+                                  className="anime-modal-close"
+                                  type="button"
+                                  aria-label="Close model catalog"
+                                >
+                                  ×
+                                </button>
+                              </Dialog.Close>
                             </div>
-                            <span className="rook-mecha-count-pill">
-                              {search ||
-                              providerFilter !== "all" ||
-                              availabilityFilter !== "all"
-                                ? `${catalogView.filteredModelsCount}/${catalogView.totalModelsCount}`
-                                : catalogView.totalModelsCount}{" "}
-                              {catalogView.totalModelsCount === 1
-                                ? "CORE"
-                                : "CORES"}
-                            </span>
-                            <Dialog.Close asChild>
-                              <button
-                                className="anime-modal-close rook-mecha-close"
-                                type="button"
-                                aria-label="Close model catalog"
-                              >
-                                ×
-                              </button>
-                            </Dialog.Close>
-                          </div>
-                        </header>
+                          </header>
 
-                        <div className="rook-mecha-toolbar">
-                          <label className="rook-mecha-search-bar">
-                            <span
-                              className="rook-mecha-search-prompt"
-                              aria-hidden="true"
-                            >
-                              QUERY://
-                            </span>
-                            <input
-                              ref={searchInput}
-                              autoFocus
-                              aria-label="Filter neural models"
-                              placeholder="SEARCH MODEL ID OR PROVIDER…"
-                              value={search}
-                              onChange={(event) =>
-                                setSearch(event.currentTarget.value)
-                              }
-                              onKeyDown={(event) => {
-                                if (event.key === "ArrowDown") {
-                                  const firstCard =
-                                    deckRef.current?.querySelector<HTMLButtonElement>(
-                                      ".rook-core-card:not(:disabled)",
-                                    );
-                                  if (firstCard) {
-                                    event.preventDefault();
-                                    firstCard.focus();
-                                  }
-                                } else if (event.key === "Enter") {
-                                  const flatModels = catalogView.groups.flatMap(
-                                    (g) => g.models,
-                                  );
-                                  if (flatModels.length === 1) {
-                                    event.preventDefault();
-                                    const onlyModel = flatModels[0]!;
-                                    const provider = providers.find(
-                                      (p) => p.id === onlyModel.provider,
-                                    );
-                                    activateModelOption(
-                                      onlyModel,
-                                      isModelReady(onlyModel, provider),
-                                    );
-                                  }
-                                }
-                              }}
-                            />
-                            {search && (
-                              <button
-                                type="button"
-                                className="rook-model-search-clear"
-                                onClick={() => setSearch("")}
-                                title="Clear filter"
-                                aria-label="Clear filter"
-                              >
-                                ×
-                              </button>
-                            )}
-                            <kbd className="rook-model-search-kbd">⌘K</kbd>
-                          </label>
+                          <div className="security-remediate-body">
+                            <p className="rook-catalog-copy">
+                              {currentModel
+                                ? `Active model: ${currentModel.name} (${currentModel.provider}:${currentModel.id}). `
+                                : "No active model selected. "}
+                              Select a ready model to switch immediately, or
+                              configure provider credentials for offline models.
+                            </p>
 
-                          <div
-                            className="rook-mecha-filter-tabs"
-                            role="group"
-                            aria-label="Filter core readiness"
-                          >
-                            <button
-                              type="button"
-                              aria-pressed={availabilityFilter === "all"}
-                              className={`rook-mecha-filter-btn${
-                                availabilityFilter === "all" ? " is-active" : ""
-                              }`}
-                              onClick={() => setAvailabilityFilter("all")}
-                            >
-                              ALL <span>{catalogView.totalModelsCount}</span>
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={availabilityFilter === "ready"}
-                              className={`rook-mecha-filter-btn${
-                                availabilityFilter === "ready"
-                                  ? " is-active"
-                                  : ""
-                              }`}
-                              onClick={() => setAvailabilityFilter("ready")}
-                            >
-                              READY <span>{catalogView.readyModelsCount}</span>
-                            </button>
-                            {catalogView.localModelsCount > 0 && (
-                              <button
-                                type="button"
-                                aria-pressed={availabilityFilter === "local"}
-                                className={`rook-mecha-filter-btn${
-                                  availabilityFilter === "local"
-                                    ? " is-active"
-                                    : ""
-                                }`}
-                                onClick={() => setAvailabilityFilter("local")}
+                            <div className="rook-catalog-bar">
+                              <div
+                                className="rook-catalog-tabs"
+                                role="tablist"
+                                aria-label="Filter models by readiness"
                               >
-                                LOCAL{" "}
-                                <span>{catalogView.localModelsCount}</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="rook-mecha-body">
-                          {catalogView.divisions.length > 1 && (
-                            <aside
-                              className="rook-mecha-rail"
-                              aria-label="Provider divisions"
-                            >
-                              <div className="rook-mecha-rail-head">
-                                // DIVISIONS
-                              </div>
-                              <div className="rook-mecha-rail-list">
                                 <button
                                   type="button"
-                                  className={`rook-mecha-division-btn${
-                                    providerFilter === "all" ? " is-active" : ""
+                                  role="tab"
+                                  aria-selected={availabilityFilter === "all"}
+                                  className={`rook-catalog-tab${
+                                    availabilityFilter === "all"
+                                      ? " is-active"
+                                      : ""
                                   }`}
-                                  onClick={() => setProviderFilter("all")}
+                                  onClick={() => setAvailabilityFilter("all")}
                                 >
-                                  <span
-                                    className="rook-mecha-div-led is-all"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="rook-mecha-div-name">
-                                    ALL DIVISIONS
-                                  </span>
-                                  <span className="rook-mecha-div-count">
-                                    {catalogView.totalModelsCount}
-                                  </span>
+                                  All ({catalogView.totalModelsCount})
                                 </button>
-                                {catalogView.divisions.map((division) => (
+                                <button
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={availabilityFilter === "ready"}
+                                  className={`rook-catalog-tab${
+                                    availabilityFilter === "ready"
+                                      ? " is-active"
+                                      : ""
+                                  }`}
+                                  onClick={() => setAvailabilityFilter("ready")}
+                                >
+                                  Ready ({catalogView.readyModelsCount})
+                                </button>
+                                {catalogView.localModelsCount > 0 && (
                                   <button
-                                    key={division.id}
                                     type="button"
-                                    className={`rook-mecha-division-btn${
-                                      providerFilter === division.id
+                                    role="tab"
+                                    aria-selected={
+                                      availabilityFilter === "local"
+                                    }
+                                    className={`rook-catalog-tab${
+                                      availabilityFilter === "local"
                                         ? " is-active"
                                         : ""
                                     }`}
                                     onClick={() =>
-                                      setProviderFilter(division.id)
+                                      setAvailabilityFilter("local")
                                     }
                                   >
-                                    <span
-                                      className={`rook-mecha-div-led${
-                                        division.configured
-                                          ? " is-online"
-                                          : " is-offline"
-                                      }`}
-                                      aria-hidden="true"
-                                    />
-                                    <span className="rook-mecha-div-name">
-                                      {division.name}
-                                    </span>
-                                    <span className="rook-mecha-div-count">
-                                      {division.totalCount}
-                                    </span>
+                                    Local ({catalogView.localModelsCount})
                                   </button>
-                                ))}
+                                )}
                               </div>
-                            </aside>
-                          )}
 
-                          <div
-                            ref={deckRef}
-                            className="rook-mecha-deck"
-                            onKeyDown={handleDeckKeyDown}
-                          >
-                            {catalogView.groups.map((group, groupIndex) => {
-                              const provider = providers.find(
-                                (item) => item.id === group.provider,
-                              );
-                              const serialPrefix = String(
-                                groupIndex + 1,
-                              ).padStart(2, "0");
-                              return (
-                                <section
-                                  className="rook-mecha-sector"
-                                  key={group.provider}
-                                >
-                                  <div className="rook-mecha-sector-bar">
-                                    <span className="rook-mecha-sector-idx">
-                                      {serialPrefix}
-                                    </span>
-                                    <span
-                                      className={`rook-model-group-dot${
-                                        group.configured
-                                          ? " is-online"
-                                          : " is-offline"
-                                      }`}
-                                      aria-hidden="true"
-                                    />
-                                    <span className="rook-model-group-title">
-                                      {group.name.toUpperCase()}
-                                    </span>
-                                    <span
-                                      className={`rook-model-group-pill ${
-                                        group.configured
-                                          ? "is-online"
-                                          : "is-offline"
-                                      }`}
-                                    >
-                                      {group.configured
-                                        ? "ONLINE"
-                                        : "AUTH REQUIRED"}
-                                    </span>
-                                    {group.endpoint && (
-                                      <span
-                                        className="rook-mecha-sector-endpoint"
-                                        title={group.endpoint}
+                              <div className="rook-catalog-controls">
+                                {catalogView.divisions.length > 1 && (
+                                  <select
+                                    className="rook-catalog-provider-select"
+                                    aria-label="Filter by provider"
+                                    value={providerFilter}
+                                    onChange={(event) =>
+                                      setProviderFilter(
+                                        event.currentTarget.value,
+                                      )
+                                    }
+                                  >
+                                    <option value="all">
+                                      All providers (
+                                      {catalogView.divisions.length})
+                                    </option>
+                                    {catalogView.divisions.map((division) => (
+                                      <option
+                                        key={division.id}
+                                        value={division.id}
                                       >
-                                        {group.endpoint}
-                                      </span>
-                                    )}
-                                    <span
-                                      className="rook-model-group-line"
-                                      aria-hidden="true"
-                                    />
-                                  </div>
+                                        {division.name} ({division.totalCount})
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
 
-                                  <div className="rook-core-grid">
-                                    {group.models.map((model, modelIndex) => {
-                                      const ready = isModelReady(
-                                        model,
-                                        provider,
-                                      );
-                                      const selected =
-                                        currentModel?.provider ===
-                                          model.provider &&
-                                        currentModel.id === model.id;
-                                      const cardCode = `${serialPrefix}-${String(
-                                        modelIndex + 1,
-                                      ).padStart(2, "0")}`;
-                                      return (
-                                        <button
-                                          key={`${model.provider}/${model.id}`}
-                                          type="button"
-                                          title={`${model.name} (${model.provider}:${model.id})`}
-                                          className={`rook-core-card${
-                                            selected ? " is-selected" : ""
-                                          }${!ready ? " is-unconfigured" : ""}`}
-                                          disabled={pending}
-                                          onClick={() =>
-                                            activateModelOption(model, ready)
-                                          }
-                                        >
-                                          <div className="rook-core-card-top">
-                                            <span className="rook-core-serial">
-                                              <span
-                                                className={`rook-model-slot-beacon${
-                                                  selected
-                                                    ? " is-selected"
-                                                    : ready
-                                                      ? " is-ready"
-                                                      : " is-alert"
-                                                }`}
-                                                aria-hidden="true"
-                                              />
-                                              UNIT {cardCode}
-                                            </span>
-                                            <span
-                                              className={`rook-core-state-tag${
-                                                selected
-                                                  ? " is-active"
-                                                  : ready
-                                                    ? " is-ready"
-                                                    : " is-setup"
-                                              }`}
-                                            >
-                                              {selected
-                                                ? "MOUNTED"
-                                                : ready
-                                                  ? "READY"
-                                                  : "AUTH REQ"}
-                                            </span>
-                                          </div>
+                                <label className="rook-catalog-search">
+                                  <input
+                                    ref={searchInput}
+                                    autoFocus
+                                    aria-label="Filter neural models"
+                                    placeholder="Filter models…"
+                                    value={search}
+                                    onChange={(event) =>
+                                      setSearch(event.currentTarget.value)
+                                    }
+                                    onKeyDown={(event) => {
+                                      if (event.key === "ArrowDown") {
+                                        const firstRow =
+                                          deckRef.current?.querySelector<HTMLButtonElement>(
+                                            ".rook-catalog-row:not(:disabled)",
+                                          );
+                                        if (firstRow) {
+                                          event.preventDefault();
+                                          firstRow.focus();
+                                        }
+                                      } else if (event.key === "Enter") {
+                                        const flatModels =
+                                          catalogView.groups.flatMap(
+                                            (g) => g.models,
+                                          );
+                                        if (flatModels.length === 1) {
+                                          event.preventDefault();
+                                          const onlyModel = flatModels[0]!;
+                                          const provider = providers.find(
+                                            (p) => p.id === onlyModel.provider,
+                                          );
+                                          activateModelOption(
+                                            onlyModel,
+                                            isModelReady(onlyModel, provider),
+                                          );
+                                        }
+                                      }
+                                    }}
+                                  />
+                                  {search && (
+                                    <button
+                                      type="button"
+                                      className="rook-model-search-clear"
+                                      onClick={() => setSearch("")}
+                                      title="Clear filter"
+                                      aria-label="Clear filter"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                  <kbd className="rook-model-search-kbd">
+                                    ⌘K
+                                  </kbd>
+                                </label>
+                              </div>
+                            </div>
 
-                                          <div className="rook-core-card-body">
-                                            <span className="rook-core-name">
-                                              {model.name}
-                                            </span>
-                                            <span className="rook-core-id">
-                                              {model.provider}/{model.id}
-                                            </span>
-                                          </div>
-
-                                          <div className="rook-core-card-foot">
-                                            <span className="rook-core-origin">
-                                              {model.source === "workspace" ? (
-                                                <span className="rook-model-tag is-ws">
-                                                  LOCAL
-                                                </span>
-                                              ) : (
-                                                <span className="rook-core-tier">
-                                                  {group.name.toUpperCase()}
-                                                </span>
-                                              )}
-                                            </span>
-                                            <span
-                                              className="rook-core-action"
-                                              aria-hidden="true"
-                                            >
-                                              {selected
-                                                ? "ACTIVE LINK"
-                                                : ready
-                                                  ? "ENGAGE ▸"
-                                                  : "SETUP ↗"}
-                                            </span>
-                                          </div>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </section>
-                              );
-                            })}
-
-                            {!models.length ? (
-                              <div className="rook-model-empty">
-                                <span className="rook-model-empty-code">
-                                  SYS-404 // NO_CORES_DETECTED
-                                </span>
-                                <p>
+                            <div
+                              ref={deckRef}
+                              className="rook-catalog-list"
+                              onKeyDown={handleDeckKeyDown}
+                            >
+                              {!models.length ? (
+                                <p className="security-remediate-notice">
                                   No models available. Configure a provider
                                   credential to initialize catalog.
                                 </p>
-                              </div>
-                            ) : !catalogView.filteredModelsCount ? (
-                              <div className="rook-model-empty">
-                                <span className="rook-model-empty-code">
-                                  SCAN-00 // ZERO_MATCHES
-                                </span>
-                                <p>
-                                  No neural cores match active query or division
-                                  filter.
-                                </p>
-                                <button
-                                  type="button"
-                                  className="button button-quiet anime-cta-chamfer rook-mecha-reset-btn"
-                                  onClick={() => {
-                                    setSearch("");
-                                    setProviderFilter("all");
-                                    setAvailabilityFilter("all");
-                                    searchInput.current?.focus();
-                                  }}
-                                >
-                                  RESET FILTERS
-                                </button>
-                              </div>
-                            ) : null}
-                          </div>
-                        </div>
+                              ) : !catalogView.filteredModelsCount ? (
+                                <div className="security-remediate-notice rook-catalog-empty">
+                                  <span>
+                                    No models matched the current filter.
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="rook-catalog-mini-btn"
+                                    onClick={() => {
+                                      setSearch("");
+                                      setProviderFilter("all");
+                                      setAvailabilityFilter("all");
+                                      searchInput.current?.focus();
+                                    }}
+                                  >
+                                    Reset filters
+                                  </button>
+                                </div>
+                              ) : (
+                                catalogView.groups.flatMap((group) => {
+                                  const provider = providers.find(
+                                    (item) => item.id === group.provider,
+                                  );
+                                  return group.models.map((model) => {
+                                    const ready = isModelReady(model, provider);
+                                    const selected =
+                                      currentModel?.provider ===
+                                        model.provider &&
+                                      currentModel.id === model.id;
+                                    const ledClass = selected
+                                      ? "is-selected"
+                                      : ready
+                                        ? "is-ready"
+                                        : "is-warn";
+                                    return (
+                                      <button
+                                        key={`${model.provider}/${model.id}`}
+                                        type="button"
+                                        disabled={pending}
+                                        className={`rook-catalog-row${
+                                          selected
+                                            ? " is-selected"
+                                            : ready
+                                              ? " is-ready"
+                                              : " is-untested"
+                                        }`}
+                                        onClick={() =>
+                                          activateModelOption(model, ready)
+                                        }
+                                      >
+                                        <div className="rook-catalog-row-top">
+                                          <span className="rook-catalog-title">
+                                            <span
+                                              className={`rook-catalog-led ${ledClass}`}
+                                              aria-hidden="true"
+                                            />
+                                            <span>{model.name}</span>
+                                            <span className="rook-catalog-role-tag">
+                                              {group.name}
+                                            </span>
+                                          </span>
 
-                        <footer className="rook-mecha-foot">
-                          <div className="rook-mecha-hints">
-                            <span>
-                              <kbd>↑↓</kbd> NAV
-                            </span>
-                            <span>
-                              <kbd>ENTER</kbd> ENGAGE
-                            </span>
-                            <span>
-                              <kbd>⌘K</kbd> QUERY
-                            </span>
-                            <span>
-                              <kbd>ESC</kbd> ABORT
-                            </span>
+                                          <span className="rook-catalog-meta">
+                                            {model.source === "workspace" && (
+                                              <span className="rook-catalog-tag is-new">
+                                                LOCAL
+                                              </span>
+                                            )}
+                                            <span
+                                              className={`rook-catalog-status-pill ${ledClass}`}
+                                            >
+                                              {selected
+                                                ? "ACTIVE"
+                                                : ready
+                                                  ? "READY"
+                                                  : "AUTH REQUIRED"}
+                                            </span>
+                                            <span
+                                              className={`rook-catalog-mini-btn${
+                                                selected
+                                                  ? " is-active"
+                                                  : !ready
+                                                    ? " is-amber"
+                                                    : ""
+                                              }`}
+                                              aria-hidden="true"
+                                            >
+                                              {selected
+                                                ? "Mounted"
+                                                : ready
+                                                  ? "Select"
+                                                  : "Configure ↗"}
+                                            </span>
+                                          </span>
+                                        </div>
+
+                                        <div className="rook-catalog-path">
+                                          {model.provider}:{model.id}
+                                          {group.endpoint
+                                            ? ` · ${group.endpoint}`
+                                            : ""}
+                                        </div>
+                                      </button>
+                                    );
+                                  });
+                                })
+                              )}
+                            </div>
+
+                            <p className="rook-catalog-copy">
+                              Use ↑↓ to navigate models, Enter to select, ⌘K to
+                              jump to search, or Esc to close.
+                            </p>
                           </div>
-                          <span className="rook-mecha-link-telemetry">
-                            SYS-LINK: {catalogView.configuredProvidersCount}/
-                            {catalogView.totalProvidersCount} DIVISIONS ONLINE ·{" "}
-                            {catalogView.readyModelsCount} READY
-                          </span>
-                        </footer>
+
+                          <footer className="security-remediate-foot">
+                            <Dialog.Close asChild>
+                              <button
+                                type="button"
+                                className="button button-quiet"
+                              >
+                                Close
+                              </button>
+                            </Dialog.Close>
+                          </footer>
+                        </div>
                       </Dialog.Content>
                       {setupModel && (
                         <Dialog.Root
@@ -2187,22 +2070,17 @@ export function RookPanel({
                               className="rook-setup-dialog is-warning"
                               aria-describedby="rook-setup-desc"
                             >
-                              <span
-                                className="rook-mecha-corner is-tl is-warning"
+                              <svg
+                                className="anime-modal-reticles"
+                                viewBox="0 0 600 400"
+                                preserveAspectRatio="none"
                                 aria-hidden="true"
-                              />
-                              <span
-                                className="rook-mecha-corner is-tr is-warning"
-                                aria-hidden="true"
-                              />
-                              <span
-                                className="rook-mecha-corner is-bl is-warning"
-                                aria-hidden="true"
-                              />
-                              <span
-                                className="rook-mecha-corner is-br is-warning"
-                                aria-hidden="true"
-                              />
+                              >
+                                <path d="M2 18V2H18" />
+                                <path d="M582 2H598V18" />
+                                <path d="M2 382V398H18" />
+                                <path d="M582 398H598V382" />
+                              </svg>
                               <header className="anime-modal-head">
                                 <div className="anime-modal-head-left">
                                   <span
