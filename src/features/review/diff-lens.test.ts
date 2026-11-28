@@ -7,7 +7,11 @@ import {
   diffLensKey,
   parseDiffLensResponse,
 } from "./diff-lens";
-import { runDiffLens, useDiffLensStore } from "./diff-lens-runner";
+import {
+  cancelAllDiffLens,
+  runDiffLens,
+  useDiffLensStore,
+} from "./diff-lens-runner";
 
 describe("diff-lens", () => {
   it("builds a bounded hunk prompt and parses structured JSON response", () => {
@@ -141,5 +145,19 @@ describe("diff-lens", () => {
     expect(entry?.result?.hunks[0].intent).toBe(
       "Changes constant a from 1 to 2.",
     );
+  });
+
+  it("cancels active lens runs when cancelAllDiffLens is called", () => {
+    const mockService = {
+      stopRookAsk: vi.fn(async () => undefined),
+    } as unknown as AppService;
+
+    const key = diffLensKey("/tmp/proj", "src/b.ts");
+    useDiffLensStore.getState().startRun(key, "sess-123");
+    expect(useDiffLensStore.getState().entries[key]?.status).toBe("running");
+
+    cancelAllDiffLens(mockService);
+
+    expect(useDiffLensStore.getState().entries[key]?.status).toBe("idle");
   });
 });

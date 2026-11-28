@@ -8,6 +8,13 @@ import type { ReviewCompareRange } from "./review-domain";
 
 export type ReviewScopeMode = "head" | "last_review" | "history";
 
+export interface ReviewBatchLensProgress {
+  running: boolean;
+  completed: number;
+  total: number;
+  currentFile?: string;
+}
+
 export function ReviewHeaderBar({
   snapshot,
   scopeMode,
@@ -18,6 +25,7 @@ export function ReviewHeaderBar({
   loading,
   actionPending,
   lensEntry,
+  batchLensProgress,
   latestQualityRun,
   latestQualityStale,
   onSelectScope,
@@ -38,6 +46,7 @@ export function ReviewHeaderBar({
   loading: boolean;
   actionPending: boolean;
   lensEntry?: DiffLensEntry;
+  batchLensProgress?: ReviewBatchLensProgress | null;
   latestQualityRun?: QualityRun | null;
   latestQualityStale?: boolean;
   executions?: ExecutionRecord[];
@@ -50,7 +59,9 @@ export function ReviewHeaderBar({
   onRefresh: () => void;
   onOpenQuality: () => void;
 }) {
-  const lensRunning = lensEntry?.status === "running";
+  const isBatchRunning = Boolean(batchLensProgress?.running);
+  const isSingleRunning = lensEntry?.status === "running";
+  const lensRunning = isBatchRunning || isSingleRunning;
   const isArchive = scopeMode === "history" && Boolean(compareRange);
   const beaconTone = isArchive
     ? "is-archive"
@@ -192,8 +203,12 @@ export function ReviewHeaderBar({
             <button
               type="button"
               className="button button-primary anime-cta-chamfer rev-compact-btn"
-              disabled={fileCount === 0}
-              title="Run Gen-Lens AI diff inspection on active file (g)"
+              disabled={fileCount === 0 || actionPending || loading}
+              title={
+                isArchive
+                  ? "Scan all files in this commit with Gen-Lens"
+                  : "Scan all changed files with Gen-Lens"
+              }
               onClick={onRunDiffLens}
             >
               Gen-Lens Scan ↗
@@ -244,7 +259,16 @@ export function ReviewHeaderBar({
           {lensRunning && (
             <>
               <span className="rev-scan-copy">
-                GEN-LENS // Analyzing active diff hunks via ephemeral Rook Ask…
+                {isBatchRunning
+                  ? `GEN-LENS // Scanning commit changes (${Math.min(
+                      (batchLensProgress?.completed ?? 0) + 1,
+                      batchLensProgress?.total ?? 1,
+                    )}/${batchLensProgress?.total ?? 0} files${
+                      batchLensProgress?.currentFile
+                        ? ` · ${batchLensProgress.currentFile}`
+                        : ""
+                    })…`
+                  : "GEN-LENS // Analyzing active diff hunks via ephemeral Rook Ask…"}
               </span>
               <div className="rev-command-sweep" aria-hidden="true" />
             </>

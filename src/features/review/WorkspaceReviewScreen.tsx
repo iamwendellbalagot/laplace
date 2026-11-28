@@ -37,12 +37,17 @@ import { computeDiffHunks, impactRoleLabel, type DiffHunk } from "./diff-hunks";
 import type { DiffLensFinding } from "./diff-lens";
 import { diffLensKey } from "./diff-lens";
 import {
+  cancelAllDiffLens,
   cancelDiffLens,
   runDiffLens,
   useDiffLensStore,
 } from "./diff-lens-runner";
 import { ReviewCommitTimeline } from "./ReviewCommitTimeline";
-import { ReviewHeaderBar, type ReviewScopeMode } from "./ReviewHeaderBar";
+import {
+  ReviewHeaderBar,
+  type ReviewBatchLensProgress,
+  type ReviewScopeMode,
+} from "./ReviewHeaderBar";
 import {
   ReviewInspectorDock,
   type ReviewInspectorTab,
@@ -639,7 +644,60 @@ export function WorkspaceReviewScreen({
     ? fileAnalysisByPath.get(selectedFile)
     : undefined;
 
-  const handleRunDiffLens = useCallback(() => {
+  const [batchLensProgress, setBatchLensProgress] =
+    useState<ReviewBatchLensProgress | null>(null);
+  const batchCancelledRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      batchCancelledRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    batchCancelledRef.current = true;
+    setBatchLensProgress(null);
+  }, [compareRange?.headRef, scopeMode]);
+
+  const loadHunksForFile = useCallback(
+    async (filePath: string): Promise<DiffHunk[]> => {
+      if (filePath === selectedFile && hunks.length > 0) {
+        return hunks;
+      }
+      try {
+        const pair =
+          isArchiveMode && compareRange
+            ? await service.readGitFileDiffPair(project.id, filePath, {
+                baseRef: compareRange.baseRef,
+                headRef: compareRange.headRef,
+              })
+            : await service.readGitFileDiffPair(project.id, filePath, {
+                baseline: workingBaseline,
+              });
+        if (
+          pair.kind === "text" &&
+          pair.original !== undefined &&
+          pair.original !== null
+        ) {
+          return computeDiffHunks(pair.original, pair.modified ?? "");
+        }
+      } catch {
+        return [];
+      }
+      return [];
+    },
+    [
+      compareRange,
+      hunks,
+      isArchiveMode,
+      project.id,
+      selectedFile,
+      service,
+      workingBaseline,
+    ],
+  );
+
+  const handleRunSingleFileDiffLens = useCallback(() => {
     if (!selectedFile || hunks.length === 0) return;
     setInspectorTab("lens");
     void runDiffLens({
@@ -667,9 +725,83 @@ export function WorkspaceReviewScreen({
     workingBaseline,
   ]);
 
+  const handleRunBatchDiffLens = useCallback(async () => {
+    if (rawVisibleFiles.length === 0) return;
+    setInspectorTab("lens");
+
+    const targetFiles = selectedFile
+      ? [
+          rawVisibleFiles.find((f) => f.path === selectedFile),
+          ...rawVisibleFiles.filter((f) => f.path !== selectedFile),
+        ].filter((f): f is ReviewListFile => Boolean(f))
+      : rawVisibleFiles;
+
+    batchCancelledRef.current = false;
+    setBatchLensProgress({
+      running: true,
+      completed: 0,
+      total: targetFiles.length,
+      currentFile: targetFiles[0]?.path,
+    });
+
+    const baselineLabel = isArchiveMode
+      ? (compareRange?.label ?? "Archive compare")
+      : workingBaseline === "last_review"
+        ? "Since checkpoint"
+        : "Working tree vs HEAD";
+
+    try {
+      for (let i = 0; i < targetFiles.length; i++) {
+        if (batchCancelledRef.current) break;
+        const file = targetFiles[i];
+        setBatchLensProgress({
+          running: true,
+          completed: i,
+          total: targetFiles.length,
+          currentFile: file.path,
+        });
+
+        try {
+          const fileHunks = await loadHunksForFile(file.path);
+          if (batchCancelledRef.current) break;
+          if (fileHunks.length > 0) {
+            await runDiffLens({
+              service,
+              projectId: project.id,
+              filePath: file.path,
+              digest: activeDigest || "live",
+              hunks: fileHunks,
+              impact: fileAnalysisByPath.get(file.path),
+              baselineLabel,
+            });
+          }
+        } catch {
+          // Continue scanning next files even if one fails
+        }
+      }
+    } finally {
+      setBatchLensProgress(null);
+    }
+  }, [
+    activeDigest,
+    compareRange?.label,
+    fileAnalysisByPath,
+    isArchiveMode,
+    loadHunksForFile,
+    project.id,
+    rawVisibleFiles,
+    selectedFile,
+    service,
+    workingBaseline,
+  ]);
+
   const handleCancelDiffLens = useCallback(() => {
-    if (!lensMapKey) return;
-    cancelDiffLens(service, lensMapKey);
+    batchCancelledRef.current = true;
+    setBatchLensProgress(null);
+    cancelAllDiffLens(service);
+    if (lensMapKey) {
+      cancelDiffLens(service, lensMapKey);
+    }
   }, [lensMapKey, service]);
 
   const handleToggleStepReviewed = useCallback((stepId: string) => {
@@ -794,7 +926,7 @@ export function WorkspaceReviewScreen({
         setShowBlame((v) => !v);
       } else if (event.key === "g") {
         event.preventDefault();
-        handleRunDiffLens();
+        handleRunSingleFileDiffLens();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -802,7 +934,7 @@ export function WorkspaceReviewScreen({
   }, [
     handleJumpHunk,
     handleMarkReviewedAndNext,
-    handleRunDiffLens,
+    handleRunSingleFileDiffLens,
     handleSelectFileOffset,
     handleStepOffset,
     inWalkthroughMode,
@@ -1244,13 +1376,14 @@ export function WorkspaceReviewScreen({
         loading={loading}
         actionPending={actionPending}
         lensEntry={activeLensEntry}
+        batchLensProgress={batchLensProgress}
         latestQualityRun={latestQualityRun}
         latestQualityStale={latestQualityStale}
         executions={executions}
         onSelectScope={handleSelectScope}
         onClearCompare={() => handleSelectScope("head")}
         onSaveCheckpoint={() => void handleSaveCheckpoint()}
-        onRunDiffLens={handleRunDiffLens}
+        onRunDiffLens={handleRunBatchDiffLens}
         onCancelDiffLens={handleCancelDiffLens}
         onCopySummary={handleCopyBundle}
         onRefresh={() => {
@@ -2098,7 +2231,7 @@ export function WorkspaceReviewScreen({
           onAddComment={handleAddComment}
           onToggleComment={handleToggleComment}
           onSendNotesToRook={handleSendNotesToRook}
-          onRunDiffLens={handleRunDiffLens}
+          onRunDiffLens={handleRunSingleFileDiffLens}
           onCancelDiffLens={handleCancelDiffLens}
           onLensFindingToNote={handleLensFindingToNote}
           onLensFindingAskRook={handleLensFindingAskRook}

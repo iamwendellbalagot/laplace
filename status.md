@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Upgraded Delta Header Gen-Lens to Batch-Process Whole Commit & Working Changes (`src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewHeaderBar.tsx`, `src/features/review/diff-lens-runner.ts`, `src/features/review/diff-lens.test.ts`):
+  - **Whole-Commit / Changes Batch Scanning**: Replaced single-file triggering in Delta header (`ReviewHeaderBar.tsx`) with a multi-file batch runner that iterates through all changed files in the commit or working tree. Prioritizes the currently selected file first so visible diff hunks update immediately, then scans remaining files in the background.
+  - **Distinct Sidebar vs Header Scopes**: Kept "Scan File w/ Gen-Lens ↗" in the right inspector dock (`ReviewInspectorDock.tsx`) for targeted single-file re-analysis, while the Delta header primary action audits the entire commit/changeset.
+  - **Live Sweep Progress & Global Cancellation**: Added `batchLensProgress` tracking (`completed / total files · currentFile`) to `ReviewHeaderBar`'s telemetry footer and exported `cancelAllDiffLens` to immediately halt batch queues and terminate active Rook Ask sessions on "Stop Lens" or scope changes.
+  - Verified with `npx prettier --write`, `npx tsc --noEmit`, `npx vitest run src/features/review/diff-lens.test.ts src/features/review/review-domain.test.ts` (2 files, 6 passed), `npx vite build` (1432 modules), and `git diff --check`. Native app and UI tests not run per `AGENTS.md`.
+
 - Completed: Renamed Primary Navigation Tabs to Set 2 (`Delta`, `Arsenal`, `Defense`, `Integrity`):
   - **Thematic 1990s Anime & Mathematical Precision Suite**: Updated `src/app/navigation.ts`, `src/App.tsx`, and screen headers:
     - **Review → `Delta`**: Symbol updated to `Δ`, headers updated to `REV-01 // DELTA & GEN-LENS`, and palette command updated to `Delta: Inspect Workspace Diff & Blast Radius`.

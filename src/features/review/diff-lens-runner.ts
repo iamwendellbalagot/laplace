@@ -118,6 +118,20 @@ export function cancelDiffLens(service: AppService, key: string): void {
   useDiffLensStore.getState().cancelRun(key);
 }
 
+export function cancelAllDiffLens(service: AppService): void {
+  for (const [key, active] of activeLensWorkers.entries()) {
+    void service.stopRookAsk(active.sessionId).catch(() => undefined);
+    useDiffLensStore.getState().cancelRun(key);
+  }
+  activeLensWorkers.clear();
+  const entries = useDiffLensStore.getState().entries;
+  for (const [key, entry] of Object.entries(entries)) {
+    if (entry.status === "running") {
+      useDiffLensStore.getState().cancelRun(key);
+    }
+  }
+}
+
 export async function runDiffLens(options: {
   service: AppService;
   projectId: string;
