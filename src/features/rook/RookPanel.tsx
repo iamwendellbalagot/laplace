@@ -134,7 +134,6 @@ export function RookPanel({
   const rookSandbox = useRookStore((s) => s.sandbox);
   const rookTrustPromptPending = useRookStore((s) => s.trustPromptPending);
   const planFirst = useRookStore((s) => s.planFirst);
-  const autoVerifyAfterBuild = useRookStore((s) => s.autoVerifyAfterBuild);
   const buildTarget = useRookStore((s) => s.buildTarget);
   const activeWorktree = useRookStore((s) => s.activeWorktree);
   const worktreeSnapshot = useRookStore((s) => s.worktreeSnapshot);
@@ -171,9 +170,6 @@ export function RookPanel({
   const clearContextChips = useRookStore((s) => s.clearContextChips);
   const setPermissionPending = useRookStore((s) => s.setPermissionPending);
   const setPlanFirst = useRookStore((s) => s.setPlanFirst);
-  const setAutoVerifyAfterBuild = useRookStore(
-    (s) => s.setAutoVerifyAfterBuild,
-  );
   const setPendingPlanTurn = useRookStore((s) => s.setPendingPlanTurn);
   const setWorktreeSnapshot = useRookStore((s) => s.setWorktreeSnapshot);
   const autoApprove = useRookStore((s) => s.autoApprove);
@@ -1468,22 +1464,6 @@ export function RookPanel({
                   >
                     <span className="rook-option-dot" aria-hidden="true" />
                     <span>Auto-approve</span>
-                  </button>
-                )}
-
-                {rookMode === "build" && workspaceTrusted && (
-                  <button
-                    type="button"
-                    aria-pressed={autoVerifyAfterBuild}
-                    className={`rook-option-chip${autoVerifyAfterBuild ? " is-active" : ""}`}
-                    title="Automatically run the primary verify recipe after Build edits files"
-                    disabled={Boolean(runId)}
-                    onClick={() =>
-                      setAutoVerifyAfterBuild(!autoVerifyAfterBuild)
-                    }
-                  >
-                    <span className="rook-option-dot" aria-hidden="true" />
-                    <span>Auto-verify</span>
                   </button>
                 )}
 

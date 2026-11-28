@@ -2077,39 +2077,6 @@ export function App({ service, browserPreview = false }: AppProps) {
             }
             const activeWt =
               store.buildTarget === "worktree" ? store.activeWorktree : null;
-            const settledMessage = useRookStore
-              .getState()
-              .messages.find(
-                (msg) => msg.role === "assistant" && msg.runId === runId,
-              );
-            const isPlanOnlyTurn = Boolean(settledMessage?.planOnly);
-            const runAutoVerify = (hasTouchedFiles: boolean) => {
-              if (
-                !hasTouchedFiles ||
-                isPlanOnlyTurn ||
-                wasCancelled ||
-                !useRookStore.getState().autoVerifyAfterBuild ||
-                !useWorkspaceStore.getState().workspaceTrusted
-              ) {
-                return;
-              }
-              const recipes = useWorkspaceStore.getState().projectRecipes;
-              if (recipes.length === 0) return;
-              void service
-                .runProjectRecipe(
-                  projectId,
-                  recipes[0].name,
-                  activeWt?.changeId,
-                  activeWt?.path,
-                )
-                .then((execution) => {
-                  useWorkspaceStore
-                    .getState()
-                    .setExecutions((items) => [execution, ...items]);
-                  void refreshWorkspacePulse(projectId);
-                })
-                .catch(() => undefined);
-            };
             if (activeWt) {
               void service
                 .inspectWorktreeExperiment(projectId, activeWt.path)
@@ -2127,16 +2094,8 @@ export function App({ service, browserPreview = false }: AppProps) {
                       ),
                     }));
                   }
-                  const totalTouched =
-                    (settledMessage?.touchedFiles?.length ?? 0) +
-                    changedPaths.length;
-                  runAutoVerify(totalTouched > 0);
                 })
-                .catch(() =>
-                  runAutoVerify(
-                    (settledMessage?.touchedFiles?.length ?? 0) > 0,
-                  ),
-                );
+                .catch(() => undefined);
             } else {
               void syncWorkspaceFromDisk(projectId);
               if (activeProject?.isGitRepository) {
@@ -2154,18 +2113,8 @@ export function App({ service, browserPreview = false }: AppProps) {
                         ),
                       }));
                     }
-                    const totalTouched =
-                      (settledMessage?.touchedFiles?.length ?? 0) +
-                      review.changedSinceCheckpoint.length;
-                    runAutoVerify(totalTouched > 0);
                   })
-                  .catch(() =>
-                    runAutoVerify(
-                      (settledMessage?.touchedFiles?.length ?? 0) > 0,
-                    ),
-                  );
-              } else {
-                runAutoVerify((settledMessage?.touchedFiles?.length ?? 0) > 0);
+                  .catch(() => undefined);
               }
             }
           }

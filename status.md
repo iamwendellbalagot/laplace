@@ -1,5 +1,12 @@
 # Status
 
+- Completed: Removed Auto-Verify Feature from Rook Composer and State (`src/features/rook/RookPanel.tsx`, `src/state/rook-store.ts`, `src/App.tsx`, `src/styles.css`):
+  - **Removed Auto-Verify Option Chip**: Removed `Auto-verify` option chip from the `.rook-composer-options` toolbar in `RookPanel.tsx`.
+  - **Cleaned Rook Store State**: Removed `autoVerifyAfterBuild` state flag and `setAutoVerifyAfterBuild` setter from `RookStoreState` and initial store creation in `rook-store.ts`.
+  - **Removed Post-Build Trigger Logic**: Removed `runAutoVerify` recipe execution handler on build completion in `App.tsx`, preserving file change inspection, touched file tracking, and workspace review synchronization.
+  - **Removed Unused CSS**: Deleted orphaned `.rook-autoverify-toggle` class from `styles.css`.
+  - Verified with `npx prettier --write`, `npx tsc --noEmit`, `npx vite build` (1431 modules), `npx vitest run src/services/app-service.test.ts src/features/rook/rook-markdown.test.ts` (2 files, 40 passed), and `git diff --check`. Native app and UI tests not run per `AGENTS.md`.
+
 - Completed: Redesigned Rook Dock Prompt Box and Control Layout for Scannability and UX (`src/features/rook/RookPanel.tsx`, `src/styles.css`):
   - **Structured Two-Row Control Deck**: Separated behavioral execution toggles (`Plan first`, `Auto-approve`, `Auto-verify`, `Think: Off/Low/Med/High`, `Direct / Worktree`) into `.rook-composer-options` above a single uncrowded primary action bar (`.rook-composer-toolbar`) holding `Ask | Build`, full-flex truncated Model picker (`◇ Model ⌄`), and anchored `28px` Submit/Run actions.
   - **Calm LED Indicator Chips**: Replaced all-caps bracketed `[AUTO-APPROVE]` and `THINK: OFF` strings with crisp `26px` `.rook-option-chip` pills bearing 6px phosphor LED dots (`.rook-option-dot`) styled via `aria-pressed="true"` for width-stable, scannable active states (`--brass`, `--green`, `--cyan`).

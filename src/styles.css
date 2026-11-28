@@ -8231,14 +8231,7 @@ kbd,
   align-items: center;
   gap: 8px;
 }
-.rook-autoverify-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font: 11px var(--sans);
-  color: var(--muted);
-  cursor: pointer;
-}
+
 .rook-verify-strip {
   display: flex;
   flex-wrap: wrap;

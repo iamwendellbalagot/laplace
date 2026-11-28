@@ -88,7 +88,6 @@ interface RookStoreState {
   sandbox: RookSandboxStatus | null;
   trustPromptPending: boolean;
   planFirst: boolean;
-  autoVerifyAfterBuild: boolean;
   pendingPlanTurn: PendingPlanTurn | null;
   buildTarget: "direct" | "worktree";
   activeWorktree: WorktreeRecord | null;
@@ -113,7 +112,11 @@ interface RookStoreState {
   queuedSteering: QueuedSteering | null;
   permissionPending: boolean;
   autoApprove: boolean;
-  contextUsage: { tokens?: number | null; contextWindow?: number; percent?: number } | null;
+  contextUsage: {
+    tokens?: number | null;
+    contextWindow?: number;
+    percent?: number;
+  } | null;
   thinkingLevel: string;
   taskReceipt: string | null;
   modelPickerRequestNonce: number;
@@ -123,7 +126,6 @@ interface RookStoreState {
   setSandbox: (sandbox: RookSandboxStatus | null) => void;
   setTrustPromptPending: (pending: boolean) => void;
   setPlanFirst: (enabled: boolean) => void;
-  setAutoVerifyAfterBuild: (enabled: boolean) => void;
   setPendingPlanTurn: (plan: PendingPlanTurn | null) => void;
   setBuildTarget: (target: "direct" | "worktree") => void;
   setActiveWorktree: (worktree: WorktreeRecord | null) => void;
@@ -174,7 +176,13 @@ interface RookStoreState {
   setQueuedSteering: (queued: QueuedSteering | null) => void;
   setPermissionPending: (pending: boolean) => void;
   setAutoApprove: (enabled: boolean) => void;
-  setContextUsage: (usage: { tokens?: number | null; contextWindow?: number; percent?: number } | null) => void;
+  setContextUsage: (
+    usage: {
+      tokens?: number | null;
+      contextWindow?: number;
+      percent?: number;
+    } | null,
+  ) => void;
   setThinkingLevel: (level: string) => void;
   setTaskReceipt: (receipt: string | null) => void;
   requestOpenModelPicker: () => void;
@@ -186,7 +194,6 @@ export const useRookStore = create<RookStoreState>((set) => ({
   sandbox: null,
   trustPromptPending: false,
   planFirst: false,
-  autoVerifyAfterBuild: false,
   pendingPlanTurn: null,
   buildTarget: "direct",
   activeWorktree: null,
@@ -217,8 +224,6 @@ export const useRookStore = create<RookStoreState>((set) => ({
   setSandbox: (sandbox) => set({ sandbox }),
   setTrustPromptPending: (trustPromptPending) => set({ trustPromptPending }),
   setPlanFirst: (planFirst) => set({ planFirst }),
-  setAutoVerifyAfterBuild: (autoVerifyAfterBuild) =>
-    set({ autoVerifyAfterBuild }),
   setPendingPlanTurn: (pendingPlanTurn) => set({ pendingPlanTurn }),
   setBuildTarget: (buildTarget) => set({ buildTarget }),
   setActiveWorktree: (activeWorktree) => set({ activeWorktree }),
