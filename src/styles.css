@@ -1007,6 +1007,12 @@ kbd,
   margin: 0;
   padding: 0;
 }
+.content-page.qs-page,
+.qs-page {
+  width: 100%;
+  max-width: 1460px;
+  padding: 16px clamp(16px, 2.5vw, 28px) 28px;
+}
 .page-heading {
   padding-bottom: 23px;
   border-bottom: 1px solid var(--border);
@@ -12029,7 +12035,9 @@ dialog.anime-modal::backdrop {
 }
 
 @media (max-width: 720px) {
-  .security-page {
+  .security-page,
+  .content-page.qs-page,
+  .qs-page {
     padding: 12px 12px 24px;
   }
   .security-runtime-drawer,

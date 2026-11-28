@@ -992,7 +992,7 @@ export function QualityScreen({
 
   if (!project || browserPreview) {
     return (
-      <section className="qs-page content-page">
+      <section className="qs-page">
         <div className="qs-standby-plate">
           <span className="qs-reticle-mark" aria-hidden="true">
             ⌖
@@ -1062,7 +1062,7 @@ export function QualityScreen({
         : "DISCOVERING SAVED WORKSPACE INPUTS & SUBPROJECT ROOTS…";
 
   return (
-    <section className="qs-page content-page" aria-label="Code Quality">
+    <section className="qs-page" aria-label="Code Quality">
       <header className="qs-command-bar">
         <div className="qs-command-main">
           <div className="qs-brand">

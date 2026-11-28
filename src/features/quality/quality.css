@@ -1,5 +1,6 @@
 /* Code Quality Mecha-Blueprint Console */
-.qs-page {
+.qs-page,
+.content-page.qs-page {
   --qs-accent: var(--brass);
   font-family: var(--mono);
   position: relative;
@@ -1816,7 +1817,8 @@ dialog.anime-modal.security-remediate-modal {
 }
 
 @media (max-width: 820px) {
-  .qs-page {
+  .qs-page,
+  .content-page.qs-page {
     padding: 12px 12px 24px;
   }
   .qs-briefing-pillars,
