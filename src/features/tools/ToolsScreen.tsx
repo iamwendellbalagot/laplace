@@ -15,7 +15,6 @@ import { type ForgeSeed, SkillForge } from "./SkillForge";
 import { SkillReadout } from "./SkillReadout";
 import { ToolsConfirmModal } from "./ToolsConfirmModal";
 import {
-  buildSkillDraftPrompt,
   buildSkillMarkdown,
   buildSkillTestPrompt,
   capabilityMonogram,
@@ -560,13 +559,12 @@ export function ToolsScreen({
                 <SkillForge
                   key={`${forge.mode}:${forge.slug}:${forge.scope}`}
                   seed={forge}
+                  service={service}
+                  projectId={project.id}
                   workspaceTrusted={workspaceTrusted}
                   pending={pending}
                   onSave={(input) => void saveSkill(input)}
                   onCancel={() => setForge(null)}
-                  onDraft={(goal) =>
-                    onDraftRookPrompt(buildSkillDraftPrompt(goal))
-                  }
                 />
               ) : selectedSkill ? (
                 <SkillReadout

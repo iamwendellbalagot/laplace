@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { AppService } from "../../services/app-service";
 import type { SaveSkillInput } from "../../services/contracts";
+import { draftSkillWithRook } from "./skill-drafter";
 import {
   buildSkillMarkdown,
   isValidSkillSlug,
@@ -20,18 +22,20 @@ const MAX_BYTES = 256 * 1024;
 
 export function SkillForge({
   seed,
+  service,
+  projectId,
   workspaceTrusted,
   pending,
   onSave,
   onCancel,
-  onDraft,
 }: {
   seed: ForgeSeed;
+  service: AppService;
+  projectId: string;
   workspaceTrusted: boolean;
   pending: boolean;
   onSave: (input: SaveSkillInput) => void;
   onCancel: () => void;
-  onDraft: (goal: string) => void;
 }) {
   const [scope, setScope] = useState(seed.scope);
   const [slug, setSlug] = useState(seed.slug);
@@ -44,11 +48,22 @@ export function SkillForge({
   const [publish, setPublish] = useState(false);
   const [goal, setGoal] = useState("");
 
+  const [drafting, setDrafting] = useState(false);
+  const [draftError, setDraftError] = useState<string>();
+  const draftAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      draftAbortRef.current?.abort();
+    };
+  }, []);
+
   const locked = seed.mode === "edit";
   const tooLarge = new TextEncoder().encode(content).length > MAX_BYTES;
   const scopeBlocked = scope === "project" && !workspaceTrusted;
   const canSave =
     !pending &&
+    !drafting &&
     !tooLarge &&
     !scopeBlocked &&
     isValidSkillSlug(slug) &&
@@ -83,6 +98,74 @@ export function SkillForge({
         body: tpl.body,
       }),
     );
+  }
+
+  async function handleDraft(event?: React.FormEvent) {
+    if (event) event.preventDefault();
+    if (!goal.trim() || drafting) return;
+
+    setDrafting(true);
+    setDraftError(undefined);
+    const controller = new AbortController();
+    draftAbortRef.current = controller;
+
+    try {
+      const result = await draftSkillWithRook({
+        service,
+        projectId,
+        goal,
+        existingContent: content,
+        signal: controller.signal,
+        onDelta: (_delta, fullBuffer) => {
+          setContent(fullBuffer);
+          const parsedName = readFrontmatterField(fullBuffer, "name");
+          if (parsedName) {
+            setName(parsedName);
+            if (!slugTouched) {
+              setSlug(slugifySkill(parsedName));
+            }
+          }
+          const parsedDesc = readFrontmatterField(fullBuffer, "description");
+          if (parsedDesc) {
+            setDescription(parsedDesc);
+          }
+        },
+      });
+
+      setContent(result);
+      const finalName = readFrontmatterField(result, "name");
+      if (finalName) {
+        setName(finalName);
+        if (!slugTouched) {
+          setSlug(slugifySkill(finalName));
+        }
+      }
+      const finalDesc = readFrontmatterField(result, "description");
+      if (finalDesc) {
+        setDescription(finalDesc);
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        // User cancelled; preserve text drafted so far in editor
+      } else {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : "Draft with Rook failed.";
+        setDraftError(msg);
+      }
+    } finally {
+      setDrafting(false);
+      draftAbortRef.current = null;
+    }
+  }
+
+  function handleCancelDraft() {
+    if (draftAbortRef.current) {
+      draftAbortRef.current.abort();
+      draftAbortRef.current = null;
+    }
+    setDrafting(false);
   }
 
   const heading =
@@ -121,6 +204,7 @@ export function SkillForge({
               key={tpl.id}
               type="button"
               className="tools-chip"
+              disabled={drafting}
               onClick={() => applyTemplate(tpl.id)}
             >
               {tpl.label}
@@ -129,12 +213,74 @@ export function SkillForge({
         </div>
       )}
 
+      {/* In-tab AI drafting dock */}
+      <div className="tools-draft-dock">
+        <div className="tools-draft-bar">
+          <input
+            value={goal}
+            disabled={drafting}
+            onChange={(e) => setGoal(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !drafting &&
+                goal.trim()
+              ) {
+                e.preventDefault();
+                void handleDraft();
+              }
+            }}
+            placeholder={
+              seed.mode === "new"
+                ? "Describe skill goal (e.g. “audit sql queries for n+1 leaks”)…"
+                : "Describe changes / refinements to draft with Rook…"
+            }
+            aria-label="Goal for Rook to draft"
+          />
+          {drafting ? (
+            <button
+              type="button"
+              className="button button-quiet tools-draft-cancel-btn"
+              onClick={handleCancelDraft}
+            >
+              Cancel draft
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button button-primary anime-cta-chamfer"
+              disabled={!goal.trim()}
+              onClick={() => void handleDraft()}
+            >
+              {seed.mode === "new"
+                ? "Draft with Rook ↗"
+                : "Refine with Rook ↗"}
+            </button>
+          )}
+        </div>
+        {drafting && (
+          <div className="tools-draft-status" role="status" aria-live="polite">
+            <span className="tools-draft-pulse" aria-hidden="true" />
+            <span className="tools-code">
+              ROOK INFERENCE // STREAMING SKILL.MD DIRECTLY INTO EDITOR
+            </span>
+          </div>
+        )}
+        {draftError && (
+          <p className="inline-error" role="alert">
+            {draftError}
+          </p>
+        )}
+      </div>
+
       <div className="tools-field-grid">
         <label>
           Name
           <input
             value={name}
-            autoFocus
+            autoFocus={seed.mode === "new"}
+            disabled={drafting}
             onChange={(e) => changeName(e.target.value)}
             placeholder="code-review"
           />
@@ -143,7 +289,7 @@ export function SkillForge({
           Folder
           <input
             value={slug}
-            disabled={locked || seed.mode === "override"}
+            disabled={locked || seed.mode === "override" || drafting}
             aria-invalid={slug !== "" && !isValidSkillSlug(slug)}
             onChange={(e) => {
               setSlugTouched(true);
@@ -156,6 +302,7 @@ export function SkillForge({
           Description (when should Rook use it?)
           <input
             value={description}
+            disabled={drafting}
             onChange={(e) => changeDescription(e.target.value)}
             placeholder="Review diffs for bugs and missing tests."
           />
@@ -164,7 +311,7 @@ export function SkillForge({
           Save to
           <select
             value={scope}
-            disabled={locked || seed.mode === "override"}
+            disabled={locked || seed.mode === "override" || drafting}
             onChange={(e) => setScope(e.target.value as "project" | "global")}
           >
             <option value="global">Global Rook (~/.rook/skills)</option>
@@ -178,6 +325,7 @@ export function SkillForge({
           <input
             type="checkbox"
             checked={publish}
+            disabled={drafting}
             onChange={(e) => setPublish(e.target.checked)}
           />
           Also publish to ~/.agents/skills
@@ -190,6 +338,7 @@ export function SkillForge({
           className="tools-editor"
           spellCheck={false}
           value={content}
+          disabled={drafting}
           onChange={(e) => changeContent(e.target.value)}
           aria-invalid={tooLarge}
         />
@@ -198,25 +347,6 @@ export function SkillForge({
         <p className="inline-error" role="alert">
           SKILL.md is over 256 KiB.
         </p>
-      )}
-
-      {seed.mode === "new" && (
-        <div className="tools-draft">
-          <input
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            placeholder="Goal for Rook to draft, e.g. “triage flaky tests”"
-            aria-label="Goal for Rook to draft"
-          />
-          <button
-            type="button"
-            className="button button-quiet"
-            disabled={!goal.trim()}
-            onClick={() => onDraft(goal)}
-          >
-            Draft with Rook ↗
-          </button>
-        </div>
       )}
 
       <div className="tools-actions">
@@ -230,6 +360,7 @@ export function SkillForge({
         <button
           type="button"
           className="button button-quiet"
+          disabled={drafting}
           onClick={onCancel}
         >
           Cancel

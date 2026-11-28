@@ -248,8 +248,36 @@ export function buildSkillTestPrompt(name: string): string {
   return `Use the "${name}" skill on the current task. Start by stating which steps of the skill you will follow, then apply them.`;
 }
 
-export function buildSkillDraftPrompt(goal: string): string {
-  return `Draft a Rook SKILL.md for this goal: ${goal.trim()}\n\nReturn only the file: YAML frontmatter with name (lowercase-hyphen) and a one-sentence description saying when to use it, then short numbered steps. Do not edit any files.`;
+export function buildSkillDraftPrompt(
+  goal: string,
+  existingContent?: string,
+): string {
+  const base = `Draft a concise, high-quality Rook SKILL.md for this goal: ${goal.trim()}`;
+  const context =
+    existingContent?.trim() &&
+    !existingContent.includes("# Instructions\n\nDescribe when Rook should use")
+      ? `\n\nExisting draft to refine:\n${existingContent.trim()}`
+      : "";
+  return `${base}${context}\n\nReturn ONLY the raw SKILL.md content starting with '---' YAML frontmatter (containing 'name' and 'description' keys) followed by markdown instructions with short, imperative steps. No surrounding backticks, no markdown code fence, and no prose explanation.`;
+}
+
+export function cleanDraftedSkillMarkdown(raw: string): string {
+  let cleaned = raw.trim();
+  const fenceMatch = /```(?:markdown|yaml|md)?\r?\n([\s\S]*?)\r?\n```/.exec(
+    cleaned,
+  );
+  if (fenceMatch) {
+    cleaned = fenceMatch[1].trim();
+  } else if (cleaned.startsWith("```")) {
+    cleaned = cleaned.replace(/^```[a-zA-Z0-9_-]*\r?\n/, "");
+    cleaned = cleaned.replace(/\r?\n```\s*$/, "").trim();
+  } else {
+    const frontmatterStart = cleaned.indexOf("---");
+    if (frontmatterStart > 0) {
+      cleaned = cleaned.slice(frontmatterStart).trim();
+    }
+  }
+  return cleaned;
 }
 
 export function externalSyncLabel(

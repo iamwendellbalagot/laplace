@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { CapabilityMcpServerSummary } from "../../services/contracts";
 import {
+  buildSkillDraftPrompt,
   buildSkillMarkdown,
   capabilityMonogram,
+  cleanDraftedSkillMarkdown,
   filterMcpServers,
   filterSkills,
   isValidSkillSlug,
@@ -142,5 +144,29 @@ describe("tools helpers", () => {
         target: "(unconfigured)",
       } as never),
     ).toMatch(/invalid/);
+  });
+
+  it("cleans drafted skill markdown and prepares refinement prompts", () => {
+    const wrapped = "```markdown\n---\nname: foo\n---\n# Foo\n```";
+    expect(cleanDraftedSkillMarkdown(wrapped)).toBe(
+      "---\nname: foo\n---\n# Foo",
+    );
+
+    const withPreamble =
+      "Here is the skill:\n---\nname: bar\ndescription: d\n---\n# Bar";
+    expect(cleanDraftedSkillMarkdown(withPreamble)).toBe(
+      "---\nname: bar\ndescription: d\n---\n# Bar",
+    );
+
+    const promptNew = buildSkillDraftPrompt("test memory leak");
+    expect(promptNew).toContain("test memory leak");
+    expect(promptNew).toContain("YAML frontmatter");
+
+    const promptRefine = buildSkillDraftPrompt(
+      "add steps for heap snapshot",
+      "---\nname: mem\n---\n# Mem",
+    );
+    expect(promptRefine).toContain("add steps for heap snapshot");
+    expect(promptRefine).toContain("Existing draft to refine:\n---\nname: mem");
   });
 });
