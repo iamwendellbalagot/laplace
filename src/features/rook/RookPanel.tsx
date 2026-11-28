@@ -1505,9 +1505,9 @@ export function RookPanel({
                 {contextUsage && contextUsage.percent !== undefined && (
                   <span
                     className="rook-context-meter"
-                    title={`Context usage: ${contextUsage.tokens ?? 0} tokens (${contextUsage.percent}%)`}
+                    title={`Context usage: ${(contextUsage.tokens ?? 0).toLocaleString()} tokens (${contextUsage.percent.toFixed(1)}% of ${(contextUsage.contextWindow ?? 0).toLocaleString()} window)`}
                   >
-                    CTX: {contextUsage.percent}%
+                    CTX: {Math.round(contextUsage.percent)}%
                   </span>
                 )}
 
