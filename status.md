@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Redesigned Rook Context Memory Gauge to Laplace 1990s Anime Technical Console Aesthetic (`src/features/rook/RookPanel.tsx`, `src/styles.css`):
+  - **Relocated from Toolbar to Telemetry Footer**: Removed the awkward inert `CTX:` span from `.rook-composer-controls` (which cluttered interactive buttons like `Plan first`, `Auto-approve`, `THINK`, and `Direct/Worktree`). Moved it to `.rook-composer-footer` alongside the sandbox status plate.
+  - **1990s Anime Technical Console Micro-Gauge**: Styled `.rook-context-gauge` with crisp 1px borders, subtle phosphor fill meter (`.rook-context-gauge-track` and `.rook-context-gauge-fill` transitioning dynamically from cyan to amber at 70% and red at 85%), rounded percentage badge, and detailed hover tooltip (`tokens / window`).
+  - **Telemetry Button Lighting**: Highlighted `THINK: ...` pill with `.is-active` when thinking is enabled (`low`, `medium`, `high`).
+  - Verified with `npx tsc --noEmit`, `npx vite build` (1431 modules), and `npx vitest run src/services/app-service.test.ts src/features/rook/rook-markdown.test.ts` (40 passed).
+
 - Completed: Hardened Rook Shell Permissions, Auto-Approve with Safety Floor, Process Supervisor Head+Tail Buffer, Warm Code Intelligence & Multi-Workbench IPC Bridge (`laplace` & `rook`):
   - **Hardened Shell Permissions (`rook/src/policy/shell-scanner.ts`, `rook/src/policy/tool-policy.ts`)**: Added `hasGlob` detection to `ShellScan` to flag wildcards as unrememberable. Added `isDestructiveShellCommand` detecting irreversible operations (`git restore`, `git reset --hard`, `git clean -f`, `rm -rf`, `dropdb`, etc.), checking attached flags (`-c`, `--force`, `git switch`), restricting npm/pnpm/yarn/bun run scripts to safe patterns (`test`, `typecheck`, `lint`, `check`), and requiring explicit single-action approval for custom scripts.
   - **Auto-Approve Engine with Safety Floor (`rook/src/policy/tool-policy.ts`, `rook/src/protocol/stdio.ts`, `rook/src/index.ts`)**: Implemented non-bypassable safety floor in Build mode where auto-approval is strictly prohibited for destructive commands, sensitive/credential paths, external writes, and explicit denials. Added `--auto-approve` CLI flag, `permissions/set_auto_approve` RPC method, and capability advertisement.
