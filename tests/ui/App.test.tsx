@@ -6,8 +6,8 @@ vi.mock("../../src/features/terminal/TerminalPanel", () => ({
   TerminalPanel: () => <div aria-label="Workspace terminal" />,
 }));
 
-vi.mock("../../src/features/editor/CodeEditor", () => ({
-  CodeEditor: ({
+vi.mock("../../src/features/editor/CodeEditor", () => {
+  const MockEditor = ({
     value,
     onChange,
   }: {
@@ -19,8 +19,12 @@ vi.mock("../../src/features/editor/CodeEditor", () => ({
       value={value}
       onChange={(event) => onChange(event.currentTarget.value)}
     />
-  ),
-}));
+  );
+  return {
+    CodeEditor: MockEditor,
+    MemoCodeEditor: MockEditor,
+  };
+});
 import {
   AppServiceError,
   type AppService,

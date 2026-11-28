@@ -314,6 +314,17 @@ kbd,
   text-align: center;
   pointer-events: none;
 }
+.system-nav-badge.is-draft {
+  border-color: color-mix(in srgb, var(--cyan) 75%, var(--border));
+  color: var(--cyan-light);
+  letter-spacing: 0.4px;
+}
+.system-nav-badge.is-scanning {
+  border-color: color-mix(in srgb, var(--brass) 85%, var(--border));
+  color: var(--brass-light);
+  letter-spacing: 0.4px;
+  animation: laplace-pulse 1.4s ease-in-out infinite;
+}
 .toolbar-icon-button:hover,
 .icon-button:hover {
   border-color: var(--border);
@@ -341,7 +352,10 @@ kbd,
 .screen:has(> .rook-page),
 .screen:has(> .editor-shell),
 .screen:has(> .editor-persistent-host:not(.is-hidden)),
-.screen:has(> .review-page) {
+.screen:has(> .workbench-persistent-host:not(.is-hidden)),
+.screen:has(> .review-page),
+.screen:has(> .qs-page),
+.screen:has(> .tools-page) {
   overflow: hidden;
 }
 .statusbar-file {
@@ -3904,6 +3918,7 @@ kbd,
 .is-hidden {
   display: none !important;
 }
+.workbench-persistent-host,
 .editor-persistent-host {
   display: flex;
   width: 100%;

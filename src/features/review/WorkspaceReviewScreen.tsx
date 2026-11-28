@@ -100,6 +100,7 @@ export function WorkspaceReviewScreen({
   dirtyCount,
   savingFiles,
   syncVersion,
+  isActive = true,
   onSaveAllDirty,
   onOpenInEditor,
   onOpenVerify,
@@ -123,6 +124,7 @@ export function WorkspaceReviewScreen({
   dirtyCount: number;
   savingFiles: boolean;
   syncVersion: number;
+  isActive?: boolean;
   onSaveAllDirty: () => Promise<boolean>;
   onOpenInEditor: (relativePath: string) => void;
   onOpenVerify: () => void;
@@ -754,6 +756,7 @@ export function WorkspaceReviewScreen({
   );
 
   useEffect(() => {
+    if (!isActive) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -803,6 +806,7 @@ export function WorkspaceReviewScreen({
     handleSelectFileOffset,
     handleStepOffset,
     inWalkthroughMode,
+    isActive,
   ]);
 
   function handleNarrateWalkthroughInRook() {

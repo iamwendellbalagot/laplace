@@ -411,6 +411,28 @@ export function App({ service, browserPreview = false }: AppProps) {
     [],
   );
 
+  const [visitedWorkbenchPages, setVisitedWorkbenchPages] = useState<
+    Set<PageId>
+  >(() => new Set([page]));
+  const [qualityScanning, setQualityScanning] = useState(false);
+  const [toolsHasDraft, setToolsHasDraft] = useState(false);
+
+  useEffect(() => {
+    setVisitedWorkbenchPages((prev) => {
+      if (prev.has(page)) return prev;
+      const next = new Set(prev);
+      next.add(page);
+      return next;
+    });
+  }, [page]);
+
+  const activeProjectId = activeProject?.id;
+  useEffect(() => {
+    setVisitedWorkbenchPages(new Set([page]));
+    setToolsHasDraft(false);
+    setQualityScanning(false);
+  }, [activeProjectId]);
+
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [windowSwitcherOpen, setWindowSwitcherOpen] = useState(false);
   const [pendingCloseWindowId, setPendingCloseWindowId] = useState<
@@ -3542,11 +3564,233 @@ export function App({ service, browserPreview = false }: AppProps) {
     ? "⌘⇧P"
     : "Ctrl⇧P";
 
-  const keepEditorMounted = Boolean(activeProject && !browserPreview);
+  const workbenchKeepAlive = Boolean(activeProject && !browserPreview);
 
-  let nonEditorView: React.ReactNode = null;
+  const dirtyProjectDocs = activeProject
+    ? documents.filter(
+        (doc) =>
+          doc.projectId === activeProject.id &&
+          doc.content !== doc.savedContent,
+      )
+    : [];
+
+  const reviewView =
+    browserPreview || !activeProject || !activeProject.isGitRepository ? (
+      <section className="content-page" aria-labelledby="screen-title">
+        <header className="page-heading">
+          <p className="eyebrow">{activeProject?.name ?? "Review"}</p>
+          <h1 id="screen-title">Review</h1>
+        </header>
+        <div className="empty-state anime-empty-panel">
+          {renderAnimeEmptyEmblem()}
+          <span className="empty-state-index">
+            {browserPreview ? "Desktop only" : "Git required"}
+          </span>
+          <h2>
+            {browserPreview
+              ? "Not available in browser preview"
+              : activeProject
+                ? "Not a Git repository"
+                : "Open a Git repository"}
+          </h2>
+          <p>
+            Review shows live uncommitted diffs, pre-Rook checkpoints, per-file
+            revert, and selective commits for Git repositories.
+          </p>
+        </div>
+      </section>
+    ) : (
+      <WorkspaceReviewScreen
+        service={service}
+        project={activeProject}
+        initialSelectedPaths={reviewInitialSelectedPaths}
+        initialBaseline={reviewBaseline}
+        preferences={preferences}
+        executions={executions}
+        recipes={projectRecipes}
+        workspaceTrusted={workspaceTrusted}
+        dirtyCount={dirtyProjectDocs.length}
+        savingFiles={savingFiles}
+        syncVersion={workspaceSyncVersion}
+        isActive={page === "changes"}
+        onSaveAllDirty={() => saveDocuments(dirtyProjectDocs)}
+        onOpenInEditor={(path) => {
+          navigateTo("editor");
+          void openProjectFile(path);
+        }}
+        onOpenVerify={() => {
+          setBottomDrawerTab("verify");
+          navigateTracked("editor");
+        }}
+        onOpenQuality={() => navigateTracked("quality")}
+        latestQualityRun={
+          latestQuality?.projectId === activeProject.id
+            ? latestQuality.run
+            : null
+        }
+        latestQualityStale={
+          latestQuality?.projectId === activeProject.id
+            ? latestQuality.stale
+            : false
+        }
+        onRunQuickRecipe={async (name) => {
+          const execution = await service.runProjectRecipe(
+            activeProject.id,
+            name,
+          );
+          setExecutions((items) => [execution, ...items]);
+          void refreshWorkspacePulse(activeProject.id);
+        }}
+        onRunQuickCheck={async (program, args) => {
+          const execution = await service.runCheck(
+            activeProject.id,
+            program,
+            args,
+          );
+          setExecutions((items) => [execution, ...items]);
+          void refreshWorkspacePulse(activeProject.id);
+        }}
+        onSendNotesToRook={(prompt) => {
+          useRookStore.getState().setDraft(prompt);
+          rookDraftByProject.current[activeProject.id] = prompt;
+          focusDockedRook();
+          if (workspaceTrusted && rookMode !== "build") {
+            void switchRookMode("build");
+          }
+        }}
+        onAskRookWithContext={(chip, promptText, mode = "ask") => {
+          useRookStore.getState().addContextChip(chip);
+          useRookStore.getState().setDraft(promptText);
+          rookDraftByProject.current[activeProject.id] = promptText;
+          focusDockedRook();
+          if (mode === "build" && workspaceTrusted && rookMode !== "build") {
+            void switchRookMode("build");
+          } else if (mode === "ask" && rookMode !== "ask") {
+            void switchRookMode("ask");
+          }
+        }}
+        onWorkspaceMutated={async () => {
+          setChanges(
+            await service.listChanges(activeProject.id).catch(() => []),
+          );
+          await syncWorkspaceFromDisk(activeProject.id);
+        }}
+      />
+    );
+
+  const dirtyQualityDocs = activeProject
+    ? documents.filter(
+        (doc) =>
+          doc.projectId === activeProject.id &&
+          doc.content !== doc.savedContent,
+      )
+    : [];
+  const modelError = checkRookModelAvailability(
+    rookCurrentModel,
+    rookProviders,
+  );
+  const qualityView = (
+    <QualityScreen
+      service={service}
+      project={activeProject ?? null}
+      browserPreview={browserPreview}
+      trusted={workspaceTrusted}
+      rookWorktreeActive={Boolean(rookActiveWorktree)}
+      rookBusy={Boolean(rookRunId)}
+      rookModelConfigured={!modelError}
+      rookModelName={rookCurrentModel?.name ?? null}
+      qualityBatch={qualityBatch}
+      unsavedCount={dirtyQualityDocs.length}
+      editorDiagnostics={editorDiagnostics}
+      activeFilePath={
+        documents.find((doc) => doc.key === activeDocumentKey)?.path ?? null
+      }
+      isActive={page === "quality"}
+      onRunningChange={setQualityScanning}
+      onSaveAllDirty={() => saveDocuments(dirtyQualityDocs)}
+      onTrust={async () => {
+        if (!activeProject) return;
+        await service.trustWorkspace(activeProject.id);
+        setWorkspaceTrusted(true);
+      }}
+      onOpenFile={(path, line) => {
+        navigateTo("editor");
+        void openProjectFile(path, { line });
+      }}
+      onOpenProject={() => void openProject()}
+      onAskRook={(prompt) => {
+        useRookStore.getState().setDraft(prompt);
+        if (activeProject)
+          rookDraftByProject.current[activeProject.id] = prompt;
+        focusDockedRook();
+        if (rookMode !== "ask") void switchRookMode("ask");
+      }}
+      onLaunchRemediation={launchQualityRemediation}
+      onApplyRookWorktree={applyActiveWorktree}
+      onFocusRook={focusDockedRook}
+      onOpenRookModelPicker={() => {
+        focusDockedRook();
+        useRookStore.getState().requestOpenModelPicker();
+      }}
+      onOpenTerminal={openTerminalWithCommand}
+      onMarkRemediationReScanned={() => {
+        const current = useRookStore.getState().qualityBatch;
+        if (current) {
+          useRookStore.getState().setQualityBatch({
+            ...current,
+            status: "re_scanned",
+          });
+        }
+      }}
+      onDismissRemediationBanner={() =>
+        useRookStore.getState().setQualityBatch(null)
+      }
+      onLatestRunChange={handleLatestQualityChange}
+    />
+  );
+
+  const toolsView =
+    browserPreview || !activeProject ? (
+      <section className="content-page" aria-labelledby="screen-title">
+        <header className="page-heading">
+          <p className="eyebrow">Agent capabilities</p>
+          <h1 id="screen-title">Tools &amp; capabilities</h1>
+        </header>
+        <div className="empty-state anime-empty-panel">
+          {renderAnimeEmptyEmblem()}
+          <span className="empty-state-index">Capabilities</span>
+          <h2>{browserPreview ? "Not available yet" : "Open a project"}</h2>
+          <p>
+            Skills and MCP capability provenance requires the native app and an
+            open project.
+          </p>
+        </div>
+      </section>
+    ) : (
+      <ToolsScreen
+        key={activeProject.id}
+        service={service}
+        project={activeProject}
+        workspaceTrusted={workspaceTrusted}
+        isActive={page === "tools"}
+        onDraftChange={setToolsHasDraft}
+        onTrustWorkspace={async () => {
+          await service.trustWorkspace(activeProject.id);
+          setWorkspaceTrusted(true);
+        }}
+        onOpenRookWorkspace={() => focusDockedRook()}
+        onOpenRookTerminal={openTerminalWithCommand}
+        onOpenProjectFile={(path) => void openProjectFile(path)}
+        onDraftRookPrompt={(prompt) => {
+          useRookStore.getState().setDraft(prompt);
+          focusDockedRook();
+        }}
+      />
+    );
+
+  let transientView: React.ReactNode = null;
   if (page === "settings") {
-    nonEditorView = (
+    transientView = (
       <SettingsScreen
         service={service}
         preferences={preferences}
@@ -3585,7 +3829,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       />
     );
   } else if (page === "home") {
-    nonEditorView = (
+    transientView = (
       <ProjectPulseHome
         activeProject={activeProject}
         recentProjects={recentProjects}
@@ -3604,188 +3848,8 @@ export function App({ service, browserPreview = false }: AppProps) {
         }}
       />
     );
-  } else if (page === "changes") {
-    if (browserPreview || !activeProject || !activeProject.isGitRepository) {
-      nonEditorView = (
-        <section className="content-page" aria-labelledby="screen-title">
-          <header className="page-heading">
-            <p className="eyebrow">{activeProject?.name ?? "Review"}</p>
-            <h1 id="screen-title">Review</h1>
-          </header>
-          <div className="empty-state anime-empty-panel">
-            {renderAnimeEmptyEmblem()}
-            <span className="empty-state-index">
-              {browserPreview ? "Desktop only" : "Git required"}
-            </span>
-            <h2>
-              {browserPreview
-                ? "Not available in browser preview"
-                : activeProject
-                  ? "Not a Git repository"
-                  : "Open a Git repository"}
-            </h2>
-            <p>
-              Review shows live uncommitted diffs, pre-Rook checkpoints,
-              per-file revert, and selective commits for Git repositories.
-            </p>
-          </div>
-        </section>
-      );
-    } else {
-      const dirtyProjectDocs = documents.filter(
-        (doc) =>
-          doc.projectId === activeProject.id &&
-          doc.content !== doc.savedContent,
-      );
-      nonEditorView = (
-        <WorkspaceReviewScreen
-          service={service}
-          project={activeProject}
-          initialSelectedPaths={reviewInitialSelectedPaths}
-          initialBaseline={reviewBaseline}
-          preferences={preferences}
-          executions={executions}
-          recipes={projectRecipes}
-          workspaceTrusted={workspaceTrusted}
-          dirtyCount={dirtyProjectDocs.length}
-          savingFiles={savingFiles}
-          syncVersion={workspaceSyncVersion}
-          onSaveAllDirty={() => saveDocuments(dirtyProjectDocs)}
-          onOpenInEditor={(path) => {
-            navigateTo("editor");
-            void openProjectFile(path);
-          }}
-          onOpenVerify={() => {
-            setBottomDrawerTab("verify");
-            navigateTracked("editor");
-          }}
-          onOpenQuality={() => navigateTracked("quality")}
-          latestQualityRun={
-            latestQuality?.projectId === activeProject.id
-              ? latestQuality.run
-              : null
-          }
-          latestQualityStale={
-            latestQuality?.projectId === activeProject.id
-              ? latestQuality.stale
-              : false
-          }
-          onRunQuickRecipe={async (name) => {
-            const execution = await service.runProjectRecipe(
-              activeProject.id,
-              name,
-            );
-            setExecutions((items) => [execution, ...items]);
-            void refreshWorkspacePulse(activeProject.id);
-          }}
-          onRunQuickCheck={async (program, args) => {
-            const execution = await service.runCheck(
-              activeProject.id,
-              program,
-              args,
-            );
-            setExecutions((items) => [execution, ...items]);
-            void refreshWorkspacePulse(activeProject.id);
-          }}
-          onSendNotesToRook={(prompt) => {
-            useRookStore.getState().setDraft(prompt);
-            rookDraftByProject.current[activeProject.id] = prompt;
-            focusDockedRook();
-            if (workspaceTrusted && rookMode !== "build") {
-              void switchRookMode("build");
-            }
-          }}
-          onAskRookWithContext={(chip, promptText, mode = "ask") => {
-            useRookStore.getState().addContextChip(chip);
-            useRookStore.getState().setDraft(promptText);
-            rookDraftByProject.current[activeProject.id] = promptText;
-            focusDockedRook();
-            if (mode === "build" && workspaceTrusted && rookMode !== "build") {
-              void switchRookMode("build");
-            } else if (mode === "ask" && rookMode !== "ask") {
-              void switchRookMode("ask");
-            }
-          }}
-          onWorkspaceMutated={async () => {
-            setChanges(
-              await service.listChanges(activeProject.id).catch(() => []),
-            );
-            await syncWorkspaceFromDisk(activeProject.id);
-          }}
-        />
-      );
-    }
-  } else if (page === "quality") {
-    const dirtyQualityDocs = activeProject
-      ? documents.filter(
-          (doc) =>
-            doc.projectId === activeProject.id &&
-            doc.content !== doc.savedContent,
-        )
-      : [];
-    const modelError = checkRookModelAvailability(
-      rookCurrentModel,
-      rookProviders,
-    );
-    nonEditorView = (
-      <QualityScreen
-        service={service}
-        project={activeProject ?? null}
-        browserPreview={browserPreview}
-        trusted={workspaceTrusted}
-        rookWorktreeActive={Boolean(rookActiveWorktree)}
-        rookBusy={Boolean(rookRunId)}
-        rookModelConfigured={!modelError}
-        rookModelName={rookCurrentModel?.name ?? null}
-        qualityBatch={qualityBatch}
-        unsavedCount={dirtyQualityDocs.length}
-        editorDiagnostics={editorDiagnostics}
-        activeFilePath={
-          documents.find((doc) => doc.key === activeDocumentKey)?.path ?? null
-        }
-        onSaveAllDirty={() => saveDocuments(dirtyQualityDocs)}
-        onTrust={async () => {
-          if (!activeProject) return;
-          await service.trustWorkspace(activeProject.id);
-          setWorkspaceTrusted(true);
-        }}
-        onOpenFile={(path, line) => {
-          navigateTo("editor");
-          void openProjectFile(path, { line });
-        }}
-        onOpenProject={() => void openProject()}
-        onAskRook={(prompt) => {
-          useRookStore.getState().setDraft(prompt);
-          if (activeProject)
-            rookDraftByProject.current[activeProject.id] = prompt;
-          focusDockedRook();
-          if (rookMode !== "ask") void switchRookMode("ask");
-        }}
-        onLaunchRemediation={launchQualityRemediation}
-        onApplyRookWorktree={applyActiveWorktree}
-        onFocusRook={focusDockedRook}
-        onOpenRookModelPicker={() => {
-          focusDockedRook();
-          useRookStore.getState().requestOpenModelPicker();
-        }}
-        onOpenTerminal={openTerminalWithCommand}
-        onMarkRemediationReScanned={() => {
-          const current = useRookStore.getState().qualityBatch;
-          if (current) {
-            useRookStore.getState().setQualityBatch({
-              ...current,
-              status: "re_scanned",
-            });
-          }
-        }}
-        onDismissRemediationBanner={() =>
-          useRookStore.getState().setQualityBatch(null)
-        }
-        onLatestRunChange={handleLatestQualityChange}
-      />
-    );
   } else if (page === "security") {
-    nonEditorView = (
+    transientView = (
       <SecurityScreen
         service={service}
         project={activeProject ?? null}
@@ -3813,7 +3877,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     );
   } else if (page === "context") {
     if (browserPreview || !activeProject) {
-      nonEditorView = (
+      transientView = (
         <section className="content-page" aria-labelledby="screen-title">
           <header className="page-heading">
             <p className="eyebrow">System understanding</p>
@@ -3846,7 +3910,7 @@ export function App({ service, browserPreview = false }: AppProps) {
           .filter((doc) => doc.projectId === activeProject.id)
           .map((doc) => [doc.path, doc.content]),
       );
-      nonEditorView = (
+      transientView = (
         <ContextLensScreen
           service={service}
           project={activeProject}
@@ -3878,45 +3942,13 @@ export function App({ service, browserPreview = false }: AppProps) {
         />
       );
     }
-  } else if (page === "tools") {
-    if (browserPreview || !activeProject) {
-      nonEditorView = (
-        <section className="content-page" aria-labelledby="screen-title">
-          <header className="page-heading">
-            <p className="eyebrow">Agent capabilities</p>
-            <h1 id="screen-title">Tools &amp; capabilities</h1>
-          </header>
-          <div className="empty-state anime-empty-panel">
-            {renderAnimeEmptyEmblem()}
-            <span className="empty-state-index">Capabilities</span>
-            <h2>{browserPreview ? "Not available yet" : "Open a project"}</h2>
-            <p>
-              Skills and MCP capability provenance requires the native app and
-              an open project.
-            </p>
-          </div>
-        </section>
-      );
-    } else {
-      nonEditorView = (
-        <ToolsScreen
-          key={activeProject.id}
-          service={service}
-          project={activeProject}
-          workspaceTrusted={workspaceTrusted}
-          onTrustWorkspace={async () => {
-            await service.trustWorkspace(activeProject.id);
-            setWorkspaceTrusted(true);
-          }}
-          onOpenRookWorkspace={() => focusDockedRook()}
-          onOpenRookTerminal={openTerminalWithCommand}
-          onOpenProjectFile={(path) => void openProjectFile(path)}
-          onDraftRookPrompt={(prompt) => {
-            useRookStore.getState().setDraft(prompt);
-            focusDockedRook();
-          }}
-        />
-      );
+  } else if (!workbenchKeepAlive) {
+    if (page === "changes") {
+      transientView = reviewView;
+    } else if (page === "quality") {
+      transientView = qualityView;
+    } else if (page === "tools") {
+      transientView = toolsView;
     }
   }
 
@@ -4307,6 +4339,39 @@ export function App({ service, browserPreview = false }: AppProps) {
                     {dirtyTotal > 99 ? "99+" : dirtyTotal}
                   </span>
                 )}
+                {item.id === "quality" &&
+                  (qualityScanning ? (
+                    <span
+                      className="system-nav-badge is-scanning"
+                      aria-label="Quality scanner running"
+                    >
+                      SCAN
+                    </span>
+                  ) : (
+                    (() => {
+                      const count =
+                        latestQuality?.projectId === activeProject?.id &&
+                        latestQuality?.run
+                          ? latestQuality.run.findings.length
+                          : 0;
+                      return count > 0 ? (
+                        <span
+                          className="system-nav-badge"
+                          aria-label={`${count} open quality findings`}
+                        >
+                          {count > 99 ? "99+" : count}
+                        </span>
+                      ) : null;
+                    })()
+                  ))}
+                {item.id === "tools" && toolsHasDraft && (
+                  <span
+                    className="system-nav-badge is-draft"
+                    aria-label="Skill draft in progress"
+                  >
+                    DRAFT
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -4348,21 +4413,50 @@ export function App({ service, browserPreview = false }: AppProps) {
           id="main-content"
           aria-labelledby="screen-title"
         >
-          {!keepEditorMounted ? (
+          {!workbenchKeepAlive ? (
             page === "editor" ? (
               workspaceView
             ) : (
-              nonEditorView
+              transientView
             )
           ) : (
             <>
               <div
-                className={`editor-persistent-host${page === "editor" ? "" : " is-hidden"}`}
+                className={`workbench-persistent-host${page === "editor" ? "" : " is-hidden"}`}
                 aria-hidden={page !== "editor"}
               >
                 {workspaceView}
               </div>
-              {page !== "editor" ? nonEditorView : null}
+              {visitedWorkbenchPages.has("changes") && (
+                <div
+                  className={`workbench-persistent-host${page === "changes" ? "" : " is-hidden"}`}
+                  aria-hidden={page !== "changes"}
+                >
+                  {reviewView}
+                </div>
+              )}
+              {visitedWorkbenchPages.has("quality") && (
+                <div
+                  className={`workbench-persistent-host${page === "quality" ? "" : " is-hidden"}`}
+                  aria-hidden={page !== "quality"}
+                >
+                  {qualityView}
+                </div>
+              )}
+              {visitedWorkbenchPages.has("tools") && (
+                <div
+                  className={`workbench-persistent-host${page === "tools" ? "" : " is-hidden"}`}
+                  aria-hidden={page !== "tools"}
+                >
+                  {toolsView}
+                </div>
+              )}
+              {page !== "editor" &&
+              page !== "changes" &&
+              page !== "quality" &&
+              page !== "tools"
+                ? transientView
+                : null}
             </>
           )}
         </main>

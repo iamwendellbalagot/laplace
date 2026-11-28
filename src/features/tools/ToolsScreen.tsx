@@ -72,6 +72,8 @@ export function ToolsScreen({
   service,
   project,
   workspaceTrusted,
+  isActive: _isActive = true,
+  onDraftChange,
   onTrustWorkspace,
   onOpenRookWorkspace,
   onOpenRookTerminal,
@@ -81,6 +83,8 @@ export function ToolsScreen({
   service: AppService;
   project: ProjectSummary;
   workspaceTrusted: boolean;
+  isActive?: boolean;
+  onDraftChange?: (hasDraft: boolean) => void;
   onTrustWorkspace: () => Promise<void>;
   onOpenRookWorkspace: () => void;
   onOpenRookTerminal: (command?: string) => void;
@@ -101,6 +105,10 @@ export function ToolsScreen({
   const [inspected, setInspected] = useState<SkillInspectResult>();
   const [inspectLoading, setInspectLoading] = useState(false);
   const [forge, setForge] = useState<ForgeSeed | null>(null);
+
+  useEffect(() => {
+    onDraftChange?.(Boolean(forge));
+  }, [forge, onDraftChange]);
 
   const [selectedMcpName, setSelectedMcpName] = useState<string>();
   const [mcpAddSignal, setMcpAddSignal] = useState(0);

@@ -57,6 +57,8 @@ interface Props {
   unsavedCount: number;
   editorDiagnostics: EditorDiagnostic[];
   activeFilePath: string | null;
+  isActive?: boolean;
+  onRunningChange?: (running: boolean) => void;
   onSaveAllDirty: () => Promise<boolean>;
   onTrust: () => Promise<void>;
   onOpenFile: (path: string, line: number) => void;
@@ -136,6 +138,8 @@ export function QualityScreen({
   unsavedCount,
   editorDiagnostics,
   activeFilePath,
+  isActive = true,
+  onRunningChange,
   onSaveAllDirty,
   onTrust,
   onOpenFile,
@@ -188,6 +192,10 @@ export function QualityScreen({
   >({});
 
   const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    onRunningChange?.(running);
+  }, [running, onRunningChange]);
   const [progress, setProgress] = useState<QualityProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mutationTime, setMutationTime] = useState(0);
@@ -908,6 +916,7 @@ export function QualityScreen({
 
   useEffect(() => {
     if (
+      !isActive ||
       subView !== "issues" ||
       visibleEntries.length === 0 ||
       remediateOpen ||
@@ -978,6 +987,7 @@ export function QualityScreen({
     issue,
     activeEntry?.index,
     onOpenFile,
+    isActive,
   ]);
 
   if (!project || browserPreview) {
