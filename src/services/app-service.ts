@@ -496,8 +496,8 @@ export interface AppService {
   ): Promise<Record<string, unknown>>;
   setRookThinkingLevel?(
     sessionId: string,
-    level: string,
-  ): Promise<Record<string, unknown>>;
+    level?: string,
+  ): Promise<{ current?: string; available?: string[] }>;
   listenRook(listener: (event: RookEvent) => void): Promise<UnlistenFn>;
   stopRookAsk(sessionId: string): Promise<void>;
   cancelRookAsk(sessionId: string, runId: string): Promise<void>;
@@ -1727,15 +1727,15 @@ export class TauriAppService implements AppService {
 
   async setRookThinkingLevel(
     sessionId: string,
-    level: string,
-  ): Promise<Record<string, unknown>> {
+    level?: string,
+  ): Promise<{ current?: string; available?: string[] }> {
     return invoke("rook_provider_request", {
       request: {
         schemaVersion: IPC_SCHEMA_VERSION,
         operationId: crypto.randomUUID(),
         sessionId,
         method: "model/thinking",
-        params: { level },
+        params: level !== undefined ? { level } : {},
       },
     });
   }

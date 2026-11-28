@@ -1364,6 +1364,7 @@ describe("TauriAppService", () => {
     expect(updated).toBe(true);
 
     await service.compactRookSession("s-1", "Summarize core findings");
+    await service.setRookThinkingLevel("s-1");
     await service.setRookThinkingLevel("s-1", "high");
     await service.promptRookAsk("s-1", "Focus on tests", undefined, "steer");
 
@@ -1397,10 +1398,19 @@ describe("TauriAppService", () => {
         operationId: expect.any(String),
         sessionId: "s-1",
         method: "model/thinking",
+        params: {},
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(5, "rook_provider_request", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        sessionId: "s-1",
+        method: "model/thinking",
         params: { level: "high" },
       },
     });
-    expect(mocks.invoke).toHaveBeenNthCalledWith(5, "prompt_rook_ask", {
+    expect(mocks.invoke).toHaveBeenNthCalledWith(6, "prompt_rook_ask", {
       request: {
         schemaVersion: 1,
         operationId: expect.any(String),

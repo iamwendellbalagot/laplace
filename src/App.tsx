@@ -1317,8 +1317,14 @@ export function App({ service, browserPreview = false }: AppProps) {
           .catch(() => undefined);
       }
       if (result.capabilities.thinking) {
-        const thinking = result.capabilities.thinking as { current?: string };
+        const thinking = result.capabilities.thinking as {
+          current?: string;
+          available?: string[];
+        };
         if (thinking.current) store.setThinkingLevel(thinking.current);
+        if (Array.isArray(thinking.available)) {
+          store.setAvailableThinkingLevels(thinking.available);
+        }
       }
       store.setActiveSessionId(result.activeSessionId);
       store.setSession(id);

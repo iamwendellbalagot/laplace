@@ -118,6 +118,7 @@ interface RookStoreState {
     percent?: number;
   } | null;
   thinkingLevel: string;
+  availableThinkingLevels: string[];
   taskReceipt: string | null;
   modelPickerRequestNonce: number;
 
@@ -184,6 +185,7 @@ interface RookStoreState {
     } | null,
   ) => void;
   setThinkingLevel: (level: string) => void;
+  setAvailableThinkingLevels: (levels: string[]) => void;
   setTaskReceipt: (receipt: string | null) => void;
   requestOpenModelPicker: () => void;
   resetForProjectSwitch: (draft: string) => void;
@@ -216,6 +218,7 @@ export const useRookStore = create<RookStoreState>((set) => ({
   autoApprove: false,
   contextUsage: null,
   thinkingLevel: "off",
+  availableThinkingLevels: [],
   taskReceipt: null,
   modelPickerRequestNonce: 0,
 
@@ -287,6 +290,8 @@ export const useRookStore = create<RookStoreState>((set) => ({
   setAutoApprove: (autoApprove) => set({ autoApprove }),
   setContextUsage: (contextUsage) => set({ contextUsage }),
   setThinkingLevel: (thinkingLevel) => set({ thinkingLevel }),
+  setAvailableThinkingLevels: (availableThinkingLevels) =>
+    set({ availableThinkingLevels }),
   setTaskReceipt: (taskReceipt) => set({ taskReceipt }),
   requestOpenModelPicker: () =>
     set((state) => ({
@@ -317,6 +322,7 @@ export const useRookStore = create<RookStoreState>((set) => ({
       autoApprove: false,
       contextUsage: null,
       thinkingLevel: "off",
+      availableThinkingLevels: [],
       taskReceipt: null,
       pendingPlanTurn: null,
       buildTarget: "direct",

@@ -177,6 +177,12 @@ export function RookPanel({
   const contextUsage = useRookStore((s) => s.contextUsage);
   const thinkingLevel = useRookStore((s) => s.thinkingLevel);
   const setThinkingLevel = useRookStore((s) => s.setThinkingLevel);
+  const availableThinkingLevels = useRookStore(
+    (s) => s.availableThinkingLevels,
+  );
+  const setAvailableThinkingLevels = useRookStore(
+    (s) => s.setAvailableThinkingLevels,
+  );
   const taskReceipt = useRookStore((s) => s.taskReceipt);
   const setTaskReceipt = useRookStore((s) => s.setTaskReceipt);
 
@@ -450,14 +456,39 @@ export function RookPanel({
     }
   }
 
+  useEffect(() => {
+    if (!session || !service.setRookThinkingLevel) return;
+    void service
+      .setRookThinkingLevel(session)
+      .then((info) => {
+        if (info?.current) setThinkingLevel(info.current);
+        if (Array.isArray(info?.available)) {
+          setAvailableThinkingLevels(info.available);
+        }
+      })
+      .catch(() => undefined);
+  }, [session, service, setThinkingLevel, setAvailableThinkingLevels]);
+
   async function cycleThinkingLevel() {
     if (!session) return;
-    const levels = ["off", "low", "medium", "high"];
-    const nextIdx = (levels.indexOf(thinkingLevel) + 1) % levels.length;
-    const nextLevel = levels[nextIdx]!;
+    const effectiveLevels =
+      availableThinkingLevels.length > 0
+        ? availableThinkingLevels
+        : ["off", "low", "medium", "high"];
+    if (effectiveLevels.length <= 1) {
+      setError("Thinking depth is not configurable for the selected model.");
+      return;
+    }
+    const currentIdx = effectiveLevels.indexOf(thinkingLevel);
+    const nextIdx =
+      (currentIdx === -1 ? 0 : currentIdx + 1) % effectiveLevels.length;
+    const nextLevel = effectiveLevels[nextIdx]!;
     try {
-      await service.setRookThinkingLevel?.(session, nextLevel);
-      setThinkingLevel(nextLevel);
+      const res = await service.setRookThinkingLevel?.(session, nextLevel);
+      setThinkingLevel(res?.current ?? nextLevel);
+      if (Array.isArray(res?.available)) {
+        setAvailableThinkingLevels(res.available);
+      }
     } catch (failure) {
       setError(errorMessage(failure, "Could not change thinking level."));
     }
@@ -1467,13 +1498,26 @@ export function RookPanel({
                   </button>
                 )}
 
-                {thinkingLevel && (
+                {(availableThinkingLevels.length === 0 ||
+                  availableThinkingLevels.length > 1 ||
+                  (thinkingLevel && thinkingLevel !== "off")) && (
                   <button
                     type="button"
                     aria-pressed={thinkingLevel !== "off"}
                     className={`rook-option-chip is-think${thinkingLevel !== "off" ? " is-active" : ""}`}
-                    title={`Thinking depth: ${thinkingLevel}. Click to cycle.`}
-                    disabled={Boolean(runId)}
+                    title={
+                      availableThinkingLevels.length > 1
+                        ? `Thinking depth: ${thinkingLevel}. Click to cycle (${availableThinkingLevels.join(" → ")}).`
+                        : availableThinkingLevels.length === 1 &&
+                            availableThinkingLevels[0] !== "off"
+                          ? `Thinking depth: ${thinkingLevel} (fixed by model)`
+                          : `Thinking depth: ${thinkingLevel}. Click to cycle.`
+                    }
+                    disabled={
+                      Boolean(runId) ||
+                      (availableThinkingLevels.length === 1 &&
+                        availableThinkingLevels[0] !== "off")
+                    }
                     onClick={cycleThinkingLevel}
                   >
                     <span className="rook-option-dot" aria-hidden="true" />
@@ -1481,8 +1525,10 @@ export function RookPanel({
                     <span className="rook-option-value">
                       {thinkingLevel === "medium"
                         ? "Med"
-                        : thinkingLevel.charAt(0).toUpperCase() +
-                          thinkingLevel.slice(1)}
+                        : thinkingLevel === "xhigh"
+                          ? "X-High"
+                          : thinkingLevel.charAt(0).toUpperCase() +
+                            thinkingLevel.slice(1)}
                     </span>
                   </button>
                 )}
@@ -1670,6 +1716,23 @@ export function RookPanel({
                                             setCurrentModel(confirmed);
                                             setError(undefined);
                                             setModelPickerOpen(false);
+                                            void service
+                                              .setRookThinkingLevel?.(session!)
+                                              .then((info) => {
+                                                if (info?.current) {
+                                                  setThinkingLevel(
+                                                    info.current,
+                                                  );
+                                                }
+                                                if (
+                                                  Array.isArray(info?.available)
+                                                ) {
+                                                  setAvailableThinkingLevels(
+                                                    info.available,
+                                                  );
+                                                }
+                                              })
+                                              .catch(() => undefined);
                                           })
                                           .catch((failure) =>
                                             setError(
@@ -1805,6 +1868,23 @@ export function RookPanel({
                                             setCurrentModel(selected);
                                             setSetupModel(undefined);
                                             setModelPickerOpen(false);
+                                            void service
+                                              .setRookThinkingLevel?.(session!)
+                                              .then((info) => {
+                                                if (info?.current) {
+                                                  setThinkingLevel(
+                                                    info.current,
+                                                  );
+                                                }
+                                                if (
+                                                  Array.isArray(info?.available)
+                                                ) {
+                                                  setAvailableThinkingLevels(
+                                                    info.available,
+                                                  );
+                                                }
+                                              })
+                                              .catch(() => undefined);
                                           }
                                         })
                                         .catch((failure) =>
