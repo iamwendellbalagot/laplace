@@ -537,6 +537,21 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
       changedSinceCheckpoint: [],
       lastCommitSha: null,
     })),
+    deleteWorkspaceCheckpoint: vi.fn(async () => ({
+      reviewId: "ws-rev-1",
+      branch: "main",
+      headRevision: "head",
+      sourceDigest: "digest",
+      changedFiles: [],
+      gitOperationInProgress: false,
+      hasFreshPassingCheck: false,
+      comments: [],
+      lastCheckpointDigest: null,
+      lastCheckpointLabel: null,
+      lastCheckpointAt: null,
+      changedSinceCheckpoint: [],
+      lastCommitSha: null,
+    })),
     addWorkspaceReviewComment: vi.fn(
       async (
         _projectId: string,

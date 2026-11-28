@@ -1497,6 +1497,15 @@ export function App({ service, browserPreview = false }: AppProps) {
       throw new Error("Wait for the active Rook turn to finish first.");
     }
     const targetProject = activeProject;
+    if (
+      documents.some(
+        (document) =>
+          document.projectId === targetProject.id &&
+          document.content !== document.savedContent,
+      )
+    ) {
+      throw new Error("Save open editor tabs before starting this Build.");
+    }
     const effectiveTarget: "direct" | "worktree" =
       params.target === "worktree" && targetProject.isGitRepository
         ? "worktree"
@@ -1567,9 +1576,11 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
 
     if (targetProject.isGitRepository) {
-      await service
-        .saveWorkspaceCheckpoint(targetProject.id, params.checkpointLabel)
-        .catch(() => undefined);
+      await service.saveWorkspaceCheckpoint(
+        effectiveTarget === "worktree" && wt ? wt.path : targetProject.id,
+        params.checkpointLabel,
+        "automatic",
+      );
     }
 
     params.onBeforePrompt({

@@ -82,6 +82,16 @@ pub(crate) struct ChangeReviewRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceReviewRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    #[serde(default)]
+    checkpoint_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct DiffPairRequest {
     schema_version: u16,
     operation_id: String,
@@ -91,6 +101,8 @@ pub(crate) struct DiffPairRequest {
     change_id: Option<String>,
     #[serde(default)]
     baseline: Option<String>,
+    #[serde(default)]
+    checkpoint_id: Option<String>,
     #[serde(default)]
     base_ref: Option<String>,
     #[serde(default)]
@@ -1668,6 +1680,18 @@ pub(crate) async fn read_git_file_diff_pair(
     }
     if request.baseline.as_deref() == Some("last_review") {
         let pool = open_domain_database(&app, &db).await?;
+        if let Some(checkpoint_id) = request.checkpoint_id.as_deref() {
+            let target_id = ensure_workspace_review_id(&pool, &root, &request.operation_id).await?;
+            return read_git_file_diff_pair_since_workspace_checkpoint(
+                &pool,
+                &root,
+                &target_id,
+                checkpoint_id,
+                &request.relative_path,
+                &request.operation_id,
+            )
+            .await;
+        }
         let target_id = match request.change_id.as_deref() {
             Some(change_id) if validate_operation_id(change_id) => change_id.to_owned(),
             _ => ensure_workspace_review_id(&pool, &root, &request.operation_id).await?,
@@ -1682,6 +1706,75 @@ pub(crate) async fn read_git_file_diff_pair(
         .await;
     }
     read_git_file_diff_pair_at(&root, &request.relative_path, &request.operation_id)
+}
+
+pub(crate) async fn read_git_file_diff_pair_since_workspace_checkpoint(
+    pool: &SqlitePool,
+    root: &Path,
+    review_id: &str,
+    checkpoint_id: &str,
+    relative_path: &str,
+    operation_id: &str,
+) -> Result<GitDiffPair, IpcError> {
+    validate_safe_relative_path(relative_path, operation_id)?;
+    let row = sqlx::query("SELECT f.kind, f.content FROM workspace_checkpoint_files f INNER JOIN workspace_checkpoints c ON c.id = f.checkpoint_id WHERE c.id = ? AND c.change_id = ? AND c.complete = 1 AND f.file_path = ?")
+        .bind(checkpoint_id)
+        .bind(review_id)
+        .bind(relative_path)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| terminal_error("checkpoint_read_failed", "Checkpoint file could not be loaded.", operation_id))?;
+    let mut pair = read_git_file_diff_pair_at(root, relative_path, operation_id)?;
+    let current_exists = fs::symlink_metadata(root.join(relative_path)).is_ok();
+    let baseline = row.map(|row| {
+        let kind: String = row.try_get("kind").unwrap_or_default();
+        let content: Option<Vec<u8>> = row.try_get("content").ok().flatten();
+        (kind, content)
+    });
+    match baseline {
+        Some((kind, Some(content))) if kind == "file" => match String::from_utf8(content) {
+            Ok(text) if text.len() as u64 <= MAX_PROJECT_FILE_BYTES => {
+                pair.original = Some(text);
+                if !current_exists {
+                    pair.status = "deleted".to_owned();
+                }
+            }
+            Ok(_) => {
+                pair.kind = ProjectFileReadKind::TooLarge;
+                pair.original = None;
+                pair.modified = None;
+            }
+            Err(_) => {
+                pair.kind = ProjectFileReadKind::Binary;
+                pair.original = None;
+                pair.modified = None;
+            }
+        },
+        Some((kind, _)) if kind == "missing" => {
+            pair.original = None;
+            pair.status = "added".to_owned();
+        }
+        Some((kind, _)) if kind == "symlink" => {
+            pair.kind = ProjectFileReadKind::Binary;
+            pair.original = None;
+            pair.modified = None;
+            if !current_exists {
+                pair.status = "deleted".to_owned();
+            }
+        }
+        Some(_) => {
+            return Err(terminal_error(
+                "checkpoint_corrupt",
+                "Checkpoint file entry is invalid.",
+                operation_id,
+            ))
+        }
+        None => {
+            pair.original = None;
+            pair.status = "added".to_owned();
+        }
+    }
+    Ok(pair)
 }
 
 #[tauri::command]
@@ -2081,7 +2174,22 @@ pub(crate) struct WorkspaceReviewSnapshot {
     pub(crate) last_checkpoint_label: Option<String>,
     pub(crate) last_checkpoint_at: Option<i64>,
     pub(crate) changed_since_checkpoint: Vec<String>,
+    pub(crate) checkpoints: Vec<WorkspaceCheckpointInfo>,
+    pub(crate) selected_checkpoint_id: Option<String>,
     pub(crate) last_commit_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceCheckpointInfo {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) kind: String,
+    pub(crate) base_head: String,
+    pub(crate) source_digest: String,
+    pub(crate) file_count: usize,
+    pub(crate) payload_bytes: u64,
+    pub(crate) created_at: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2092,6 +2200,17 @@ pub(crate) struct SaveWorkspaceCheckpointRequest {
     project_id: String,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeleteWorkspaceCheckpointRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    checkpoint_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2114,6 +2233,10 @@ pub(crate) struct RevertFileRequest {
     project_id: String,
     relative_path: String,
     target: String,
+    #[serde(default)]
+    checkpoint_id: Option<String>,
+    #[serde(default)]
+    expected_modified: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2125,6 +2248,8 @@ pub(crate) struct RevertHunkRequest {
     relative_path: String,
     #[serde(default)]
     baseline: Option<String>,
+    #[serde(default)]
+    checkpoint_id: Option<String>,
     old_start: usize,
     old_count: usize,
     new_start: usize,
@@ -2173,9 +2298,195 @@ pub(crate) async fn ensure_workspace_review_id(
     Ok(review_id)
 }
 
+async fn list_workspace_checkpoints(
+    pool: &SqlitePool,
+    review_id: &str,
+    operation_id: &str,
+) -> Result<Vec<WorkspaceCheckpointInfo>, IpcError> {
+    let rows = sqlx::query("SELECT id, label, kind, base_head, source_digest, file_count, payload_bytes, created_at FROM workspace_checkpoints WHERE change_id = ? AND complete = 1 ORDER BY created_at DESC, id DESC")
+        .bind(review_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| terminal_error("checkpoint_read_failed", "Workspace checkpoints could not be loaded.", operation_id))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| WorkspaceCheckpointInfo {
+            id: row.try_get("id").unwrap_or_default(),
+            label: row
+                .try_get("label")
+                .unwrap_or_else(|_| "Checkpoint".to_owned()),
+            kind: row.try_get("kind").unwrap_or_else(|_| "manual".to_owned()),
+            base_head: row.try_get("base_head").unwrap_or_default(),
+            source_digest: row.try_get("source_digest").unwrap_or_default(),
+            file_count: row
+                .try_get::<i64, _>("file_count")
+                .unwrap_or_default()
+                .max(0) as usize,
+            payload_bytes: row
+                .try_get::<i64, _>("payload_bytes")
+                .unwrap_or_default()
+                .max(0) as u64,
+            created_at: row.try_get("created_at").unwrap_or_default(),
+        })
+        .collect())
+}
+
+async fn compare_workspace_to_checkpoint(
+    pool: &SqlitePool,
+    root: &Path,
+    checkpoint: &WorkspaceCheckpointInfo,
+    operation_id: &str,
+) -> Result<Vec<String>, IpcError> {
+    let saved_rows = sqlx::query("SELECT file_path, kind, content, executable FROM workspace_checkpoint_files WHERE checkpoint_id = ?")
+        .bind(&checkpoint.id)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| terminal_error("checkpoint_read_failed", "Checkpoint contents could not be loaded.", operation_id))?;
+    let mut saved = HashMap::new();
+    for row in saved_rows {
+        let path: String = row.try_get("file_path").unwrap_or_default();
+        let kind: String = row.try_get("kind").unwrap_or_default();
+        let content: Option<Vec<u8>> = row.try_get("content").ok().flatten();
+        let executable: i64 = row.try_get("executable").unwrap_or_default();
+        saved.insert(path, (kind, content, executable != 0));
+    }
+
+    let output = Command::new("git")
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .current_dir(root)
+        .output()
+        .map_err(|_| {
+            terminal_error(
+                "checkpoint_git_failed",
+                "Git could not list workspace files.",
+                operation_id,
+            )
+        })?;
+    if !output.status.success() {
+        return Err(terminal_error(
+            "checkpoint_git_failed",
+            "Git could not list non-ignored workspace files.",
+            operation_id,
+        ));
+    }
+    let current_paths = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            std::str::from_utf8(path).map(str::to_owned).map_err(|_| {
+                terminal_error(
+                    "checkpoint_path_unsupported",
+                    "A workspace path is not valid UTF-8.",
+                    operation_id,
+                )
+            })
+        })
+        .collect::<Result<HashSet<_>, _>>()?;
+    let mut all_paths: HashSet<String> = saved.keys().cloned().collect();
+    all_paths.extend(current_paths.iter().cloned());
+    let mut changed = Vec::new();
+    for path in all_paths {
+        let current = if current_paths.contains(&path) {
+            read_checkpoint_entry(root, &path, operation_id)?
+        } else {
+            ("missing".to_owned(), None, false)
+        };
+        if saved.get(&path) != Some(&current) {
+            changed.push(path);
+        }
+    }
+    changed.sort();
+    Ok(changed)
+}
+
+fn read_checkpoint_entry(
+    root: &Path,
+    relative: &str,
+    operation_id: &str,
+) -> Result<(String, Option<Vec<u8>>, bool), IpcError> {
+    workspace_checkpoint::ensure_safe_parent_chain(root, relative, operation_id)?;
+    let full_path = root.join(relative);
+    let metadata = match fs::symlink_metadata(&full_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(("missing".to_owned(), None, false));
+        }
+        Err(_) => {
+            return Err(terminal_error(
+                "checkpoint_file_read_failed",
+                "A workspace file could not be inspected.",
+                operation_id,
+            ))
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        let target = fs::read_link(&full_path).map_err(|_| {
+            terminal_error(
+                "checkpoint_file_read_failed",
+                "A symbolic-link target could not be read.",
+                operation_id,
+            )
+        })?;
+        let target = target.to_str().ok_or_else(|| {
+            terminal_error(
+                "checkpoint_path_unsupported",
+                "A symbolic-link target is not valid UTF-8.",
+                operation_id,
+            )
+        })?;
+        return Ok((
+            "symlink".to_owned(),
+            Some(target.as_bytes().to_vec()),
+            false,
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(terminal_error(
+            "checkpoint_file_type_unsupported",
+            "Checkpoint supports regular files and symbolic links only.",
+            operation_id,
+        ));
+    }
+    let content = fs::read(&full_path).map_err(|_| {
+        terminal_error(
+            "checkpoint_file_read_failed",
+            "A workspace file could not be read.",
+            operation_id,
+        )
+    })?;
+    Ok(("file".to_owned(), Some(content), is_executable(&metadata)))
+}
+
+#[cfg(unix)]
+fn is_executable(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &fs::Metadata) -> bool {
+    false
+}
+
 pub(crate) async fn get_workspace_review_with_pool(
     pool: &SqlitePool,
     root: &Path,
+    operation_id: &str,
+) -> Result<WorkspaceReviewSnapshot, IpcError> {
+    get_workspace_review_for_checkpoint_with_pool(pool, root, None, operation_id).await
+}
+
+pub(crate) async fn get_workspace_review_for_checkpoint_with_pool(
+    pool: &SqlitePool,
+    root: &Path,
+    checkpoint_id: Option<&str>,
     operation_id: &str,
 ) -> Result<WorkspaceReviewSnapshot, IpcError> {
     let review_id = ensure_workspace_review_id(pool, root, operation_id).await?;
@@ -2202,6 +2513,17 @@ pub(crate) async fn get_workspace_review_with_pool(
         .filter(|attempt| attempt.status == "succeeded")
         .and_then(|attempt| attempt.commit_sha.clone());
 
+    let checkpoints = list_workspace_checkpoints(pool, &review_id, operation_id).await?;
+    let selected = checkpoint_id
+        .and_then(|id| checkpoints.iter().find(|checkpoint| checkpoint.id == id))
+        .or_else(|| checkpoints.first());
+    let selected_checkpoint_id = selected.map(|item| item.id.clone());
+    let changed_since_checkpoint = if let Some(checkpoint) = selected {
+        compare_workspace_to_checkpoint(pool, root, checkpoint, operation_id).await?
+    } else {
+        snapshot.changed_since_last_review
+    };
+
     Ok(WorkspaceReviewSnapshot {
         review_id,
         branch: snapshot.branch,
@@ -2211,10 +2533,18 @@ pub(crate) async fn get_workspace_review_with_pool(
         git_operation_in_progress: snapshot.git_operation_in_progress,
         has_fresh_passing_check: snapshot.has_fresh_passing_check,
         comments: snapshot.comments,
-        last_checkpoint_digest: snapshot.last_reviewed_digest,
-        last_checkpoint_label,
-        last_checkpoint_at: snapshot.last_reviewed_at,
-        changed_since_checkpoint: snapshot.changed_since_last_review,
+        last_checkpoint_digest: selected
+            .map(|checkpoint| checkpoint.source_digest.clone())
+            .or(snapshot.last_reviewed_digest),
+        last_checkpoint_label: selected
+            .map(|checkpoint| checkpoint.label.clone())
+            .or(last_checkpoint_label),
+        last_checkpoint_at: selected
+            .map(|checkpoint| checkpoint.created_at)
+            .or(snapshot.last_reviewed_at),
+        changed_since_checkpoint,
+        checkpoints,
+        selected_checkpoint_id,
         last_commit_sha,
     })
 }
@@ -2223,24 +2553,97 @@ pub(crate) async fn save_workspace_checkpoint_with_pool(
     pool: &SqlitePool,
     root: &Path,
     label: Option<&str>,
+    kind: &str,
     operation_id: &str,
 ) -> Result<WorkspaceReviewSnapshot, IpcError> {
     let review_id = ensure_workspace_review_id(pool, root, operation_id).await?;
-    let (live_digest, _) = source_manifest(root)?;
-    capture_review_snapshot_with_pool(pool, root, &review_id, &live_digest, operation_id).await?;
-    let clean_label = label
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or("Manual checkpoint");
+    let kind = match kind {
+        "automatic" => "automatic",
+        _ => "manual",
+    };
+    let base_head = read_git_head(root, operation_id)?;
+    let captured = workspace_checkpoint::capture_workspace(root, operation_id)?;
+    let captured_digest = captured.digest.clone();
+    let captured_bytes = captured.payload_bytes;
+    let captured_count = captured.files.len();
+    let clean_label =
+        label
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(if kind == "automatic" {
+                "Before Rook Build"
+            } else {
+                "Manual checkpoint"
+            });
+    if clean_label.len() > 80 {
+        return Err(terminal_error(
+            "checkpoint_label_invalid",
+            "Checkpoint labels must be 80 bytes or fewer.",
+            operation_id,
+        ));
+    }
     let now = now_ms();
-    let _ = sqlx::query(
-        "INSERT INTO change_activity (change_id, kind, detail, created_at) VALUES (?, 'checkpoint', ?, ?)",
-    )
-    .bind(&review_id)
-    .bind(clean_label)
-    .bind(now)
-    .execute(pool)
-    .await;
+    let checkpoint_id = format!(
+        "cp-{}-{}",
+        now,
+        EVENT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut tx = pool.begin().await.map_err(|_| {
+        terminal_error(
+            "checkpoint_write_failed",
+            "Checkpoint could not be started.",
+            operation_id,
+        )
+    })?;
+    sqlx::query("INSERT INTO workspace_checkpoints (id, change_id, label, kind, source_digest, base_head, file_count, payload_bytes, complete, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)")
+        .bind(&checkpoint_id)
+        .bind(&review_id)
+        .bind(clean_label)
+        .bind(kind)
+        .bind(&captured_digest)
+        .bind(&base_head)
+        .bind(captured_count as i64)
+        .bind(captured_bytes as i64)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| terminal_error("checkpoint_write_failed", "Checkpoint metadata could not be saved.", operation_id))?;
+    for file in &captured.files {
+        sqlx::query("INSERT INTO workspace_checkpoint_files (checkpoint_id, file_path, kind, content, executable) VALUES (?, ?, ?, ?, ?)")
+            .bind(&checkpoint_id)
+            .bind(&file.path)
+            .bind(file.kind)
+            .bind(file.content.as_deref())
+            .bind(i64::from(file.executable))
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| terminal_error("checkpoint_write_failed", "Checkpoint file could not be saved.", operation_id))?;
+    }
+    if kind == "automatic" {
+        sqlx::query("DELETE FROM workspace_checkpoints WHERE change_id = ? AND kind = 'automatic' AND id NOT IN (SELECT id FROM workspace_checkpoints WHERE change_id = ? AND kind = 'automatic' ORDER BY created_at DESC, id DESC LIMIT 5)")
+            .bind(&review_id)
+            .bind(&review_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| terminal_error("checkpoint_write_failed", "Old automatic checkpoints could not be pruned.", operation_id))?;
+    }
+    drop(captured);
+    let verified = workspace_checkpoint::capture_workspace(root, operation_id)?;
+    if verified.digest != captured_digest || read_git_head(root, operation_id)? != base_head {
+        return Err(terminal_error(
+            "workspace_changed_during_checkpoint",
+            "Workspace changed while checkpoint was being captured. Retry after edits settle.",
+            operation_id,
+        ));
+    }
+    drop(verified);
+    tx.commit().await.map_err(|_| {
+        terminal_error(
+            "checkpoint_write_failed",
+            "Checkpoint could not be committed.",
+            operation_id,
+        )
+    })?;
     get_workspace_review_with_pool(pool, root, operation_id).await
 }
 
@@ -2250,6 +2653,7 @@ pub(crate) async fn revert_workspace_file_with_pool(
     root: &Path,
     relative_path: &str,
     target: &str,
+    checkpoint_id: Option<&str>,
     operation_id: &str,
 ) -> Result<WorkspaceReviewSnapshot, IpcError> {
     if processes.has_active_build(root) {
@@ -2267,16 +2671,8 @@ pub(crate) async fn revert_workspace_file_with_pool(
         ));
     }
     validate_safe_relative_path(relative_path, operation_id)?;
+    workspace_checkpoint::ensure_safe_parent_chain(root, relative_path, operation_id)?;
     let full_path = root.join(relative_path);
-    if let Ok(meta) = fs::symlink_metadata(&full_path) {
-        if meta.file_type().is_symlink() {
-            return Err(terminal_error(
-                "project_file_symlink",
-                "Symbolic links cannot be reverted from Review.",
-                operation_id,
-            ));
-        }
-    }
 
     match target {
         "head" => {
@@ -2318,11 +2714,34 @@ pub(crate) async fn revert_workspace_file_with_pool(
             }
         }
         "checkpoint" => {
+            let tracked = git_read_raw(
+                root,
+                &["ls-files", "--error-unmatch", "--", relative_path],
+                operation_id,
+            )?
+            .status
+            .success();
+            if !tracked {
+                let ignored = git_read_raw(
+                    root,
+                    &["check-ignore", "-q", "--", relative_path],
+                    operation_id,
+                )?
+                .status
+                .success();
+                if ignored {
+                    return Err(terminal_error(
+                        "checkpoint_path_ignored",
+                        "Ignored untracked files are outside checkpoint restore scope.",
+                        operation_id,
+                    ));
+                }
+            }
             let review_id = ensure_workspace_review_id(pool, root, operation_id).await?;
-            let snap_row = sqlx::query(
-                "SELECT id FROM review_snapshots WHERE change_id = ? ORDER BY created_at DESC LIMIT 1",
-            )
+            let snap_row = sqlx::query("SELECT id FROM workspace_checkpoints WHERE change_id = ? AND complete = 1 AND (? IS NULL OR id = ?) ORDER BY created_at DESC LIMIT 1")
             .bind(&review_id)
+            .bind(checkpoint_id)
+            .bind(checkpoint_id)
             .fetch_optional(pool)
             .await
             .map_err(|_| {
@@ -2335,14 +2754,12 @@ pub(crate) async fn revert_workspace_file_with_pool(
             .ok_or_else(|| {
                 terminal_error(
                     "checkpoint_missing",
-                    "No review checkpoint exists yet to revert to.",
+                    "Selected complete checkpoint no longer exists.",
                     operation_id,
                 )
             })?;
             let snap_id: String = snap_row.try_get("id").unwrap_or_default();
-            let file_row = sqlx::query(
-                "SELECT content FROM review_snapshot_files WHERE snapshot_id = ? AND file_path = ?",
-            )
+            let file_row = sqlx::query("SELECT kind, content, executable FROM workspace_checkpoint_files WHERE checkpoint_id = ? AND file_path = ?")
             .bind(&snap_id)
             .bind(relative_path)
             .fetch_optional(pool)
@@ -2355,58 +2772,170 @@ pub(crate) async fn revert_workspace_file_with_pool(
                 )
             })?;
             if let Some(row) = file_row {
-                let saved_text: Option<String> = row.try_get("content").ok().flatten();
-                match saved_text {
-                    Some(content) => {
+                let saved_kind: String = row.try_get("kind").unwrap_or_default();
+                let saved_content: Option<Vec<u8>> = row.try_get("content").ok().flatten();
+                let executable: i64 = row.try_get("executable").unwrap_or_default();
+                match (saved_kind.as_str(), saved_content) {
+                    ("file", Some(content)) => {
                         if let Some(parent) = full_path.parent() {
-                            let _ = fs::create_dir_all(parent);
+                            fs::create_dir_all(parent).map_err(|_| terminal_error("revert_failed", "Parent directory could not be prepared for checkpoint restore.", operation_id))?;
                         }
-                        fs::write(&full_path, content.as_bytes()).map_err(|_| {
+                        let tmp_path = full_path.with_file_name(format!(
+                            ".laplace-restore-{}-{}.tmp",
+                            std::process::id(),
+                            EVENT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+                        ));
+                        fs::write(&tmp_path, &content).map_err(|_| {
                             terminal_error(
                                 "revert_failed",
-                                "Could not restore file content from the last checkpoint.",
+                                "Could not write checkpoint file content.",
+                                operation_id,
+                            )
+                        })?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let mode = if executable != 0 { 0o755 } else { 0o644 };
+                            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(mode))
+                                .map_err(|_| {
+                                    terminal_error(
+                                        "revert_failed",
+                                        "Checkpoint file permissions could not be restored.",
+                                        operation_id,
+                                    )
+                                })?;
+                        }
+                        if let Ok(metadata) = fs::symlink_metadata(&full_path) {
+                            if metadata.is_dir() && !metadata.file_type().is_symlink() {
+                                let _ = fs::remove_file(&tmp_path);
+                                return Err(terminal_error(
+                                    "revert_failed",
+                                    "A directory blocks checkpoint file restore.",
+                                    operation_id,
+                                ));
+                            }
+                            if metadata.file_type().is_symlink() {
+                                fs::remove_file(&full_path).map_err(|_| {
+                                    terminal_error(
+                                        "revert_failed",
+                                        "Existing symbolic link could not be replaced.",
+                                        operation_id,
+                                    )
+                                })?;
+                            }
+                        }
+                        fs::rename(&tmp_path, &full_path).map_err(|_| {
+                            let _ = fs::remove_file(&tmp_path);
+                            terminal_error(
+                                "revert_failed",
+                                "Checkpoint file could not replace the workspace file.",
                                 operation_id,
                             )
                         })?;
                     }
-                    None => {
-                        if full_path.is_file() {
-                            let _ = fs::remove_file(&full_path);
+                    ("symlink", Some(content)) => {
+                        let target = std::str::from_utf8(&content).map_err(|_| {
+                            terminal_error(
+                                "checkpoint_corrupt",
+                                "Checkpoint symbolic-link target is invalid.",
+                                operation_id,
+                            )
+                        })?;
+                        if let Some(parent) = full_path.parent() {
+                            fs::create_dir_all(parent).map_err(|_| terminal_error("revert_failed", "Parent directory could not be prepared for checkpoint restore.", operation_id))?;
                         }
-                    }
-                }
-            } else {
-                // File wasn't modified at checkpoint time -> either tracked at HEAD or created after checkpoint
-                let spec = format!("HEAD:{relative_path}");
-                let in_head = git_read_raw(root, &["cat-file", "-e", &spec], operation_id)?
-                    .status
-                    .success();
-                if in_head {
-                    let output = git_write_raw(
-                        root,
-                        &[
-                            "checkout".to_owned(),
-                            "HEAD".to_owned(),
-                            "--".to_owned(),
-                            relative_path.to_owned(),
-                        ],
-                        operation_id,
-                    )?;
-                    if !output.status.success() {
+                        if let Ok(metadata) = fs::symlink_metadata(&full_path) {
+                            if metadata.is_dir() && !metadata.file_type().is_symlink() {
+                                return Err(terminal_error(
+                                    "revert_failed",
+                                    "A directory blocks symbolic-link restore.",
+                                    operation_id,
+                                ));
+                            }
+                            if metadata.file_type().is_symlink() || metadata.is_file() {
+                                fs::remove_file(&full_path).map_err(|_| terminal_error("revert_failed", "Existing file could not be replaced by checkpoint symbolic link.", operation_id))?;
+                            }
+                        }
+                        #[cfg(unix)]
+                        std::os::unix::fs::symlink(target, &full_path).map_err(|_| {
+                            terminal_error(
+                                "revert_failed",
+                                "Checkpoint symbolic link could not be restored.",
+                                operation_id,
+                            )
+                        })?;
+                        #[cfg(not(unix))]
                         return Err(terminal_error(
-                            "revert_failed",
-                            "Git could not restore this file to its pre-checkpoint state.",
+                            "checkpoint_symlink_unsupported",
+                            "Symbolic-link restore is not supported on this platform.",
                             operation_id,
                         ));
                     }
-                } else if full_path.is_file() {
-                    fs::remove_file(&full_path).map_err(|_| {
+                    ("missing", _) => match fs::symlink_metadata(&full_path) {
+                        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                            return Err(terminal_error(
+                                "revert_failed",
+                                "A directory blocks checkpoint deletion.",
+                                operation_id,
+                            ))
+                        }
+                        Ok(_) => fs::remove_file(&full_path).map_err(|_| {
+                            terminal_error(
+                                "revert_failed",
+                                "Workspace file could not be removed to match checkpoint.",
+                                operation_id,
+                            )
+                        })?,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => {
+                            return Err(terminal_error(
+                                "revert_failed",
+                                "Workspace path could not be inspected before checkpoint restore.",
+                                operation_id,
+                            ))
+                        }
+                    },
+                    _ => {
+                        return Err(terminal_error(
+                            "checkpoint_corrupt",
+                            "Checkpoint contains an invalid file entry.",
+                            operation_id,
+                        ))
+                    }
+                }
+            } else {
+                let complete: i64 =
+                    sqlx::query_scalar("SELECT complete FROM workspace_checkpoints WHERE id = ?")
+                        .bind(&snap_id)
+                        .fetch_one(pool)
+                        .await
+                        .unwrap_or(0);
+                if complete != 1 {
+                    return Err(terminal_error("legacy_checkpoint_unsafe", "Legacy partial checkpoints cannot safely restore files. Create a new complete checkpoint.", operation_id));
+                }
+                match fs::symlink_metadata(&full_path) {
+                    Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                        return Err(terminal_error(
+                            "revert_failed",
+                            "A directory blocks checkpoint deletion.",
+                            operation_id,
+                        ))
+                    }
+                    Ok(_) => fs::remove_file(&full_path).map_err(|_| {
                         terminal_error(
                             "revert_failed",
-                            "New file created after the checkpoint could not be removed.",
+                            "Workspace file could not be removed to match checkpoint.",
                             operation_id,
                         )
-                    })?;
+                    })?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        return Err(terminal_error(
+                            "revert_failed",
+                            "Workspace path could not be inspected before checkpoint restore.",
+                            operation_id,
+                        ))
+                    }
                 }
             }
         }
@@ -2516,6 +3045,7 @@ pub(crate) async fn revert_workspace_hunk_with_pool(
     root: &Path,
     relative_path: &str,
     baseline: Option<&str>,
+    checkpoint_id: Option<&str>,
     old_start: usize,
     old_count: usize,
     new_start: usize,
@@ -2552,14 +3082,26 @@ pub(crate) async fn revert_workspace_hunk_with_pool(
     let pair = match baseline {
         Some("last_review") => {
             let review_id = ensure_workspace_review_id(pool, root, operation_id).await?;
-            read_git_file_diff_pair_since_review_with_pool(
-                pool,
-                root,
-                &review_id,
-                relative_path,
-                operation_id,
-            )
-            .await?
+            if let Some(checkpoint_id) = checkpoint_id {
+                read_git_file_diff_pair_since_workspace_checkpoint(
+                    pool,
+                    root,
+                    &review_id,
+                    checkpoint_id,
+                    relative_path,
+                    operation_id,
+                )
+                .await?
+            } else {
+                read_git_file_diff_pair_since_review_with_pool(
+                    pool,
+                    root,
+                    &review_id,
+                    relative_path,
+                    operation_id,
+                )
+                .await?
+            }
         }
         _ => read_git_file_diff_pair_at(root, relative_path, operation_id)?,
     };
@@ -2855,7 +3397,7 @@ pub(crate) async fn commit_workspace_review_with_pool(
 pub(crate) async fn get_workspace_review(
     app: tauri::AppHandle,
     db: tauri::State<'_, DomainDatabase>,
-    request: GitRequest,
+    request: WorkspaceReviewRequest,
 ) -> Result<WorkspaceReviewSnapshot, IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
     {
@@ -2867,7 +3409,13 @@ pub(crate) async fn get_workspace_review(
     }
     let root = canonical_git_root(&request.project_id, &request.operation_id)?;
     let pool = open_domain_database(&app, &db).await?;
-    get_workspace_review_with_pool(&pool, &root, &request.operation_id).await
+    get_workspace_review_for_checkpoint_with_pool(
+        &pool,
+        &root,
+        request.checkpoint_id.as_deref(),
+        &request.operation_id,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2890,9 +3438,51 @@ pub(crate) async fn save_workspace_checkpoint(
         &pool,
         &root,
         request.label.as_deref(),
+        request.kind.as_deref().unwrap_or("manual"),
         &request.operation_id,
     )
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_workspace_checkpoint(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DomainDatabase>,
+    request: DeleteWorkspaceCheckpointRequest,
+) -> Result<WorkspaceReviewSnapshot, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_checkpoint_request",
+            "The checkpoint request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let root = canonical_git_root(&request.project_id, &request.operation_id)?;
+    let pool = open_domain_database(&app, &db).await?;
+    let review_id = ensure_workspace_review_id(&pool, &root, &request.operation_id).await?;
+    let result = sqlx::query(
+        "DELETE FROM workspace_checkpoints WHERE id = ? AND change_id = ? AND kind = 'manual'",
+    )
+    .bind(&request.checkpoint_id)
+    .bind(&review_id)
+    .execute(&pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "checkpoint_delete_failed",
+            "Manual checkpoint could not be deleted.",
+            &request.operation_id,
+        )
+    })?;
+    if result.rows_affected() == 0 {
+        return Err(terminal_error(
+            "checkpoint_delete_forbidden",
+            "Only manual checkpoints can be deleted.",
+            &request.operation_id,
+        ));
+    }
+    get_workspace_review_with_pool(&pool, &root, &request.operation_id).await
 }
 
 #[tauri::command]
@@ -2981,6 +3571,32 @@ pub(crate) async fn revert_workspace_file(
         ));
     }
     let root = canonical_git_root(&request.project_id, &request.operation_id)?;
+    validate_safe_relative_path(&request.relative_path, &request.operation_id)?;
+    workspace_checkpoint::ensure_safe_parent_chain(
+        &root,
+        &request.relative_path,
+        &request.operation_id,
+    )?;
+    if let Some(expected) = request.expected_modified.as_deref() {
+        let path = root.join(&request.relative_path);
+        let current = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                fs::read(path)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+            }
+            Ok(_) => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            Err(_) => None,
+        };
+        if current.as_deref() != Some(expected) {
+            return Err(terminal_error(
+                "file_modified_since_read",
+                "File changed since the revert dialog opened. Reload the diff before reverting.",
+                &request.operation_id,
+            ));
+        }
+    }
     let _hmr_guard = rook_service::DevHmrGuard::acquire(&root);
     let pool = open_domain_database(&app, &db).await?;
     revert_workspace_file_with_pool(
@@ -2989,6 +3605,7 @@ pub(crate) async fn revert_workspace_file(
         &root,
         &request.relative_path,
         &request.target,
+        request.checkpoint_id.as_deref(),
         &request.operation_id,
     )
     .await
@@ -3018,6 +3635,7 @@ pub(crate) async fn revert_workspace_hunk(
         &root,
         &request.relative_path,
         request.baseline.as_deref(),
+        request.checkpoint_id.as_deref(),
         request.old_start,
         request.old_count,
         request.new_start,
@@ -3860,17 +4478,33 @@ mod review_tests {
 
         // User makes an initial edit
         fs::write(root.join("app.ts"), "export const a = 2;\n").unwrap();
-        let cp =
-            save_workspace_checkpoint_with_pool(&pool, &root, Some("Before Rook Build"), "op-cp")
-                .await
-                .unwrap();
+        fs::write(root.join("binary.dat"), [0, 255, 1]).unwrap();
+        let cp = save_workspace_checkpoint_with_pool(
+            &pool,
+            &root,
+            Some("Before Rook Build"),
+            "automatic",
+            "op-cp",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             cp.last_checkpoint_label.as_deref(),
             Some("Before Rook Build")
         );
 
-        // Rook Build edits app.ts and creates a new file extra.ts
+        // A change back to HEAD still differs from the saved checkpoint.
+        fs::write(root.join("app.ts"), "export const version = 1;\n").unwrap();
+        let clean_vs_head = get_workspace_review_with_pool(&pool, &root, "op-get-clean")
+            .await
+            .unwrap();
+        assert!(clean_vs_head
+            .changed_since_checkpoint
+            .contains(&"app.ts".to_owned()));
+
+        // Rook Build edits app.ts, changes binary data, and creates a new file.
         fs::write(root.join("app.ts"), "export const a = 999;\n").unwrap();
+        fs::write(root.join("binary.dat"), [8, 7, 6]).unwrap();
         fs::write(root.join("extra.ts"), "export const extra = true;\n").unwrap();
 
         let after_rook = get_workspace_review_with_pool(&pool, &root, "op-get")
@@ -3890,6 +4524,7 @@ mod review_tests {
             &root,
             "app.ts",
             "checkpoint",
+            cp.selected_checkpoint_id.as_deref(),
             "op-rev-cp",
         )
         .await
@@ -3898,6 +4533,18 @@ mod review_tests {
             fs::read_to_string(root.join("app.ts")).unwrap(),
             "export const a = 2;\n"
         );
+        revert_workspace_file_with_pool(
+            &pool,
+            &processes,
+            &root,
+            "binary.dat",
+            "checkpoint",
+            cp.selected_checkpoint_id.as_deref(),
+            "op-rev-binary",
+        )
+        .await
+        .unwrap();
+        assert_eq!(fs::read(root.join("binary.dat")).unwrap(), [0, 255, 1]);
 
         // Revert untracked extra.ts to checkpoint -> removes it cleanly
         let _ = revert_workspace_file_with_pool(
@@ -3906,6 +4553,7 @@ mod review_tests {
             &root,
             "extra.ts",
             "checkpoint",
+            cp.selected_checkpoint_id.as_deref(),
             "op-rev-extra",
         )
         .await
@@ -3919,6 +4567,7 @@ mod review_tests {
             &root,
             "app.ts",
             "head",
+            None,
             "op-rev-head",
         )
         .await
@@ -3926,6 +4575,78 @@ mod review_tests {
         assert_eq!(
             fs::read_to_string(root.join("app.ts")).unwrap(),
             "export const version = 1;\n"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn automatic_checkpoints_prune_without_evicting_selectable_manual_checkpoints() {
+        let (base, root, pool, _) = setup_fixture().await;
+        let manual = save_workspace_checkpoint_with_pool(
+            &pool,
+            &root,
+            Some("Protected manual point"),
+            "manual",
+            "op-manual",
+        )
+        .await
+        .unwrap();
+        let manual_id = manual.selected_checkpoint_id.unwrap();
+
+        for index in 0..6 {
+            fs::write(
+                root.join("app.ts"),
+                format!("export const version = {index};\n"),
+            )
+            .unwrap();
+            save_workspace_checkpoint_with_pool(
+                &pool,
+                &root,
+                Some(&format!("Automatic {index}")),
+                "automatic",
+                "op-automatic",
+            )
+            .await
+            .unwrap();
+        }
+
+        let selected = get_workspace_review_for_checkpoint_with_pool(
+            &pool,
+            &root,
+            Some(&manual_id),
+            "op-selected-manual",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            selected.selected_checkpoint_id.as_deref(),
+            Some(manual_id.as_str())
+        );
+        assert_eq!(
+            selected
+                .checkpoints
+                .iter()
+                .filter(|checkpoint| checkpoint.kind == "manual")
+                .count(),
+            1
+        );
+        assert_eq!(
+            selected
+                .checkpoints
+                .iter()
+                .filter(|checkpoint| checkpoint.kind == "automatic")
+                .count(),
+            5
+        );
+        assert_eq!(
+            selected
+                .checkpoints
+                .iter()
+                .find(|checkpoint| checkpoint.id == manual_id)
+                .unwrap()
+                .label,
+            "Protected manual point"
         );
 
         let _ = fs::remove_dir_all(&base);
@@ -4024,6 +4745,7 @@ mod review_tests {
             &root,
             "app.ts",
             Some("head"),
+            None,
             2,
             1,
             2,
@@ -4042,6 +4764,7 @@ mod review_tests {
             &root,
             "app.ts",
             Some("head"),
+            None,
             2,
             1,
             2,

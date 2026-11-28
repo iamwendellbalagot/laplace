@@ -7,8 +7,9 @@ use crate::impact::{
     ImpactFileAnalysis,
 };
 use crate::review::{
-    canonical_git_root, ensure_workspace_review_id, get_workspace_review_with_pool,
+    canonical_git_root, ensure_workspace_review_id, get_workspace_review_for_checkpoint_with_pool,
     read_git_file_diff_pair_at, read_git_file_diff_pair_since_review_with_pool,
+    read_git_file_diff_pair_since_workspace_checkpoint,
 };
 use std::collections::VecDeque;
 
@@ -73,6 +74,8 @@ pub(crate) struct WorkspaceWalkthroughRequest {
     project_id: String,
     #[serde(default)]
     baseline: Option<String>,
+    #[serde(default)]
+    checkpoint_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -595,11 +598,31 @@ fn assess_step_risk(
     (level.to_owned(), reasons)
 }
 
+#[cfg(test)]
 pub(crate) async fn get_workspace_walkthrough_with_pool(
     pool: &SqlitePool,
     context_state: &ContextIndexState,
     root: &Path,
     baseline: &str,
+    operation_id: &str,
+) -> Result<WorkspaceWalkthrough, IpcError> {
+    get_workspace_walkthrough_for_checkpoint_with_pool(
+        pool,
+        context_state,
+        root,
+        baseline,
+        None,
+        operation_id,
+    )
+    .await
+}
+
+pub(crate) async fn get_workspace_walkthrough_for_checkpoint_with_pool(
+    pool: &SqlitePool,
+    context_state: &ContextIndexState,
+    root: &Path,
+    baseline: &str,
+    checkpoint_id: Option<&str>,
     operation_id: &str,
 ) -> Result<WorkspaceWalkthrough, IpcError> {
     let normalized_baseline = if baseline == "last_review" {
@@ -608,7 +631,9 @@ pub(crate) async fn get_workspace_walkthrough_with_pool(
         "head"
     };
 
-    let review = get_workspace_review_with_pool(pool, root, operation_id).await?;
+    let review =
+        get_workspace_review_for_checkpoint_with_pool(pool, root, checkpoint_id, operation_id)
+            .await?;
     let workspace_key = root.to_string_lossy().into_owned();
 
     let effective_baseline =
@@ -619,20 +644,20 @@ pub(crate) async fn get_workspace_walkthrough_with_pool(
         };
 
     let mut target_files: Vec<(String, String)> = if effective_baseline == "last_review" {
-        let delta: HashSet<&str> = review
-            .changed_since_checkpoint
-            .iter()
-            .map(String::as_str)
-            .collect();
-        review
+        let by_path: HashMap<_, _> = review
             .changed_files
             .iter()
-            .filter(|f| delta.contains(f.path.as_str()))
-            .map(|f| {
-                (
-                    f.path.clone(),
-                    file_status_label(f.index_status, f.worktree_status),
-                )
+            .map(|file| (file.path.as_str(), file))
+            .collect();
+        review
+            .changed_since_checkpoint
+            .iter()
+            .map(|path| match by_path.get(path.as_str()) {
+                Some(file) => (
+                    path.clone(),
+                    file_status_label(file.index_status, file.worktree_status),
+                ),
+                None => (path.clone(), "M".to_owned()),
             })
             .collect()
     } else {
@@ -825,7 +850,21 @@ pub(crate) async fn get_workspace_walkthrough_with_pool(
                 direct_callers_count,
             );
 
-            let diff_pair = if let Some(ref review_id) = workspace_review_id {
+            let diff_pair = if let (Some(ref review_id), Some(checkpoint_id)) = (
+                &workspace_review_id,
+                review.selected_checkpoint_id.as_deref(),
+            ) {
+                read_git_file_diff_pair_since_workspace_checkpoint(
+                    pool,
+                    root,
+                    review_id,
+                    checkpoint_id,
+                    &path,
+                    operation_id,
+                )
+                .await
+                .ok()
+            } else if let Some(ref review_id) = workspace_review_id {
                 read_git_file_diff_pair_since_review_with_pool(
                     pool,
                     root,
@@ -989,11 +1028,12 @@ pub(crate) async fn get_workspace_walkthrough(
     let root = canonical_git_root(&request.project_id, &request.operation_id)?;
     let pool = open_domain_database(&app, &db).await?;
     let baseline = request.baseline.as_deref().unwrap_or("head");
-    get_workspace_walkthrough_with_pool(
+    get_workspace_walkthrough_for_checkpoint_with_pool(
         &pool,
         &context_state,
         &root,
         baseline,
+        request.checkpoint_id.as_deref(),
         &request.operation_id,
     )
     .await
@@ -1115,9 +1155,15 @@ mod walkthrough_tests {
         assert_eq!(auth_step.risk_level, "medium");
 
         // Save checkpoint, then edit only login.ts and verify last_review baseline scopes to login.ts
-        save_workspace_checkpoint_with_pool(&pool, &root, Some("Before Rook Build"), "op-cp-1")
-            .await
-            .unwrap();
+        save_workspace_checkpoint_with_pool(
+            &pool,
+            &root,
+            Some("Before Rook Build"),
+            "automatic",
+            "op-cp-1",
+        )
+        .await
+        .unwrap();
         fs::write(
             repo.join("src/features/login.ts"),
             "import { verifyToken } from '../services/auth';\n\nexport function runLogin() {\n  const res = verifyToken(true);\n  return res.ok;\n}\n",

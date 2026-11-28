@@ -41,6 +41,7 @@ mod search;
 mod security;
 mod walkthrough;
 mod watcher;
+mod workspace_checkpoint;
 mod workspace_state;
 
 use checks_service::*;
@@ -1832,6 +1833,7 @@ pub fn run() {
             review::list_git_ref_diff_files,
             review::save_review_checkpoint,
             review::save_workspace_checkpoint,
+            review::delete_workspace_checkpoint,
             review::add_review_comment,
             review::add_workspace_review_comment,
             review::toggle_review_comment_resolved,

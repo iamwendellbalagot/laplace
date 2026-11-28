@@ -458,9 +458,24 @@ export function RookPanel({
         !options?.isPlanOnly &&
         activeProject?.isGitRepository
       ) {
-        await service
-          .saveWorkspaceCheckpoint(activeProject.id, "Before Rook Build")
-          .catch(() => undefined);
+        if (
+          documents.some(
+            (document) =>
+              document.projectId === activeProject.id &&
+              document.content !== document.savedContent,
+          )
+        ) {
+          throw new Error("Save open editor tabs before starting Rook Build.");
+        }
+        const checkpointProjectId =
+          buildTarget === "worktree" && activeWorktree
+            ? activeWorktree.path
+            : activeProject.id;
+        await service.saveWorkspaceCheckpoint(
+          checkpointProjectId,
+          "Before Rook Build",
+          "automatic",
+        );
       }
       await service.promptRookAsk(
         session,

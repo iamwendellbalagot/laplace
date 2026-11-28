@@ -2015,8 +2015,10 @@ pub(crate) async fn get_file_history_with_pool(
             .unwrap_or_default();
 
     let checkpoint_rows = sqlx::query(
-        "SELECT rs.id, rs.source_digest, rs.created_at FROM review_snapshots rs INNER JOIN review_snapshot_files rsf ON rsf.snapshot_id = rs.id INNER JOIN changes c ON c.id = rs.change_id WHERE c.project_id = ? AND rsf.file_path = ? ORDER BY rs.created_at DESC LIMIT 20",
+        "SELECT id, source_digest, created_at, label FROM (SELECT rs.id, rs.source_digest, rs.created_at, NULL AS label FROM review_snapshots rs INNER JOIN review_snapshot_files rsf ON rsf.snapshot_id = rs.id INNER JOIN changes c ON c.id = rs.change_id WHERE c.project_id = ? AND rsf.file_path = ? UNION ALL SELECT cp.id, cp.source_digest, cp.created_at, cp.label FROM workspace_checkpoints cp INNER JOIN workspace_checkpoint_files cpf ON cpf.checkpoint_id = cp.id INNER JOIN changes c ON c.id = cp.change_id WHERE c.project_id = ? AND cpf.file_path = ?) ORDER BY created_at DESC LIMIT 20",
     )
+    .bind(&project_id)
+    .bind(relative_path)
     .bind(&project_id)
     .bind(relative_path)
     .fetch_all(pool)
@@ -2033,15 +2035,18 @@ pub(crate) async fn get_file_history_with_pool(
         .map(|row| {
             let id: String = row.try_get("id").unwrap_or_default();
             let digest: String = row.try_get("source_digest").unwrap_or_default();
+            let saved_label: Option<String> = row.try_get("label").ok().flatten();
             FileHistoryCheckpoint {
-                label: if digest.starts_with("lbl:") {
-                    digest
-                        .split_once('|')
-                        .map(|(head, _)| head.trim_start_matches("lbl:").to_owned())
-                        .unwrap_or_else(|| "Checkpoint".to_owned())
-                } else {
-                    "Review checkpoint".to_owned()
-                },
+                label: saved_label.unwrap_or_else(|| {
+                    if digest.starts_with("lbl:") {
+                        digest
+                            .split_once('|')
+                            .map(|(head, _)| head.trim_start_matches("lbl:").to_owned())
+                            .unwrap_or_else(|| "Checkpoint".to_owned())
+                    } else {
+                        "Review checkpoint".to_owned()
+                    }
+                }),
                 id,
                 source_digest: digest,
                 created_at: row.try_get("created_at").unwrap_or(0),

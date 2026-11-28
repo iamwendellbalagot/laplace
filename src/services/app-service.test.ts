@@ -780,6 +780,7 @@ describe("TauriAppService", () => {
     await service.readGitFileDiffPair("/work/project", "src/app.ts", {
       changeId: "ch-1",
       baseline: "last_review",
+      checkpointId: "cp-1",
     });
     await service.promptRookAsk(
       "session1",
@@ -822,6 +823,7 @@ describe("TauriAppService", () => {
         relativePath: "src/app.ts",
         changeId: "ch-1",
         baseline: "last_review",
+        checkpointId: "cp-1",
         baseRef: null,
         headRef: null,
       },
@@ -852,6 +854,8 @@ describe("TauriAppService", () => {
         lastCheckpointLabel: null,
         lastCheckpointAt: null,
         changedSinceCheckpoint: [],
+        checkpoints: [],
+        selectedCheckpointId: null,
         lastCommitSha: null,
       })
       .mockResolvedValueOnce({ reviewId: "ws-rev-123" })
@@ -899,6 +903,7 @@ describe("TauriAppService", () => {
         schemaVersion: 1,
         operationId: expect.any(String),
         projectId: "/work/project",
+        checkpointId: null,
       },
     });
     expect(mocks.invoke).toHaveBeenNthCalledWith(
@@ -910,6 +915,7 @@ describe("TauriAppService", () => {
           operationId: expect.any(String),
           projectId: "/work/project",
           label: "Before Rook Build",
+          kind: "manual",
         },
       },
     );
@@ -920,6 +926,8 @@ describe("TauriAppService", () => {
         projectId: "/work/project",
         relativePath: "src/a.ts",
         target: "checkpoint",
+        checkpointId: null,
+        expectedModified: null,
       },
     });
     expect(mocks.invoke).toHaveBeenNthCalledWith(4, "commit_workspace_review", {
@@ -942,6 +950,45 @@ describe("TauriAppService", () => {
           operationId: expect.any(String),
           projectId: "/work/project",
           baseline: "last_review",
+          checkpointId: null,
+        },
+      },
+    );
+  });
+
+  it("tags automatic checkpoints and deletes only by explicit checkpoint ID", async () => {
+    mocks.invoke.mockResolvedValue({ checkpoints: [] });
+    const service = new TauriAppService();
+
+    await service.saveWorkspaceCheckpoint(
+      "/work/project",
+      "Before Rook Build",
+      "automatic",
+    );
+    await service.deleteWorkspaceCheckpoint("/work/project", "cp-manual-1");
+
+    expect(mocks.invoke).toHaveBeenNthCalledWith(
+      1,
+      "save_workspace_checkpoint",
+      {
+        request: {
+          schemaVersion: 1,
+          operationId: expect.any(String),
+          projectId: "/work/project",
+          label: "Before Rook Build",
+          kind: "automatic",
+        },
+      },
+    );
+    expect(mocks.invoke).toHaveBeenNthCalledWith(
+      2,
+      "delete_workspace_checkpoint",
+      {
+        request: {
+          schemaVersion: 1,
+          operationId: expect.any(String),
+          projectId: "/work/project",
+          checkpointId: "cp-manual-1",
         },
       },
     );

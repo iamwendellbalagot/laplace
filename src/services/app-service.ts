@@ -291,10 +291,18 @@ export interface AppService {
     projectId: string,
     changeId: string,
   ): Promise<ChangeReviewSnapshot>;
-  getWorkspaceReview(projectId: string): Promise<WorkspaceReviewSnapshot>;
+  getWorkspaceReview(
+    projectId: string,
+    checkpointId?: string,
+  ): Promise<WorkspaceReviewSnapshot>;
   saveWorkspaceCheckpoint(
     projectId: string,
     label?: string,
+    kind?: "manual" | "automatic",
+  ): Promise<WorkspaceReviewSnapshot>;
+  deleteWorkspaceCheckpoint(
+    projectId: string,
+    checkpointId: string,
   ): Promise<WorkspaceReviewSnapshot>;
   addWorkspaceReviewComment(
     projectId: string,
@@ -306,12 +314,15 @@ export interface AppService {
     projectId: string,
     relativePath: string,
     target: RevertTarget,
+    checkpointId?: string,
+    expectedModified?: string,
   ): Promise<WorkspaceReviewSnapshot>;
   revertWorkspaceHunk(
     projectId: string,
     relativePath: string,
     options: {
       baseline?: ReviewDiffBaseline;
+      checkpointId?: string;
       oldStart: number;
       oldCount: number;
       newStart: number;
@@ -326,6 +337,7 @@ export interface AppService {
   getWorkspaceWalkthrough?(
     projectId: string,
     baseline?: ReviewDiffBaseline,
+    checkpointId?: string,
   ): Promise<WorkspaceWalkthrough>;
   commitWorkspaceReview(
     projectId: string,
@@ -340,6 +352,7 @@ export interface AppService {
     options?: {
       changeId?: string;
       baseline?: ReviewDiffBaseline;
+      checkpointId?: string;
       baseRef?: string;
       headRef?: string;
     },
@@ -1011,8 +1024,12 @@ export class TauriAppService implements AppService {
 
   async getWorkspaceReview(
     projectId: string,
+    checkpointId?: string,
   ): Promise<WorkspaceReviewSnapshot> {
-    const request = this.workspaceRequest(projectId);
+    const request = {
+      ...this.workspaceRequest(projectId),
+      checkpointId: checkpointId ?? null,
+    };
     try {
       return await invoke<WorkspaceReviewSnapshot>("get_workspace_review", {
         request,
@@ -1025,10 +1042,12 @@ export class TauriAppService implements AppService {
   async saveWorkspaceCheckpoint(
     projectId: string,
     label?: string,
+    kind: "manual" | "automatic" = "manual",
   ): Promise<WorkspaceReviewSnapshot> {
     const request = {
       ...this.workspaceRequest(projectId),
       label: label ?? null,
+      kind,
     };
     try {
       return await invoke<WorkspaceReviewSnapshot>(
@@ -1036,6 +1055,21 @@ export class TauriAppService implements AppService {
         {
           request,
         },
+      );
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async deleteWorkspaceCheckpoint(
+    projectId: string,
+    checkpointId: string,
+  ): Promise<WorkspaceReviewSnapshot> {
+    const request = { ...this.workspaceRequest(projectId), checkpointId };
+    try {
+      return await invoke<WorkspaceReviewSnapshot>(
+        "delete_workspace_checkpoint",
+        { request },
       );
     } catch (error) {
       throw normalizeError(error, request.operationId);
@@ -1067,11 +1101,15 @@ export class TauriAppService implements AppService {
     projectId: string,
     relativePath: string,
     target: RevertTarget,
+    checkpointId?: string,
+    expectedModified?: string,
   ): Promise<WorkspaceReviewSnapshot> {
     const request = {
       ...this.workspaceRequest(projectId),
       relativePath,
       target,
+      checkpointId: checkpointId ?? null,
+      expectedModified: expectedModified ?? null,
     };
     try {
       return await invoke<WorkspaceReviewSnapshot>("revert_workspace_file", {
@@ -1087,6 +1125,7 @@ export class TauriAppService implements AppService {
     relativePath: string,
     options: {
       baseline?: ReviewDiffBaseline;
+      checkpointId?: string;
       oldStart: number;
       oldCount: number;
       newStart: number;
@@ -1098,6 +1137,7 @@ export class TauriAppService implements AppService {
       ...this.workspaceRequest(projectId),
       relativePath,
       baseline: options.baseline ?? null,
+      checkpointId: options.checkpointId ?? null,
       oldStart: options.oldStart,
       oldCount: options.oldCount,
       newStart: options.newStart,
@@ -1134,10 +1174,12 @@ export class TauriAppService implements AppService {
   async getWorkspaceWalkthrough(
     projectId: string,
     baseline: ReviewDiffBaseline = "head",
+    checkpointId?: string,
   ): Promise<WorkspaceWalkthrough> {
     const request = {
       ...this.workspaceRequest(projectId),
       baseline,
+      checkpointId: checkpointId ?? null,
     };
     try {
       return await invoke<WorkspaceWalkthrough>("get_workspace_walkthrough", {
@@ -1177,6 +1219,7 @@ export class TauriAppService implements AppService {
     options?: {
       changeId?: string;
       baseline?: ReviewDiffBaseline;
+      checkpointId?: string;
       baseRef?: string;
       headRef?: string;
     },
@@ -1186,6 +1229,7 @@ export class TauriAppService implements AppService {
       relativePath,
       changeId: options?.changeId ?? null,
       baseline: options?.baseline ?? null,
+      checkpointId: options?.checkpointId ?? null,
       baseRef: options?.baseRef ?? null,
       headRef: options?.headRef ?? null,
     };

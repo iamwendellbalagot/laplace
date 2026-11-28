@@ -147,6 +147,8 @@ export function WorkspaceReviewScreen({
   onWorkspaceMutated: () => Promise<void>;
 }) {
   const [snapshot, setSnapshot] = useState<WorkspaceReviewSnapshot>();
+  const [selectedCheckpointId, setSelectedCheckpointId] = useState<string>();
+  const [checkpointLabel, setCheckpointLabel] = useState("Manual checkpoint");
   const [impactReport, setImpactReport] = useState<WorkspaceImpactReport>();
   const [walkthrough, setWalkthrough] = useState<WorkspaceWalkthrough>();
   const [commitsSnapshot, setCommitsSnapshot] =
@@ -202,12 +204,20 @@ export function WorkspaceReviewScreen({
   const [commitMessage, setCommitMessage] = useState("");
   const [allowUnverified, setAllowUnverified] = useState(false);
   const [actionPending, setActionPending] = useState(false);
+  const [pendingCheckpointDelete, setPendingCheckpointDelete] = useState(false);
   const [pendingRevert, setPendingRevert] = useState<
-    | { kind: "file"; path: string; target: RevertTarget }
+    | {
+        kind: "file";
+        path: string;
+        target: RevertTarget;
+        checkpointId?: string;
+        expectedModified?: string;
+      }
     | { kind: "hunk"; path: string; hunk: DiffHunk }
     | null
   >(null);
   const revertDialogRef = useRef<HTMLDialogElement>(null);
+  const checkpointDeleteDialogRef = useRef<HTMLDialogElement>(null);
   const [comparisons, setComparisons] = useState<BehaviorComparisonRecord[]>(
     [],
   );
@@ -236,6 +246,16 @@ export function WorkspaceReviewScreen({
   }, [pendingRevert]);
 
   useEffect(() => {
+    const dialog = checkpointDeleteDialogRef.current;
+    if (!dialog) return;
+    if (pendingCheckpointDelete) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [pendingCheckpointDelete]);
+
+  useEffect(() => {
     if (initialSelectedPaths && initialSelectedPaths.length > 0) {
       setSelectedPaths(initialSelectedPaths);
       setSelectedFile(initialSelectedPaths[0]);
@@ -259,16 +279,20 @@ export function WorkspaceReviewScreen({
   }, [project.id, service]);
 
   const loadReview = useCallback(
-    async (showLoading = false) => {
+    async (showLoading = false, checkpointId = selectedCheckpointId) => {
       if (!hasLoadedRef.current || showLoading) {
         setLoading(true);
       }
       setError(undefined);
       try {
-        const next = await service.getWorkspaceReview(project.id);
+        const next = await service.getWorkspaceReview(project.id, checkpointId);
         hasLoadedRef.current = true;
         setSnapshot(next);
-        const changedList = next.changedFiles.map((file) => file.path);
+        setSelectedCheckpointId(next.selectedCheckpointId ?? undefined);
+        const changedList =
+          scopeMode === "last_review" && next.selectedCheckpointId
+            ? next.changedSinceCheckpoint
+            : next.changedFiles.map((file) => file.path);
         setSelectedPaths((current) => {
           if (current.length === 0) return changedList;
           const stillPresent = current.filter((path) =>
@@ -281,7 +305,7 @@ export function WorkspaceReviewScreen({
             current && changedList.includes(current) ? current : changedList[0],
           );
         }
-        if (scopeMode === "last_review" && !next.lastCheckpointDigest) {
+        if (scopeMode === "last_review" && !next.selectedCheckpointId) {
           setScopeMode("head");
         }
         if (next.changedFiles.length > 0 && service.getWorkspaceImpactReport) {
@@ -298,7 +322,11 @@ export function WorkspaceReviewScreen({
               ? "last_review"
               : "head";
           void service
-            .getWorkspaceWalkthrough(project.id, effectiveBaseline)
+            .getWorkspaceWalkthrough(
+              project.id,
+              effectiveBaseline,
+              next.selectedCheckpointId ?? undefined,
+            )
             .then((wt) => {
               setWalkthrough(wt);
               setReviewedStepIds((prev) =>
@@ -329,7 +357,7 @@ export function WorkspaceReviewScreen({
         setLoading(false);
       }
     },
-    [isArchiveMode, project.id, scopeMode, service],
+    [isArchiveMode, project.id, scopeMode, selectedCheckpointId, service],
   );
 
   useEffect(() => {
@@ -442,12 +470,19 @@ export function WorkspaceReviewScreen({
       }));
     }
     const all = snapshot?.changedFiles ?? [];
-    if (scopeMode === "last_review" && snapshot?.lastCheckpointDigest) {
-      const delta = new Set(snapshot.changedSinceCheckpoint);
-      return all.filter((file) => delta.has(file.path));
+    if (scopeMode === "last_review" && selectedCheckpointId) {
+      const byPath = new Map(all.map((file) => [file.path, file]));
+      return (snapshot?.changedSinceCheckpoint ?? []).map(
+        (path) =>
+          byPath.get(path) ?? {
+            path,
+            indexStatus: ".",
+            worktreeStatus: "M",
+          },
+      );
     }
     return all;
-  }, [archiveFiles, isArchiveMode, scopeMode, snapshot]);
+  }, [archiveFiles, isArchiveMode, scopeMode, selectedCheckpointId, snapshot]);
 
   const visibleFiles = useMemo(
     () => filterReviewFiles(rawVisibleFiles, fileSearch, badgeFilter),
@@ -495,6 +530,7 @@ export function WorkspaceReviewScreen({
           })
         : service.readGitFileDiffPair(project.id, selectedFile, {
             baseline: workingBaseline,
+            checkpointId: selectedCheckpointId,
           });
     void pairPromise
       .then((pair) => {
@@ -517,6 +553,7 @@ export function WorkspaceReviewScreen({
     compareRange,
     isArchiveMode,
     project.id,
+    selectedCheckpointId,
     selectedFile,
     service,
     snapshot?.sourceDigest,
@@ -1073,16 +1110,23 @@ export function WorkspaceReviewScreen({
   }
 
   async function handleSaveCheckpoint() {
+    if (dirtyCount > 0 || inlineDirty) {
+      setError("Save editor and inline diff edits before checkpointing disk.");
+      return;
+    }
     setActionPending(true);
     setError(undefined);
     try {
       const next = await service.saveWorkspaceCheckpoint(
         project.id,
-        "Manual checkpoint",
+        checkpointLabel.trim() || "Manual checkpoint",
+        "manual",
       );
       setSnapshot(next);
+      setSelectedCheckpointId(next.selectedCheckpointId ?? undefined);
+      setScopeMode("last_review");
       setStatusMessage(
-        `Saved checkpoint at ${next.sourceDigest.slice(0, 10)}.`,
+        `Saved manual checkpoint: ${checkpointLabel.trim() || "Manual checkpoint"}.`,
       );
     } catch (failure) {
       setError(errorText(failure, "Checkpoint could not be saved."));
@@ -1091,9 +1135,51 @@ export function WorkspaceReviewScreen({
     }
   }
 
+  async function handleDeleteCheckpoint() {
+    const selected = (snapshot?.checkpoints ?? []).find(
+      (checkpoint) => checkpoint.id === selectedCheckpointId,
+    );
+    if (!selected || selected.kind !== "manual" || actionPending) return;
+    setActionPending(true);
+    setPendingCheckpointDelete(false);
+    try {
+      const next = await service.deleteWorkspaceCheckpoint(
+        project.id,
+        selected.id,
+      );
+      setSnapshot(next);
+      setSelectedCheckpointId(next.selectedCheckpointId ?? undefined);
+      setStatusMessage(`Deleted manual checkpoint “${selected.label}”.`);
+    } catch (failure) {
+      setError(errorText(failure, "Manual checkpoint could not be deleted."));
+    } finally {
+      setActionPending(false);
+    }
+  }
+
+  function handleSelectCheckpoint(checkpointId: string) {
+    const nextId = checkpointId || undefined;
+    setSelectedCheckpointId(nextId);
+    if (!nextId) {
+      setScopeMode("head");
+      return;
+    }
+    setScopeMode("last_review");
+    setViewMode((current) => (current === "commits" ? "walkthrough" : current));
+  }
+
   function handleRevertFile(relativePath: string, target: RevertTarget) {
     if (isArchiveMode) return;
-    setPendingRevert({ kind: "file", path: relativePath, target });
+    setPendingRevert({
+      kind: "file",
+      path: relativePath,
+      target,
+      checkpointId: target === "checkpoint" ? selectedCheckpointId : undefined,
+      expectedModified:
+        selectedFile === relativePath && diffPair?.kind === "text"
+          ? (diffPair.modified ?? "")
+          : undefined,
+    });
   }
 
   async function confirmPendingRevert() {
@@ -1109,6 +1195,8 @@ export function WorkspaceReviewScreen({
           project.id,
           item.path,
           item.target,
+          item.checkpointId,
+          item.expectedModified,
         );
         setStatusMessage(
           item.target === "checkpoint"
@@ -1122,6 +1210,7 @@ export function WorkspaceReviewScreen({
         }
         next = await service.revertWorkspaceHunk(project.id, item.path, {
           baseline: workingBaseline,
+          checkpointId: selectedCheckpointId,
           oldStart: item.hunk.oldStart,
           oldCount: item.hunk.oldCount,
           newStart: item.hunk.newStart,
@@ -1397,8 +1486,8 @@ export function WorkspaceReviewScreen({
   const selectedIsChangedSinceCheckpoint = Boolean(
     !isArchiveMode &&
       selectedFile &&
-      snapshot?.lastCheckpointDigest &&
-      snapshot.changedSinceCheckpoint.includes(selectedFile),
+      selectedCheckpointId &&
+      snapshot?.changedSinceCheckpoint.includes(selectedFile),
   );
 
   const activeLineCommit = useMemo(
@@ -1435,7 +1524,6 @@ export function WorkspaceReviewScreen({
         executions={executions}
         onSelectScope={handleSelectScope}
         onClearCompare={() => handleSelectScope("head")}
-        onSaveCheckpoint={() => void handleSaveCheckpoint()}
         onRunDiffLens={handleRunBatchDiffLens}
         onCancelDiffLens={handleCancelDiffLens}
         onCopySummary={handleCopyBundle}
@@ -1446,6 +1534,89 @@ export function WorkspaceReviewScreen({
         onOpenQuality={onOpenQuality}
       />
 
+      {!isArchiveMode && (
+        <section
+          className="rev-checkpoint-strip"
+          aria-label="Workspace checkpoints"
+        >
+          <span className="rev-checkpoint-kicker">RECOVERY // 100 MiB MAX</span>
+          <label className="rev-checkpoint-select-label">
+            <span>Compare / restore</span>
+            <select
+              aria-label="Select checkpoint"
+              value={
+                scopeMode === "last_review" ? (selectedCheckpointId ?? "") : ""
+              }
+              disabled={loading || actionPending}
+              onChange={(event) => handleSelectCheckpoint(event.target.value)}
+            >
+              <option value="">Working tree vs HEAD</option>
+              {(snapshot?.checkpoints ?? []).map((checkpoint) => (
+                <option key={checkpoint.id} value={checkpoint.id}>
+                  {checkpoint.kind === "manual" ? "MANUAL" : "AUTO"} ·{" "}
+                  {checkpoint.label} ·{" "}
+                  {new Date(checkpoint.createdAt).toLocaleString()}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="rev-checkpoint-summary">
+            {(snapshot?.checkpoints ?? []).find(
+              (checkpoint) => checkpoint.id === selectedCheckpointId,
+            )
+              ? `${(((snapshot?.checkpoints ?? []).find((checkpoint) => checkpoint.id === selectedCheckpointId)?.payloadBytes ?? 0) / (1024 * 1024)).toFixed(1)} MiB · ${(snapshot?.checkpoints ?? []).find((checkpoint) => checkpoint.id === selectedCheckpointId)?.fileCount ?? 0} files`
+              : `${snapshot?.checkpoints?.length ?? 0} saved · manual protected · latest 5 automatic · tracked files included`}
+          </span>
+          <input
+            aria-label="Manual checkpoint label"
+            className="rev-checkpoint-label"
+            maxLength={80}
+            value={checkpointLabel}
+            disabled={actionPending || loading}
+            onChange={(event) => setCheckpointLabel(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && checkpointLabel.trim()) {
+                event.preventDefault();
+                void handleSaveCheckpoint();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="button button-primary anime-cta-chamfer rev-checkpoint-save"
+            disabled={
+              actionPending ||
+              loading ||
+              !checkpointLabel.trim() ||
+              dirtyCount > 0 ||
+              inlineDirty
+            }
+            title={
+              dirtyCount > 0 || inlineDirty
+                ? "Save open editor and diff edits before checkpointing disk."
+                : "Save complete workspace checkpoint."
+            }
+            onClick={() => void handleSaveCheckpoint()}
+          >
+            Save manual
+          </button>
+          {(snapshot?.checkpoints ?? []).find(
+            (checkpoint) =>
+              checkpoint.id === selectedCheckpointId &&
+              checkpoint.kind === "manual",
+          ) && (
+            <button
+              type="button"
+              className="rev-mini-btn is-danger"
+              disabled={actionPending}
+              onClick={() => setPendingCheckpointDelete(true)}
+              title="Delete selected manual checkpoint"
+            >
+              Delete
+            </button>
+          )}
+        </section>
+      )}
       {error && (
         <p className="inline-error" role="alert">
           {error}
@@ -2293,6 +2464,9 @@ export function WorkspaceReviewScreen({
           impactReport={impactReport}
           activeFileImpact={activeFileImpact}
           isArchiveMode={isArchiveMode}
+          isCheckpointScope={
+            scopeMode === "last_review" && Boolean(selectedCheckpointId)
+          }
           selectedPaths={selectedPaths}
           fileComments={fileComments}
           unresolvedCount={unresolvedCount}
@@ -2413,6 +2587,61 @@ export function WorkspaceReviewScreen({
               onClick={() => void confirmPendingRevert()}
             >
               {actionPending ? "Reverting…" : "Revert"}
+            </button>
+          </footer>
+        </div>
+      </dialog>
+      <dialog
+        ref={checkpointDeleteDialogRef}
+        className="anime-modal close-window-modal"
+        aria-labelledby="checkpoint-delete-title"
+        onCancel={(event) => {
+          if (actionPending) {
+            event.preventDefault();
+            return;
+          }
+          setPendingCheckpointDelete(false);
+        }}
+      >
+        <div className="anime-modal-frame is-warning">
+          <header className="anime-modal-head">
+            <span className="anime-modal-code is-warning">
+              REVIEW // CHECKPOINT
+            </span>
+            <button
+              type="button"
+              className="anime-modal-close"
+              aria-label="Cancel checkpoint deletion"
+              onClick={() => setPendingCheckpointDelete(false)}
+            >
+              ×
+            </button>
+          </header>
+          <div className="close-window-body">
+            <h1 id="checkpoint-delete-title" className="close-window-title">
+              Delete manual checkpoint?
+            </h1>
+            <p className="close-window-desc">
+              This removes only selected manual checkpoint. Automatic
+              checkpoints and workspace files stay unchanged.
+            </p>
+          </div>
+          <footer className="close-window-actions">
+            <button
+              type="button"
+              className="button button-quiet"
+              onClick={() => setPendingCheckpointDelete(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="button anime-btn-danger anime-cta-chamfer"
+              autoFocus
+              disabled={actionPending}
+              onClick={() => void handleDeleteCheckpoint()}
+            >
+              Delete checkpoint
             </button>
           </footer>
         </div>

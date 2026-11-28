@@ -299,6 +299,89 @@
   gap: 6px;
 }
 
+.rev-checkpoint-strip {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--cyan);
+  background: color-mix(in srgb, var(--shell) 92%, var(--cyan));
+  color: var(--text-secondary);
+  font: 10px/1.2 var(--mono);
+}
+
+.rev-checkpoint-kicker {
+  flex: 0 0 auto;
+  color: var(--cyan);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.rev-checkpoint-select-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 180px;
+}
+
+.rev-checkpoint-select-label > span {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.rev-checkpoint-select-label select,
+.rev-checkpoint-label {
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--text);
+  font: 10px/1 var(--mono);
+}
+
+.rev-checkpoint-select-label select {
+  width: min(310px, 24vw);
+}
+
+.rev-checkpoint-label {
+  width: 140px;
+}
+
+.rev-checkpoint-summary {
+  flex: 1 1 auto;
+  min-width: 120px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.rev-checkpoint-save {
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 9px;
+}
+
+.rev-mini-btn.is-danger {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 35%, var(--border));
+}
+
+@media (max-width: 1100px) {
+  .rev-checkpoint-strip {
+    flex-wrap: wrap;
+  }
+
+  .rev-checkpoint-summary {
+    flex-basis: 100%;
+    order: 2;
+  }
+}
+
 .rev-compact-btn {
   min-height: 26px;
   padding: 0 8px;

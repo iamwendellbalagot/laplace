@@ -44,6 +44,7 @@ export function ReviewInspectorDock({
   impactReport,
   activeFileImpact,
   isArchiveMode,
+  isCheckpointScope,
   selectedPaths,
   fileComments,
   unresolvedCount,
@@ -99,6 +100,7 @@ export function ReviewInspectorDock({
   impactReport?: WorkspaceImpactReport;
   activeFileImpact?: ImpactFileAnalysis;
   isArchiveMode: boolean;
+  isCheckpointScope: boolean;
   selectedPaths: string[];
   fileComments: ReviewComment[];
   unresolvedCount: number;
@@ -930,6 +932,12 @@ export function ReviewInspectorDock({
             <p className="rev-muted-copy">
               Historical archive inspection is read-only. Switch to{" "}
               <strong>01 Working Tree</strong> to edit, revert, or commit.
+            </p>
+          ) : isCheckpointScope ? (
+            <p className="rev-muted-copy">
+              Checkpoint comparison is read-only for commits. Switch to{" "}
+              <strong>01 Working Tree</strong> to select and commit HEAD
+              changes.
             </p>
           ) : (
             <>

@@ -32,7 +32,6 @@ export function ReviewHeaderBar({
   latestQualityStale,
   onSelectScope,
   onClearCompare,
-  onSaveCheckpoint,
   onRunDiffLens,
   onCancelDiffLens,
   onCopySummary,
@@ -54,7 +53,6 @@ export function ReviewHeaderBar({
   executions?: ExecutionRecord[];
   onSelectScope: (next: ReviewScopeMode) => void;
   onClearCompare: () => void;
-  onSaveCheckpoint: () => void;
   onRunDiffLens: () => void;
   onCancelDiffLens: () => void;
   onCopySummary: () => void;
@@ -136,13 +134,18 @@ export function ReviewHeaderBar({
               </span>
             )}
           </button>
-          {snapshot?.lastCheckpointDigest && (
+          {snapshot?.checkpoints?.length ? (
             <button
               type="button"
               role="tab"
               aria-selected={scopeMode === "last_review"}
               className={`rev-scope-tab${scopeMode === "last_review" ? " is-active" : ""}`}
-              title={snapshot.lastCheckpointLabel ?? "Since last checkpoint"}
+              title={
+                snapshot.checkpoints.find(
+                  (checkpoint) =>
+                    checkpoint.id === snapshot.selectedCheckpointId,
+                )?.label ?? "Since checkpoint"
+              }
               onClick={() => onSelectScope("last_review")}
             >
               <span className="rev-scope-code">02</span>
@@ -151,7 +154,7 @@ export function ReviewHeaderBar({
                 {snapshot.changedSinceCheckpoint.length}
               </span>
             </button>
-          )}
+          ) : null}
           <button
             type="button"
             role="tab"
@@ -184,15 +187,6 @@ export function ReviewHeaderBar({
               {latestQualityStale ? "*" : ""} ↗
             </button>
           )}
-          <button
-            type="button"
-            className="button button-quiet rev-compact-btn"
-            disabled={actionPending || loading || isArchive}
-            title="Save working-tree checkpoint for incremental review"
-            onClick={onSaveCheckpoint}
-          >
-            Checkpoint
-          </button>
           {lensRunning ? (
             <button
               type="button"

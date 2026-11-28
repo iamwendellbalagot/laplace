@@ -459,7 +459,20 @@ export interface WorkspaceReviewSnapshot {
   lastCheckpointLabel: string | null;
   lastCheckpointAt: number | null;
   changedSinceCheckpoint: string[];
+  checkpoints?: WorkspaceCheckpointInfo[];
+  selectedCheckpointId?: string | null;
   lastCommitSha: string | null;
+}
+
+export interface WorkspaceCheckpointInfo {
+  id: string;
+  label: string;
+  kind: "manual" | "automatic" | string;
+  baseHead: string;
+  sourceDigest: string;
+  fileCount: number;
+  payloadBytes: number;
+  createdAt: number;
 }
 
 export type ImpactRole =
