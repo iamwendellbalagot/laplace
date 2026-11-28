@@ -1141,6 +1141,111 @@ async fn untrust_workspace(
 }
 
 #[tauri::command]
+async fn get_rook_auto_approve(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DomainDatabase>,
+    request: GitRequest,
+) -> Result<bool, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_trust_request",
+            "The auto-approve request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let Ok(canonical) = fs::canonicalize(&request.project_id) else {
+        return Ok(false);
+    };
+    let pool = open_domain_database(&app, &db).await?;
+    let auto_approve: Option<i64> = sqlx::query_scalar(
+        "SELECT rook_auto_approve FROM trusted_workspaces WHERE project_id = ?",
+    )
+    .bind(canonical.to_string_lossy().as_ref())
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    Ok(auto_approve.unwrap_or(0) == 1)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetRookAutoApproveRequest {
+    pub schema_version: u16,
+    pub operation_id: String,
+    pub project_id: String,
+    pub enabled: bool,
+}
+
+#[tauri::command]
+async fn set_rook_auto_approve(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DomainDatabase>,
+    processes: tauri::State<'_, RookProcesses>,
+    request: SetRookAutoApproveRequest,
+) -> Result<bool, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_trust_request",
+            "The auto-approve request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let canonical = fs::canonicalize(&request.project_id).map_err(|_| {
+        terminal_error(
+            "workspace_unavailable",
+            "The workspace is no longer available.",
+            &request.operation_id,
+        )
+    })?;
+    if !canonical.is_dir() {
+        return Err(terminal_error(
+            "workspace_not_directory",
+            "Select a project folder.",
+            &request.operation_id,
+        ));
+    }
+    let pool = open_domain_database(&app, &db).await?;
+    let row: Option<String> = sqlx::query_scalar(
+        "SELECT project_id FROM trusted_workspaces WHERE project_id = ?",
+    )
+    .bind(canonical.to_string_lossy().as_ref())
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "trust_read_failed",
+            "Workspace trust check failed.",
+            &request.operation_id,
+        )
+    })?;
+    if row.is_none() {
+        return Err(terminal_error(
+            "workspace_not_trusted",
+            "Trust this workspace before enabling auto-approve.",
+            &request.operation_id,
+        ));
+    }
+    sqlx::query("UPDATE trusted_workspaces SET rook_auto_approve = ? WHERE project_id = ?")
+        .bind(if request.enabled { 1i64 } else { 0i64 })
+        .bind(canonical.to_string_lossy().as_ref())
+        .execute(&pool)
+        .await
+        .map_err(|_| {
+            terminal_error(
+                "trust_persist_failed",
+                "Auto-approve state could not be saved.",
+                &request.operation_id,
+            )
+        })?;
+
+    rook_service::forward_set_auto_approve_if_active(&processes, &canonical, request.enabled);
+
+    Ok(request.enabled)
+}
+
+#[tauri::command]
 async fn write_terminal(
     sessions: tauri::State<'_, TerminalSessions>,
     request: TerminalRequest,
@@ -1713,6 +1818,8 @@ pub fn run() {
             security::download_security_database,
             trust_workspace,
             untrust_workspace,
+            get_rook_auto_approve,
+            set_rook_auto_approve,
             list_changes,
             create_change,
             update_change,
@@ -2137,6 +2244,7 @@ mod rook_start_tests {
             Path::new("/tmp/laplace-test-rook-sessions"),
             &runtime,
             RookMode::Ask,
+            false,
             "rook-test-op",
         )
         .unwrap_err();
@@ -2299,6 +2407,7 @@ mod rook_start_tests {
                 isolated_review: false,
                 mode: RookMode::Build,
                 active_run: Arc::clone(&active_run),
+                stderr_buffer: Arc::new(Mutex::new(Vec::new())),
             })),
         );
         assert!(processes.has_active_build(&workspace));

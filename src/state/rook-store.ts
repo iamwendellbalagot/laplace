@@ -112,6 +112,10 @@ interface RookStoreState {
   cancelling: boolean;
   queuedSteering: QueuedSteering | null;
   permissionPending: boolean;
+  autoApprove: boolean;
+  contextUsage: { tokens?: number | null; contextWindow?: number; percent?: number } | null;
+  thinkingLevel: string;
+  taskReceipt: string | null;
   modelPickerRequestNonce: number;
 
   setSession: (session?: string) => void;
@@ -169,6 +173,10 @@ interface RookStoreState {
   setCancelling: (cancelling: boolean) => void;
   setQueuedSteering: (queued: QueuedSteering | null) => void;
   setPermissionPending: (pending: boolean) => void;
+  setAutoApprove: (enabled: boolean) => void;
+  setContextUsage: (usage: { tokens?: number | null; contextWindow?: number; percent?: number } | null) => void;
+  setThinkingLevel: (level: string) => void;
+  setTaskReceipt: (receipt: string | null) => void;
   requestOpenModelPicker: () => void;
   resetForProjectSwitch: (draft: string) => void;
 }
@@ -198,6 +206,10 @@ export const useRookStore = create<RookStoreState>((set) => ({
   cancelling: false,
   queuedSteering: null,
   permissionPending: false,
+  autoApprove: false,
+  contextUsage: null,
+  thinkingLevel: "off",
+  taskReceipt: null,
   modelPickerRequestNonce: 0,
 
   setSession: (session) => set({ session }),
@@ -267,6 +279,10 @@ export const useRookStore = create<RookStoreState>((set) => ({
   setCancelling: (cancelling) => set({ cancelling }),
   setQueuedSteering: (queuedSteering) => set({ queuedSteering }),
   setPermissionPending: (permissionPending) => set({ permissionPending }),
+  setAutoApprove: (autoApprove) => set({ autoApprove }),
+  setContextUsage: (contextUsage) => set({ contextUsage }),
+  setThinkingLevel: (thinkingLevel) => set({ thinkingLevel }),
+  setTaskReceipt: (taskReceipt) => set({ taskReceipt }),
   requestOpenModelPicker: () =>
     set((state) => ({
       modelPickerRequestNonce: state.modelPickerRequestNonce + 1,
@@ -293,6 +309,10 @@ export const useRookStore = create<RookStoreState>((set) => ({
       cancelling: false,
       queuedSteering: null,
       permissionPending: false,
+      autoApprove: false,
+      contextUsage: null,
+      thinkingLevel: "off",
+      taskReceipt: null,
       pendingPlanTurn: null,
       buildTarget: "direct",
       activeWorktree: null,

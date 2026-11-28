@@ -176,7 +176,15 @@ export function RookPanel({
   );
   const setPendingPlanTurn = useRookStore((s) => s.setPendingPlanTurn);
   const setWorktreeSnapshot = useRookStore((s) => s.setWorktreeSnapshot);
+  const autoApprove = useRookStore((s) => s.autoApprove);
+  const setAutoApprove = useRookStore((s) => s.setAutoApprove);
+  const contextUsage = useRookStore((s) => s.contextUsage);
+  const thinkingLevel = useRookStore((s) => s.thinkingLevel);
+  const setThinkingLevel = useRookStore((s) => s.setThinkingLevel);
+  const taskReceipt = useRookStore((s) => s.taskReceipt);
+  const setTaskReceipt = useRookStore((s) => s.setTaskReceipt);
 
+  const [autoApproveConfirmOpen, setAutoApproveConfirmOpen] = useState(false);
   const [worktreeCompareOpen, setWorktreeCompareOpen] = useState(false);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
   const [selectedComparePath, setSelectedComparePath] = useState<string>();
@@ -362,24 +370,24 @@ export function RookPanel({
     }
     const serializedContext = serializeRookContextChips(rookContextChips);
     if (runId && steeringMode) {
-      setQueuedSteering({
-        text,
-        mode: steeringMode,
-        context: serializedContext,
-      });
-      setPrompt("");
-      clearContextChips();
-      setError(undefined);
-      if (steeringMode === "steer") {
-        setCancelling(true);
-        void service.cancelRookAsk(session, runId).catch((failure) => {
-          setCancelling(false);
-          setError(
-            errorMessage(failure, "Could not stop current run to steer."),
-          );
-        });
+      if (session) {
+        setPrompt("");
+        clearContextChips();
+        setError(undefined);
+        void service
+          .promptRookAsk(
+            session,
+            text,
+            serializedContext,
+            steeringMode === "steer" ? "steer" : "follow_up",
+          )
+          .catch((failure) => {
+            setError(
+              errorMessage(failure, "Could not send steering instruction."),
+            );
+          });
+        return;
       }
-      return;
     }
     setPrompt("");
     clearContextChips();
@@ -418,6 +426,44 @@ export function RookPanel({
       setExecutions((items) => [execution, ...items]);
     } catch (failure) {
       setError(errorMessage(failure, "Verification check could not start."));
+    }
+  }
+
+  async function handleToggleAutoApprove() {
+    if (!activeProject) return;
+    if (!autoApprove) {
+      setAutoApproveConfirmOpen(true);
+    } else {
+      try {
+        await service.setRookAutoApprove(activeProject.id, false);
+        setAutoApprove(false);
+      } catch (failure) {
+        setError(errorMessage(failure, "Could not disable auto-approve."));
+      }
+    }
+  }
+
+  async function confirmEnableAutoApprove() {
+    if (!activeProject) return;
+    try {
+      await service.setRookAutoApprove(activeProject.id, true);
+      setAutoApprove(true);
+      setAutoApproveConfirmOpen(false);
+    } catch (failure) {
+      setError(errorMessage(failure, "Could not enable auto-approve."));
+    }
+  }
+
+  async function cycleThinkingLevel() {
+    if (!session) return;
+    const levels = ["off", "low", "medium", "high"];
+    const nextIdx = (levels.indexOf(thinkingLevel) + 1) % levels.length;
+    const nextLevel = levels[nextIdx]!;
+    try {
+      await service.setRookThinkingLevel?.(session, nextLevel);
+      setThinkingLevel(nextLevel);
+    } catch (failure) {
+      setError(errorMessage(failure, "Could not change thinking level."));
     }
   }
 
@@ -1218,6 +1264,34 @@ export function RookPanel({
           />
         )}
 
+        {taskReceipt && (
+          <section
+            className="permission-card rook-task-receipt-card"
+            aria-label="Task Receipt"
+          >
+            <div className="permission-card-header">
+              <strong>[TASK RECEIPT // SUMMARY]</strong>
+              <button
+                type="button"
+                className="button button-quiet"
+                onClick={() => setTaskReceipt(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+            <pre
+              className="permission-card-code"
+              style={{
+                whiteSpace: "pre-wrap",
+                maxHeight: "180px",
+                overflowY: "auto",
+              }}
+            >
+              {taskReceipt}
+            </pre>
+          </section>
+        )}
+
         <div className="rook-composer-dock-wrap">
           {!providerControlsAvailable && session && (
             <p className="rook-version-note" role="status">
@@ -1397,6 +1471,44 @@ export function RookPanel({
                   >
                     Plan first
                   </button>
+                )}
+
+                {rookMode === "build" && workspaceTrusted && (
+                  <button
+                    type="button"
+                    aria-pressed={autoApprove}
+                    className={`rook-plan-pill${autoApprove ? " is-active" : ""}`}
+                    title={
+                      autoApprove
+                        ? "Auto-approve active for non-destructive commands. Destructive actions and sensitive files remain protected."
+                        : "Enable auto-approve for non-destructive build commands"
+                    }
+                    disabled={Boolean(runId)}
+                    onClick={handleToggleAutoApprove}
+                  >
+                    {autoApprove ? "[AUTO-APPROVE]" : "Auto-approve"}
+                  </button>
+                )}
+
+                {thinkingLevel && (
+                  <button
+                    type="button"
+                    className="rook-plan-pill"
+                    title={`Thinking depth: ${thinkingLevel}. Click to cycle.`}
+                    disabled={Boolean(runId)}
+                    onClick={cycleThinkingLevel}
+                  >
+                    THINK: {thinkingLevel.toUpperCase()}
+                  </button>
+                )}
+
+                {contextUsage && contextUsage.percent !== undefined && (
+                  <span
+                    className="rook-context-meter"
+                    title={`Context usage: ${contextUsage.tokens ?? 0} tokens (${contextUsage.percent}%)`}
+                  >
+                    CTX: {contextUsage.percent}%
+                  </span>
                 )}
 
                 {rookMode === "build" &&
@@ -2152,6 +2264,56 @@ export function RookPanel({
           </Dialog.Portal>
         </Dialog.Root>
       )}
+
+      <Dialog.Root
+        open={autoApproveConfirmOpen}
+        onOpenChange={setAutoApproveConfirmOpen}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="palette-overlay" />
+          <Dialog.Content className="anime-modal rook-auto-approve-modal">
+            <div className="anime-modal-frame">
+              <header className="anime-modal-header">
+                <span className="eyebrow">ROOK BUILD // SAFETY PROTOCOL</span>
+                <Dialog.Title className="anime-modal-title">
+                  Enable Auto-Approve Mode?
+                </Dialog.Title>
+              </header>
+              <div className="anime-modal-body">
+                <p>
+                  Auto-approve allows Rook Build to execute safe read-only operations,
+                  package builds, typechecks, tests, and workspace file modifications
+                  without prompting for individual permissions.
+                </p>
+                <div className="anime-modal-callout alert-warning" style={{ marginTop: "12px", border: "1px solid var(--border)", padding: "10px", background: "var(--surface-hover)" }}>
+                  <strong style={{ display: "block", marginBottom: "6px" }}>NON-BYPASSABLE SAFETY FLOOR ACTIVE:</strong>
+                  <ul style={{ margin: "0", paddingLeft: "18px", fontSize: "12px", lineHeight: "1.5" }}>
+                    <li>Destructive commands (<code>git reset --hard</code>, <code>git restore</code>, <code>rm -rf</code>, <code>git push -f</code>) always require explicit approval.</li>
+                    <li>Sensitive credentials (<code>.env</code>, keys, SSH credentials) cannot be auto-approved.</li>
+                    <li>External writes outside the project root always prompt.</li>
+                  </ul>
+                </div>
+              </div>
+              <footer className="anime-modal-footer" style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "16px" }}>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() => setAutoApproveConfirmOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="button button-primary"
+                  onClick={() => void confirmEnableAutoApprove()}
+                >
+                  Enable Auto-Approve
+                </button>
+              </footer>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </section>
   );
 }

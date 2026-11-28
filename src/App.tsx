@@ -1308,6 +1308,18 @@ export function App({ service, browserPreview = false }: AppProps) {
       store.setError(undefined);
       store.setSessionStorage(result.hostSessionStorage === true);
       store.setSessions(result.sessions ?? []);
+      if (result.capabilities.autoApprove !== undefined) {
+        store.setAutoApprove(result.capabilities.autoApprove === true);
+      } else {
+        void service
+          .getRookAutoApprove(project.id)
+          .then((auto) => store.setAutoApprove(auto))
+          .catch(() => undefined);
+      }
+      if (result.capabilities.thinking) {
+        const thinking = result.capabilities.thinking as { current?: string };
+        if (thinking.current) store.setThinkingLevel(thinking.current);
+      }
       store.setActiveSessionId(result.activeSessionId);
       store.setSession(id);
     } catch (failure) {
@@ -2015,6 +2027,19 @@ export function App({ service, browserPreview = false }: AppProps) {
           typeof agentEvent.message === "string"
         ) {
           store.setError(agentEvent.message);
+        } else if (agentEvent?.type === "context_usage" && agentEvent.usage) {
+          store.setContextUsage(
+            agentEvent.usage as {
+              tokens?: number | null;
+              contextWindow?: number;
+              percent?: number;
+            },
+          );
+        } else if (
+          agentEvent?.type === "task_receipt" &&
+          typeof agentEvent.text === "string"
+        ) {
+          store.setTaskReceipt(agentEvent.text);
         } else if (agentEvent?.type === "run_settled") {
           const wasCancelled = agentEvent.aborted === true || store.cancelling;
           store.setCancelling(false);

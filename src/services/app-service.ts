@@ -272,6 +272,8 @@ export interface AppService {
   getWorkspaceTrust(projectId: string): Promise<boolean>;
   trustWorkspace(projectId: string): Promise<void>;
   untrustWorkspace(projectId: string): Promise<void>;
+  getRookAutoApprove(projectId: string): Promise<boolean>;
+  setRookAutoApprove(projectId: string, enabled: boolean): Promise<boolean>;
   listChanges(projectId: string): Promise<ChangeRecord[]>;
   createChange(projectId: string, objective: string): Promise<ChangeRecord>;
   updateChange(
@@ -486,7 +488,16 @@ export interface AppService {
     sessionId: string,
     text: string,
     context?: string,
+    disposition?: "normal" | "steer" | "follow_up",
   ): Promise<void>;
+  compactRookSession?(
+    sessionId: string,
+    customInstructions?: string,
+  ): Promise<Record<string, unknown>>;
+  setRookThinkingLevel?(
+    sessionId: string,
+    level: string,
+  ): Promise<Record<string, unknown>>;
   listenRook(listener: (event: RookEvent) => void): Promise<UnlistenFn>;
   stopRookAsk(sessionId: string): Promise<void>;
   cancelRookAsk(sessionId: string, runId: string): Promise<void>;
@@ -872,6 +883,32 @@ export class TauriAppService implements AppService {
     await invoke("untrust_workspace", {
       request: this.workspaceRequest(projectId),
     });
+  }
+
+  async getRookAutoApprove(projectId: string): Promise<boolean> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<boolean>("get_rook_auto_approve", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async setRookAutoApprove(
+    projectId: string,
+    enabled: boolean,
+  ): Promise<boolean> {
+    const request = {
+      schemaVersion: IPC_SCHEMA_VERSION,
+      operationId: crypto.randomUUID(),
+      projectId,
+      enabled,
+    };
+    try {
+      return await invoke<boolean>("set_rook_auto_approve", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
   }
 
   async listChanges(projectId: string): Promise<ChangeRecord[]> {
@@ -1659,6 +1696,7 @@ export class TauriAppService implements AppService {
     sessionId: string,
     text: string,
     context?: string,
+    disposition?: "normal" | "steer" | "follow_up",
   ): Promise<void> {
     await invoke("prompt_rook_ask", {
       request: {
@@ -1667,6 +1705,37 @@ export class TauriAppService implements AppService {
         sessionId,
         text,
         ...(context ? { context } : {}),
+        ...(disposition ? { disposition } : {}),
+      },
+    });
+  }
+
+  async compactRookSession(
+    sessionId: string,
+    customInstructions?: string,
+  ): Promise<Record<string, unknown>> {
+    return invoke("rook_provider_request", {
+      request: {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        operationId: crypto.randomUUID(),
+        sessionId,
+        method: "session/compact",
+        params: customInstructions ? { customInstructions } : {},
+      },
+    });
+  }
+
+  async setRookThinkingLevel(
+    sessionId: string,
+    level: string,
+  ): Promise<Record<string, unknown>> {
+    return invoke("rook_provider_request", {
+      request: {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        operationId: crypto.randomUUID(),
+        sessionId,
+        method: "model/thinking",
+        params: { level },
       },
     });
   }

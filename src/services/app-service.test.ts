@@ -822,6 +822,8 @@ describe("TauriAppService", () => {
         relativePath: "src/app.ts",
         changeId: "ch-1",
         baseline: "last_review",
+        baseRef: null,
+        headRef: null,
       },
     });
     expect(mocks.invoke).toHaveBeenNthCalledWith(5, "prompt_rook_ask", {
@@ -1344,5 +1346,68 @@ describe("TauriAppService", () => {
         },
       },
     );
+  });
+
+  it("handles Rook auto-approve persistence, session compaction, thinking level, and prompt steering", async () => {
+    const service = new TauriAppService();
+    mocks.invoke
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ level: "high" })
+      .mockResolvedValueOnce(undefined);
+
+    const autoApprove = await service.getRookAutoApprove("/work/project");
+    expect(autoApprove).toBe(true);
+
+    const updated = await service.setRookAutoApprove("/work/project", true);
+    expect(updated).toBe(true);
+
+    await service.compactRookSession("s-1", "Summarize core findings");
+    await service.setRookThinkingLevel("s-1", "high");
+    await service.promptRookAsk("s-1", "Focus on tests", undefined, "steer");
+
+    expect(mocks.invoke).toHaveBeenNthCalledWith(1, "get_rook_auto_approve", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(2, "set_rook_auto_approve", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+        enabled: true,
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(3, "rook_provider_request", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        sessionId: "s-1",
+        method: "session/compact",
+        params: { customInstructions: "Summarize core findings" },
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(4, "rook_provider_request", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        sessionId: "s-1",
+        method: "model/thinking",
+        params: { level: "high" },
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(5, "prompt_rook_ask", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        sessionId: "s-1",
+        text: "Focus on tests",
+        disposition: "steer",
+      },
+    });
   });
 });

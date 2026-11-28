@@ -838,6 +838,10 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
     getRookSessionHistory: vi.fn(async () => []),
     cancelRookAsk: vi.fn(async () => undefined),
     respondRookPermission: vi.fn(async () => undefined),
+    getRookAutoApprove: vi.fn(async () => false),
+    setRookAutoApprove: vi.fn(async () => true),
+    compactRookSession: vi.fn(async () => ({})),
+    setRookThinkingLevel: vi.fn(async () => ({})),
     runCheck: vi.fn(
       async (_projectId: string, program: string, args: string[]) => ({
         id: "execution-test",
