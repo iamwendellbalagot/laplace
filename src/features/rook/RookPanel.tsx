@@ -1493,22 +1493,13 @@ export function RookPanel({
                 {thinkingLevel && (
                   <button
                     type="button"
-                    className="rook-plan-pill"
+                    className={`rook-plan-pill${thinkingLevel !== "off" ? " is-active" : ""}`}
                     title={`Thinking depth: ${thinkingLevel}. Click to cycle.`}
                     disabled={Boolean(runId)}
                     onClick={cycleThinkingLevel}
                   >
                     THINK: {thinkingLevel.toUpperCase()}
                   </button>
-                )}
-
-                {contextUsage && contextUsage.percent !== undefined && (
-                  <span
-                    className="rook-context-meter"
-                    title={`Context usage: ${(contextUsage.tokens ?? 0).toLocaleString()} tokens (${contextUsage.percent.toFixed(1)}% of ${(contextUsage.contextWindow ?? 0).toLocaleString()} window)`}
-                  >
-                    CTX: {Math.round(contextUsage.percent)}%
-                  </span>
                 )}
 
                 {rookMode === "build" &&
@@ -2039,18 +2030,40 @@ export function RookPanel({
           </form>
 
           <div className="rook-composer-footer">
-            <span
-              className="rook-sandbox-meta"
-              title={
-                rookMode === "build"
+            <div className="rook-footer-left">
+              <span
+                className="rook-sandbox-meta"
+                title={
+                  rookMode === "build"
+                    ? sandboxSummary(rookSandbox)
+                    : "Read-only Ask mode"
+                }
+              >
+                {rookMode === "build"
                   ? sandboxSummary(rookSandbox)
-                  : "Read-only Ask mode"
-              }
-            >
-              {rookMode === "build"
-                ? sandboxSummary(rookSandbox)
-                : "Read-only · cites workspace"}
-            </span>
+                  : "Read-only · cites workspace"}
+              </span>
+
+              {contextUsage && contextUsage.percent !== undefined && (
+                <span
+                  className="rook-context-gauge"
+                  title={`Context memory: ${(contextUsage.tokens ?? 0).toLocaleString()} / ${(contextUsage.contextWindow ?? 0).toLocaleString()} tokens (${contextUsage.percent.toFixed(1)}%)`}
+                >
+                  <span className="rook-context-gauge-label">CTX</span>
+                  <span className="rook-context-gauge-track" aria-hidden="true">
+                    <span
+                      className={`rook-context-gauge-fill${contextUsage.percent >= 85 ? " is-critical" : contextUsage.percent >= 70 ? " is-warn" : ""}`}
+                      style={{
+                        width: `${Math.min(100, Math.max(3, contextUsage.percent))}%`,
+                      }}
+                    />
+                  </span>
+                  <span className="rook-context-gauge-val">
+                    {Math.round(contextUsage.percent)}%
+                  </span>
+                </span>
+              )}
+            </div>
             <div className="rook-footer-right">
               {rookMode === "build" && workspaceTrusted && (
                 <label

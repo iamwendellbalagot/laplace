@@ -7181,6 +7181,62 @@ kbd,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.rook-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  flex: 1 1 auto;
+}
+.rook-context-gauge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--shell) 60%, transparent);
+  font: 500 10px/1 var(--mono);
+  color: var(--muted);
+  user-select: none;
+  cursor: default;
+}
+.rook-context-gauge-label {
+  font-size: 8.5px;
+  font-weight: 700;
+  color: var(--dim);
+  letter-spacing: 0.5px;
+}
+.rook-context-gauge-track {
+  display: inline-block;
+  width: 28px;
+  height: 4px;
+  background: color-mix(in srgb, var(--border) 60%, var(--surface));
+  border-radius: 1px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+.rook-context-gauge-fill {
+  display: block;
+  height: 100%;
+  background: var(--cyan);
+  border-radius: 1px;
+  transition: width 0.2s ease;
+}
+.rook-context-gauge-fill.is-warn {
+  background: var(--amber);
+}
+.rook-context-gauge-fill.is-critical {
+  background: var(--red);
+}
+.rook-context-gauge-val {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-dim, var(--muted));
+  min-width: 22px;
+}
 .rook-shortcut-hint {
   flex: 0 0 auto;
   color: var(--dim);
