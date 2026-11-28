@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Redesigned Rook Dock Prompt Box and Control Layout for Scannability and UX (`src/features/rook/RookPanel.tsx`, `src/styles.css`):
+  - **Structured Two-Row Control Deck**: Separated behavioral execution toggles (`Plan first`, `Auto-approve`, `Auto-verify`, `Think: Off/Low/Med/High`, `Direct / Worktree`) into `.rook-composer-options` above a single uncrowded primary action bar (`.rook-composer-toolbar`) holding `Ask | Build`, full-flex truncated Model picker (`◇ Model ⌄`), and anchored `28px` Submit/Run actions.
+  - **Calm LED Indicator Chips**: Replaced all-caps bracketed `[AUTO-APPROVE]` and `THINK: OFF` strings with crisp `26px` `.rook-option-chip` pills bearing 6px phosphor LED dots (`.rook-option-dot`) styled via `aria-pressed="true"` for width-stable, scannable active states (`--brass`, `--green`, `--cyan`).
+  - **Generous Input & Clean Footer**: Expanded docked prompt box padding (`10px 12px`), `48px` minimum textarea height with `field-sizing: content`, readable `12.5px var(--sans)` prose styling, `:focus-visible` outlines, and moved `Auto-verify` out of the cramped footer so sandbox status + `CTX` phosphor micro-gauge read cleanly.
+  - Verified with `npx prettier --write`, `npx tsc --noEmit`, `npx vite build` (1431 modules), `npx vitest run src/services/app-service.test.ts src/features/rook/rook-markdown.test.ts` (2 files, 40 passed), and `git diff --check`. UI/native tests not run per `AGENTS.md`.
+
 - Completed: Redesigned Rook Context Memory Gauge to Laplace 1990s Anime Technical Console Aesthetic (`src/features/rook/RookPanel.tsx`, `src/styles.css`):
   - **Relocated from Toolbar to Telemetry Footer**: Removed the awkward inert `CTX:` span from `.rook-composer-controls` (which cluttered interactive buttons like `Plan first`, `Auto-approve`, `THINK`, and `Direct/Worktree`). Moved it to `.rook-composer-footer` alongside the sandbox status plate.
   - **1990s Anime Technical Console Micro-Gauge**: Styled `.rook-context-gauge` with crisp 1px borders, subtle phosphor fill meter (`.rook-context-gauge-track` and `.rook-context-gauge-fill` transitioning dynamically from cyan to amber at 70% and red at 85%), rounded percentage badge, and detailed hover tooltip (`tokens / window`).

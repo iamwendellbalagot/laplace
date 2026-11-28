@@ -1433,43 +1433,23 @@ export function RookPanel({
               />
             </div>
 
-            <div className="rook-composer-toolbar">
-              <div className="rook-composer-controls">
-                <div
-                  className="rook-mode-toggle"
-                  role="group"
-                  aria-label="Rook mode"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={rookMode === "ask"}
-                    className={rookMode === "ask" ? "is-active" : ""}
-                    disabled={rookPending || Boolean(runId)}
-                    onClick={() => onRookModeChange("ask")}
-                  >
-                    Ask
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={rookMode === "build"}
-                    className={rookMode === "build" ? "is-active" : ""}
-                    disabled={rookPending || Boolean(runId)}
-                    onClick={() => onRookModeChange("build")}
-                  >
-                    Build
-                  </button>
-                </div>
-
+            {(rookMode === "build" || Boolean(thinkingLevel)) && (
+              <div
+                className="rook-composer-options"
+                role="toolbar"
+                aria-label="Session execution options"
+              >
                 {rookMode === "build" && (
                   <button
                     type="button"
                     aria-pressed={planFirst}
-                    className={`rook-plan-pill${planFirst ? " is-active" : ""}`}
+                    className={`rook-option-chip${planFirst ? " is-active" : ""}`}
                     title="Inspect and present a plan before editing files"
                     disabled={Boolean(runId)}
                     onClick={() => setPlanFirst(!planFirst)}
                   >
-                    Plan first
+                    <span className="rook-option-dot" aria-hidden="true" />
+                    <span>Plan first</span>
                   </button>
                 )}
 
@@ -1477,7 +1457,7 @@ export function RookPanel({
                   <button
                     type="button"
                     aria-pressed={autoApprove}
-                    className={`rook-plan-pill${autoApprove ? " is-active" : ""}`}
+                    className={`rook-option-chip is-trust${autoApprove ? " is-active" : ""}`}
                     title={
                       autoApprove
                         ? "Auto-approve active for non-destructive commands. Destructive actions and sensitive files remain protected."
@@ -1486,19 +1466,44 @@ export function RookPanel({
                     disabled={Boolean(runId)}
                     onClick={handleToggleAutoApprove}
                   >
-                    {autoApprove ? "[AUTO-APPROVE]" : "Auto-approve"}
+                    <span className="rook-option-dot" aria-hidden="true" />
+                    <span>Auto-approve</span>
+                  </button>
+                )}
+
+                {rookMode === "build" && workspaceTrusted && (
+                  <button
+                    type="button"
+                    aria-pressed={autoVerifyAfterBuild}
+                    className={`rook-option-chip${autoVerifyAfterBuild ? " is-active" : ""}`}
+                    title="Automatically run the primary verify recipe after Build edits files"
+                    disabled={Boolean(runId)}
+                    onClick={() =>
+                      setAutoVerifyAfterBuild(!autoVerifyAfterBuild)
+                    }
+                  >
+                    <span className="rook-option-dot" aria-hidden="true" />
+                    <span>Auto-verify</span>
                   </button>
                 )}
 
                 {thinkingLevel && (
                   <button
                     type="button"
-                    className={`rook-plan-pill${thinkingLevel !== "off" ? " is-active" : ""}`}
+                    aria-pressed={thinkingLevel !== "off"}
+                    className={`rook-option-chip is-think${thinkingLevel !== "off" ? " is-active" : ""}`}
                     title={`Thinking depth: ${thinkingLevel}. Click to cycle.`}
                     disabled={Boolean(runId)}
                     onClick={cycleThinkingLevel}
                   >
-                    THINK: {thinkingLevel.toUpperCase()}
+                    <span className="rook-option-dot" aria-hidden="true" />
+                    <span>Think:</span>
+                    <span className="rook-option-value">
+                      {thinkingLevel === "medium"
+                        ? "Med"
+                        : thinkingLevel.charAt(0).toUpperCase() +
+                          thinkingLevel.slice(1)}
+                    </span>
                   </button>
                 )}
 
@@ -1534,6 +1539,35 @@ export function RookPanel({
                       </button>
                     </div>
                   )}
+              </div>
+            )}
+
+            <div className="rook-composer-toolbar">
+              <div className="rook-composer-controls">
+                <div
+                  className="rook-mode-toggle"
+                  role="group"
+                  aria-label="Rook mode"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={rookMode === "ask"}
+                    className={rookMode === "ask" ? "is-active" : ""}
+                    disabled={rookPending || Boolean(runId)}
+                    onClick={() => onRookModeChange("ask")}
+                  >
+                    Ask
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={rookMode === "build"}
+                    className={rookMode === "build" ? "is-active" : ""}
+                    disabled={rookPending || Boolean(runId)}
+                    onClick={() => onRookModeChange("build")}
+                  >
+                    Build
+                  </button>
+                </div>
 
                 {providerControlsAvailable && (
                   <Dialog.Root
@@ -1569,8 +1603,15 @@ export function RookPanel({
                         disabled={!session}
                         title={currentModel?.name ?? "Choose a model"}
                       >
-                        <span>{currentModel?.name ?? "Choose model"}</span>
-                        <span aria-hidden="true">⌄</span>
+                        <span className="rook-model-diamond" aria-hidden="true">
+                          ◇
+                        </span>
+                        <span className="rook-model-name">
+                          {currentModel?.name ?? "Choose model"}
+                        </span>
+                        <span className="rook-model-chevron" aria-hidden="true">
+                          ⌄
+                        </span>
                       </button>
                     </Dialog.Trigger>
                     <Dialog.Portal>
@@ -2065,22 +2106,7 @@ export function RookPanel({
               )}
             </div>
             <div className="rook-footer-right">
-              {rookMode === "build" && workspaceTrusted && (
-                <label
-                  className="rook-autoverify-toggle"
-                  title="Automatically run the primary verify recipe after Build edits files"
-                >
-                  <input
-                    type="checkbox"
-                    checked={autoVerifyAfterBuild}
-                    onChange={(event) =>
-                      setAutoVerifyAfterBuild(event.currentTarget.checked)
-                    }
-                  />
-                  <span>Auto-verify</span>
-                </label>
-              )}
-              <span className="rook-shortcut-hint">⇧↵ newline</span>
+              <span className="rook-shortcut-hint">↵ send · ⇧↵ newline</span>
             </div>
           </div>
         </div>
@@ -2294,20 +2320,56 @@ export function RookPanel({
               </header>
               <div className="anime-modal-body">
                 <p>
-                  Auto-approve allows Rook Build to execute safe read-only operations,
-                  package builds, typechecks, tests, and workspace file modifications
-                  without prompting for individual permissions.
+                  Auto-approve allows Rook Build to execute safe read-only
+                  operations, package builds, typechecks, tests, and workspace
+                  file modifications without prompting for individual
+                  permissions.
                 </p>
-                <div className="anime-modal-callout alert-warning" style={{ marginTop: "12px", border: "1px solid var(--border)", padding: "10px", background: "var(--surface-hover)" }}>
-                  <strong style={{ display: "block", marginBottom: "6px" }}>NON-BYPASSABLE SAFETY FLOOR ACTIVE:</strong>
-                  <ul style={{ margin: "0", paddingLeft: "18px", fontSize: "12px", lineHeight: "1.5" }}>
-                    <li>Destructive commands (<code>git reset --hard</code>, <code>git restore</code>, <code>rm -rf</code>, <code>git push -f</code>) always require explicit approval.</li>
-                    <li>Sensitive credentials (<code>.env</code>, keys, SSH credentials) cannot be auto-approved.</li>
-                    <li>External writes outside the project root always prompt.</li>
+                <div
+                  className="anime-modal-callout alert-warning"
+                  style={{
+                    marginTop: "12px",
+                    border: "1px solid var(--border)",
+                    padding: "10px",
+                    background: "var(--surface-hover)",
+                  }}
+                >
+                  <strong style={{ display: "block", marginBottom: "6px" }}>
+                    NON-BYPASSABLE SAFETY FLOOR ACTIVE:
+                  </strong>
+                  <ul
+                    style={{
+                      margin: "0",
+                      paddingLeft: "18px",
+                      fontSize: "12px",
+                      lineHeight: "1.5",
+                    }}
+                  >
+                    <li>
+                      Destructive commands (<code>git reset --hard</code>,{" "}
+                      <code>git restore</code>, <code>rm -rf</code>,{" "}
+                      <code>git push -f</code>) always require explicit
+                      approval.
+                    </li>
+                    <li>
+                      Sensitive credentials (<code>.env</code>, keys, SSH
+                      credentials) cannot be auto-approved.
+                    </li>
+                    <li>
+                      External writes outside the project root always prompt.
+                    </li>
                   </ul>
                 </div>
               </div>
-              <footer className="anime-modal-footer" style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "16px" }}>
+              <footer
+                className="anime-modal-footer"
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: "8px",
+                  marginTop: "16px",
+                }}
+              >
                 <button
                   type="button"
                   className="button button-quiet"
