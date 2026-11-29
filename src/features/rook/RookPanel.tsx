@@ -189,6 +189,8 @@ export function RookPanel({
   const [autoApproveConfirmOpen, setAutoApproveConfirmOpen] = useState(false);
   const [worktreeCompareOpen, setWorktreeCompareOpen] = useState(false);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
+  const [discardWorktreeConfirm, setDiscardWorktreeConfirm] = useState(false);
+  const [worktreeCompareError, setWorktreeCompareError] = useState<string>();
   const [selectedComparePath, setSelectedComparePath] = useState<string>();
 
   const [search, setSearch] = useState("");
@@ -988,7 +990,7 @@ export function RookPanel({
                   }
                 }}
               >
-                Compare
+                Review changes
               </button>
               {projectRecipes[0] && (
                 <button
@@ -2657,23 +2659,234 @@ export function RookPanel({
       {activeWorktree && (
         <Dialog.Root
           open={worktreeCompareOpen}
-          onOpenChange={setWorktreeCompareOpen}
+          onOpenChange={(open) => {
+            setWorktreeCompareOpen(open);
+            if (!open) {
+              setDiscardWorktreeConfirm(false);
+              setWorktreeCompareError(undefined);
+            }
+          }}
         >
-          <Dialog.Portal>
-            <Dialog.Overlay className="palette-overlay" />
-            <Dialog.Content className="rook-worktree-compare-dialog">
-              <header className="rook-worktree-compare-header">
-                <div>
-                  <Dialog.Title>
-                    Compare candidate worktree vs workspace
-                  </Dialog.Title>
-                  <Dialog.Description>
-                    Branch {activeWorktree.branch} ·{" "}
-                    {worktreeSnapshot?.files.length ?? 0} changed file
-                    {worktreeSnapshot?.files.length === 1 ? "" : "s"}
-                  </Dialog.Description>
-                </div>
-                <div className="rook-worktree-compare-actions">
+          <Dialog.Overlay className="palette-overlay" />
+          <Dialog.Content className="rook-worktree-compare-dialog">
+            <header className="rook-worktree-compare-header">
+              <div className="rook-worktree-compare-heading">
+                <span className="rook-worktree-compare-kicker">
+                  ROOK // CANDIDATE REVIEW
+                </span>
+                <Dialog.Title>Review worktree changes</Dialog.Title>
+                <Dialog.Description>
+                  Uncommitted candidate changes · {activeWorktree.branch}
+                </Dialog.Description>
+              </div>
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  className="rook-worktree-compare-close"
+                  aria-label="Close review"
+                >
+                  ×
+                </button>
+              </Dialog.Close>
+            </header>
+
+            <div className="rook-worktree-compare-summary" aria-live="polite">
+              <span>
+                <strong>{worktreeSnapshot?.files.length ?? 0}</strong> files
+                changed
+              </span>
+              <span className="is-added">
+                +
+                {worktreeSnapshot?.files.reduce(
+                  (total, file) =>
+                    total + (file.diff.match(/^\+(?!\+\+)/gm)?.length ?? 0),
+                  0,
+                ) ?? 0}
+              </span>
+              <span className="is-removed">
+                −
+                {worktreeSnapshot?.files.reduce(
+                  (total, file) =>
+                    total + (file.diff.match(/^-(?!--)/gm)?.length ?? 0),
+                  0,
+                ) ?? 0}
+              </span>
+              {worktreeSnapshot && worktreeSnapshot.conflictCount > 0 && (
+                <span className="rook-worktree-overlap-warning" role="status">
+                  {worktreeSnapshot.conflictCount} overlapping workspace{" "}
+                  {worktreeSnapshot.conflictCount === 1 ? "file" : "files"} ·
+                  cannot apply
+                </span>
+              )}
+            </div>
+
+            <div className="rook-worktree-compare-body">
+              <div
+                className="rook-worktree-compare-files"
+                role="listbox"
+                aria-label="Worktree changed files"
+              >
+                {!worktreeSnapshot || worktreeSnapshot.files.length === 0 ? (
+                  <div className="rook-worktree-empty">
+                    <span aria-hidden="true">⌖</span>
+                    <strong>No uncommitted changes</strong>
+                    <small>Candidate worktree is clean.</small>
+                  </div>
+                ) : (
+                  worktreeSnapshot.files.map((file) => {
+                    const active =
+                      (selectedComparePath ??
+                        worktreeSnapshot.files[0]?.path) === file.path;
+                    return (
+                      <button
+                        key={file.path}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        className={`rook-worktree-file-row${active ? " is-active" : ""}`}
+                        onClick={() => setSelectedComparePath(file.path)}
+                      >
+                        <span className="rook-worktree-file-path">
+                          {file.path.split("/").at(-1)}
+                        </span>
+                        <span className="rook-worktree-file-meta">
+                          <span className="rook-worktree-file-directory">
+                            {file.path.includes("/")
+                              ? file.path.slice(0, file.path.lastIndexOf("/"))
+                              : "root"}
+                          </span>
+                          <span className="rook-worktree-file-status">
+                            {file.status}
+                          </span>
+                          {file.conflictsWithMain && (
+                            <span className="rook-worktree-file-overlap">
+                              overlap
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="rook-worktree-compare-diff">
+                {(() => {
+                  const activeFile = worktreeSnapshot?.files.find(
+                    (item) =>
+                      item.path ===
+                      (selectedComparePath ?? worktreeSnapshot.files[0]?.path),
+                  );
+                  if (!activeFile) {
+                    return (
+                      <p className="palette-empty">
+                        Select a changed file to inspect its unified diff.
+                      </p>
+                    );
+                  }
+                  const diffLines = activeFile.diff
+                    .split("\n")
+                    .filter(
+                      (line) =>
+                        !line.startsWith("diff --git ") &&
+                        !line.startsWith("index ") &&
+                        !/^--- [ab]\//.test(line) &&
+                        !/^\+\+\+ [ab]\//.test(line),
+                    );
+                  if (!diffLines.some((line) => line.startsWith("@@"))) {
+                    return (
+                      <div className="rook-worktree-empty">
+                        <strong>No text diff available</strong>
+                        <small>This file may be binary or unchanged.</small>
+                      </div>
+                    );
+                  }
+                  return (
+                    <pre className="rook-worktree-diff-pre">
+                      {diffLines.map((line, i) => {
+                        const cls =
+                          line.startsWith("+") && !line.startsWith("+++")
+                            ? "diff-line-add"
+                            : line.startsWith("-") && !line.startsWith("---")
+                              ? "diff-line-del"
+                              : line.startsWith("@@")
+                                ? "diff-line-hunk"
+                                : "diff-line-ctx";
+                        return (
+                          <span key={i} className={`rook-diff-line ${cls}`}>
+                            <span
+                              className="rook-diff-line-number"
+                              aria-hidden="true"
+                            >
+                              {line.startsWith("@@") ? "·" : ""}
+                            </span>
+                            <span className="rook-diff-line-content">
+                              {line || " "}
+                            </span>
+                          </span>
+                        );
+                      })}
+                    </pre>
+                  );
+                })()}
+              </div>
+            </div>
+            {worktreeCompareError && (
+              <p className="rook-worktree-compare-error" role="alert">
+                {worktreeCompareError}
+              </p>
+            )}
+            {discardWorktreeConfirm ? (
+              <footer className="rook-worktree-compare-footer is-confirming">
+                <span>
+                  Discard candidate and delete its worktree? This cannot be
+                  undone.
+                </span>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={worktreeBusy}
+                  onClick={() => setDiscardWorktreeConfirm(false)}
+                >
+                  Keep worktree
+                </button>
+                <button
+                  type="button"
+                  className="button anime-btn-danger anime-cta-chamfer"
+                  disabled={worktreeBusy}
+                  onClick={async () => {
+                    if (!onDiscardWorktree) return;
+                    setWorktreeBusy(true);
+                    setWorktreeCompareError(undefined);
+                    try {
+                      await onDiscardWorktree();
+                      setWorktreeCompareOpen(false);
+                    } catch (failure) {
+                      setWorktreeCompareError(
+                        errorMessage(
+                          failure,
+                          "Candidate worktree could not be discarded.",
+                        ),
+                      );
+                    } finally {
+                      setWorktreeBusy(false);
+                    }
+                  }}
+                >
+                  {worktreeBusy ? "Discarding…" : "Discard candidate"}
+                </button>
+              </footer>
+            ) : (
+              <footer className="rook-worktree-compare-footer">
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={worktreeBusy || !onDiscardWorktree}
+                  onClick={() => setDiscardWorktreeConfirm(true)}
+                >
+                  Discard candidate
+                </button>
+                <div className="rook-worktree-compare-footer-actions">
                   {projectRecipes[0] && (
                     <button
                       type="button"
@@ -2681,168 +2894,44 @@ export function RookPanel({
                       disabled={worktreeBusy || Boolean(runId)}
                       onClick={() => void runTurnVerifyCheck(messages.length)}
                     >
-                      Verify worktree
+                      Verify
                     </button>
                   )}
-                  {onApplyWorktree && (
-                    <button
-                      type="button"
-                      className="button button-primary"
-                      disabled={
-                        worktreeBusy ||
-                        !worktreeSnapshot?.files.length ||
-                        worktreeSnapshot.conflictCount > 0
-                      }
-                      onClick={async () => {
-                        setWorktreeBusy(true);
-                        try {
-                          await onApplyWorktree();
-                          setWorktreeCompareOpen(false);
-                        } catch (failure) {
-                          setError(
-                            errorMessage(
-                              failure,
-                              "Candidate worktree edits could not be applied.",
-                            ),
-                          );
-                        } finally {
-                          setWorktreeBusy(false);
-                        }
-                      }}
-                    >
-                      Apply to Workspace
-                    </button>
-                  )}
-                  {onDiscardWorktree && (
-                    <button
-                      type="button"
-                      className="button button-quiet"
-                      disabled={worktreeBusy}
-                      onClick={async () => {
-                        setWorktreeBusy(true);
-                        try {
-                          await onDiscardWorktree();
-                          setWorktreeCompareOpen(false);
-                        } catch (failure) {
-                          setError(
-                            errorMessage(
-                              failure,
-                              "Candidate worktree could not be discarded.",
-                            ),
-                          );
-                        } finally {
-                          setWorktreeBusy(false);
-                        }
-                      }}
-                    >
-                      Discard
-                    </button>
-                  )}
-                  <Dialog.Close asChild>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label="Close comparison"
-                    >
-                      ×
-                    </button>
-                  </Dialog.Close>
-                </div>
-              </header>
-
-              {worktreeSnapshot && worktreeSnapshot.conflictCount > 0 && (
-                <p className="inline-error" role="alert">
-                  {worktreeSnapshot.conflictCount} file
-                  {worktreeSnapshot.conflictCount === 1
-                    ? " has"
-                    : "s have"}{" "}
-                  uncommitted edits in your main workspace. Commit or revert
-                  those files in main before applying.
-                </p>
-              )}
-
-              <div className="rook-worktree-compare-body">
-                <div
-                  className="rook-worktree-compare-files"
-                  role="listbox"
-                  aria-label="Worktree changed files"
-                >
-                  {!worktreeSnapshot || worktreeSnapshot.files.length === 0 ? (
-                    <p className="palette-empty">
-                      No edits recorded in this candidate worktree yet.
-                    </p>
-                  ) : (
-                    worktreeSnapshot.files.map((file) => {
-                      const active =
-                        (selectedComparePath ??
-                          worktreeSnapshot.files[0]?.path) === file.path;
-                      return (
-                        <button
-                          key={file.path}
-                          type="button"
-                          role="option"
-                          aria-selected={active}
-                          className={`rook-worktree-file-row${active ? " is-active" : ""}`}
-                          onClick={() => setSelectedComparePath(file.path)}
-                        >
-                          <span className="rook-worktree-file-path">
-                            {file.path}
-                          </span>
-                          <span className="rook-worktree-file-meta">
-                            <span>{file.status}</span>
-                            {file.conflictsWithMain && (
-                              <span className="verify-status-pill verify-status-failed">
-                                conflict
-                              </span>
-                            )}
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-
-                <div className="rook-worktree-compare-diff">
-                  {(() => {
-                    const activeFile = worktreeSnapshot?.files.find(
-                      (item) =>
-                        item.path ===
-                        (selectedComparePath ??
-                          worktreeSnapshot.files[0]?.path),
-                    );
-                    if (!activeFile) {
-                      return (
-                        <p className="palette-empty">
-                          Select a changed file to inspect its unified diff.
-                        </p>
-                      );
+                  <button
+                    type="button"
+                    className="button button-primary anime-cta-chamfer"
+                    disabled={
+                      worktreeBusy ||
+                      Boolean(runId) ||
+                      !worktreeSnapshot?.files.length ||
+                      worktreeSnapshot.conflictCount > 0 ||
+                      !onApplyWorktree
                     }
-                    const diffLines = activeFile.diff
-                      ? activeFile.diff.split("\n")
-                      : ["(No textual diff available)"];
-                    return (
-                      <pre className="rook-worktree-diff-pre">
-                        {diffLines.map((line, i) => {
-                          const cls = line.startsWith("+")
-                            ? "diff-line-add"
-                            : line.startsWith("-")
-                              ? "diff-line-del"
-                              : line.startsWith("@@")
-                                ? "diff-line-hunk"
-                                : "diff-line-ctx";
-                          return (
-                            <span key={i} className={`rook-diff-line ${cls}`}>
-                              {line}
-                            </span>
-                          );
-                        })}
-                      </pre>
-                    );
-                  })()}
+                    onClick={async () => {
+                      if (!onApplyWorktree) return;
+                      setWorktreeBusy(true);
+                      setWorktreeCompareError(undefined);
+                      try {
+                        await onApplyWorktree();
+                        setWorktreeCompareOpen(false);
+                      } catch (failure) {
+                        setWorktreeCompareError(
+                          errorMessage(
+                            failure,
+                            "Candidate worktree edits could not be applied.",
+                          ),
+                        );
+                      } finally {
+                        setWorktreeBusy(false);
+                      }
+                    }}
+                  >
+                    {worktreeBusy ? "Applying…" : "Apply to workspace"}
+                  </button>
                 </div>
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
+              </footer>
+            )}
+          </Dialog.Content>
         </Dialog.Root>
       )}
 

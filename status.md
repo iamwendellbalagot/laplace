@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Redesigned Rook Candidate Worktree Review (`src/features/rook/RookPanel.tsx`, `src/styles.css`):
+  - **Scoped Modal Theme**: Rendered review dialog inside themed app shell, fixed opaque surface/backdrop, and added console header, branch identity, file/add/remove summary, responsive layout, and light/dark token support.
+  - **Readable Patch Review**: Promoted filenames and directory paths, surfaced file overlap warnings, colored additions/deletions, removed Git boilerplate, prevented long lines from wrapping, and added clean/binary diff empty states.
+  - **Safer Actions**: Moved Verify/Apply/Discard into stable footer, confirmed destructive discard inline, surfaced apply/discard errors in the modal, and clarified this view shows uncommitted candidate changes.
+  - Verified with `npx prettier --write src/features/rook/RookPanel.tsx src/styles.css`, `npx tsc --noEmit`, `npx vite build` (1433 modules), and `git diff --check`. UI/native tests not run per `AGENTS.md`.
+
 - Completed: Scope-Aware Gen-Lens Commit Log Isolation (`src/features/review/diff-lens.ts`, `src/features/review/diff-lens-runner.ts`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`, `src/features/review/diff-lens.test.ts`):
   - **Scope-Isolated Keys**: Updated `diffLensKey(projectId, filePath, scope)` to incorporate normalized scope (`archive:<base>..<head>` for commit comparisons, `working:<baseline>` for working tree). Prevents diff audit results from leaking across different Git log commits while retaining cached results when returning to a previously scanned commit.
   - **Coordinated UI Invalidation**: Synchronized `lensMapKey`, left sidebar file list status diamonds, single/batch runners, and `ReviewInspectorDock`'s `commitRollup` to compute and index entries against `activeLensScope`.
