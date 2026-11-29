@@ -10867,7 +10867,7 @@ dialog.anime-modal::backdrop {
   border-radius: 3px;
   background: color-mix(in srgb, var(--amber) 7%, var(--canvas));
   color: var(--amber);
-  font: 11px/1.5 var(--mono);
+  font: 12px/1.5 var(--sans);
 }
 
 .security-export-notice {
@@ -12049,9 +12049,7 @@ dialog.anime-modal::backdrop {
   border-radius: 2px;
   background: transparent;
   color: var(--muted);
-  font: 9px var(--mono);
-  letter-spacing: 0.4px;
-  text-transform: uppercase;
+  font: 600 11px/1 var(--sans);
   cursor: pointer;
 }
 .statusbar-trust-btn:hover {
@@ -12080,12 +12078,12 @@ dialog.anime-modal::backdrop {
   border-radius: 2px;
   background: var(--canvas);
   color: var(--text);
-  font: 11px/1.4 var(--mono);
+  font: 12px/1.4 var(--sans);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .project-trust-reason {
   margin: 0;
   color: var(--amber);
-  font: 11px/1.5 var(--mono);
+  font: 12px/1.5 var(--sans);
 }
