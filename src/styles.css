@@ -1572,29 +1572,6 @@ kbd,
   opacity: 0.55;
   cursor: not-allowed;
 }
-.rook-trust-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 10px 10px 0;
-  padding: 12px 14px;
-  border: 1px solid var(--brass);
-  border-radius: 6px;
-  background: var(--surface);
-}
-.rook-trust-banner p {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-}
-.rook-trust-banner-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
 .rook-model-trigger {
   display: inline-flex;
   min-width: 0;
@@ -7900,17 +7877,6 @@ kbd,
   background: color-mix(in srgb, var(--red) 8%, var(--shell));
   font: 11px/1.45 var(--mono);
 }
-.rook-panel-docked .rook-trust-banner {
-  margin: 8px 10px 0;
-  padding: 9px 10px;
-  border: 0;
-  border-left: 2px solid var(--brass);
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--brass) 7%, var(--shell));
-}
-.rook-panel-docked .rook-trust-banner p {
-  font: 11px/1.45 var(--mono);
-}
 .rook-panel-docked .rook-worktree-banner {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
@@ -7935,7 +7901,6 @@ kbd,
   background: var(--canvas);
 }
 .rook-panel-docked .permission-card-actions .button,
-.rook-panel-docked .rook-trust-banner-actions .button,
 .rook-panel-docked .rook-worktree-banner-actions .button {
   min-height: 23px;
   padding: 1px 8px;
@@ -12073,4 +12038,54 @@ dialog.anime-modal::backdrop {
 }
 .statusbar-quality-link:hover {
   text-decoration: underline;
+}
+
+.statusbar-trust-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  font: 9px var(--mono);
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.statusbar-trust-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.statusbar-trust-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+.statusbar-trust-btn.is-trusted .statusbar-trust-dot {
+  background: var(--green);
+}
+.statusbar-trust-btn.is-restricted {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--border));
+  color: var(--amber);
+}
+.project-trust-path {
+  display: block;
+  overflow: hidden;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--brass);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--text);
+  font: 11px/1.4 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-trust-reason {
+  margin: 0;
+  color: var(--amber);
+  font: 11px/1.5 var(--mono);
 }

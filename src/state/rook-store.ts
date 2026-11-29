@@ -86,7 +86,6 @@ interface RookStoreState {
   session?: string;
   mode: RookMode;
   sandbox: RookSandboxStatus | null;
-  trustPromptPending: boolean;
   planFirst: boolean;
   pendingPlanTurn: PendingPlanTurn | null;
   buildTarget: "direct" | "worktree";
@@ -125,7 +124,6 @@ interface RookStoreState {
   setSession: (session?: string) => void;
   setMode: (mode: RookMode) => void;
   setSandbox: (sandbox: RookSandboxStatus | null) => void;
-  setTrustPromptPending: (pending: boolean) => void;
   setPlanFirst: (enabled: boolean) => void;
   setPendingPlanTurn: (plan: PendingPlanTurn | null) => void;
   setBuildTarget: (target: "direct" | "worktree") => void;
@@ -194,7 +192,6 @@ interface RookStoreState {
 export const useRookStore = create<RookStoreState>((set) => ({
   mode: "ask",
   sandbox: null,
-  trustPromptPending: false,
   planFirst: false,
   pendingPlanTurn: null,
   buildTarget: "direct",
@@ -225,7 +222,6 @@ export const useRookStore = create<RookStoreState>((set) => ({
   setSession: (session) => set({ session }),
   setMode: (mode) => set({ mode }),
   setSandbox: (sandbox) => set({ sandbox }),
-  setTrustPromptPending: (trustPromptPending) => set({ trustPromptPending }),
   setPlanFirst: (planFirst) => set({ planFirst }),
   setPendingPlanTurn: (pendingPlanTurn) => set({ pendingPlanTurn }),
   setBuildTarget: (buildTarget) => set({ buildTarget }),
@@ -302,7 +298,6 @@ export const useRookStore = create<RookStoreState>((set) => ({
       session: undefined,
       mode: "ask",
       sandbox: null,
-      trustPromptPending: false,
       providers: [],
       models: [],
       currentModel: null,

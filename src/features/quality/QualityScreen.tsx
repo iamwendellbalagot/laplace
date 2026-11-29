@@ -204,7 +204,6 @@ export function QualityScreen({
   const [autofixPending, setAutofixPending] = useState(false);
   const [autofixNotice, setAutofixNotice] = useState<string | null>(null);
 
-  const [trustOpen, setTrustOpen] = useState(false);
   const [unsavedOpen, setUnsavedOpen] = useState(false);
   const [buildConsentOpen, setBuildConsentOpen] = useState(false);
   const [pendingAllowBuild, setPendingAllowBuild] = useState(false);
@@ -226,14 +225,8 @@ export function QualityScreen({
   const [editorDiagsExpanded, setEditorDiagsExpanded] = useState(false);
   const [applyWorktreePending, setApplyWorktreePending] = useState(false);
 
-  const trustDialog = useRef<HTMLDialogElement>(null);
   const unsavedDialog = useRef<HTMLDialogElement>(null);
   const buildDialog = useRef<HTMLDialogElement>(null);
-
-  useEffect(() => {
-    if (trustOpen) trustDialog.current?.showModal();
-    else trustDialog.current?.close();
-  }, [trustOpen]);
 
   useEffect(() => {
     if (unsavedOpen) unsavedDialog.current?.showModal();
@@ -725,6 +718,7 @@ export function QualityScreen({
     try {
       if (!trusted) {
         await onTrust();
+        return;
       }
       if (installableProviders.length > 0) {
         setSetupOpen(true);
@@ -763,7 +757,7 @@ export function QualityScreen({
       return;
     }
     if (!trusted) {
-      setTrustOpen(true);
+      void onTrust();
       return;
     }
     if (unsavedCount > 0) {
@@ -921,7 +915,6 @@ export function QualityScreen({
       visibleEntries.length === 0 ||
       remediateOpen ||
       setupOpen ||
-      trustOpen ||
       unsavedOpen ||
       buildConsentOpen
     ) {
@@ -981,7 +974,6 @@ export function QualityScreen({
     visibleEntries,
     remediateOpen,
     setupOpen,
-    trustOpen,
     unsavedOpen,
     buildConsentOpen,
     issue,
@@ -1219,7 +1211,7 @@ export function QualityScreen({
                   <button
                     type="button"
                     className="qs-mini-btn is-amber"
-                    onClick={() => setTrustOpen(true)}
+                    onClick={() => void onTrust()}
                   >
                     Review trust ↗
                   </button>
@@ -1275,7 +1267,7 @@ export function QualityScreen({
           <button
             type="button"
             className="button button-primary anime-cta-chamfer qs-compact-btn"
-            onClick={() => setTrustOpen(true)}
+            onClick={() => void onTrust()}
           >
             Review trust ↗
           </button>
@@ -1432,65 +1424,6 @@ export function QualityScreen({
       </nav>
 
       {/* Modals sharing anime-modal-frame chrome */}
-      <dialog
-        ref={trustDialog}
-        onClose={() => setTrustOpen(false)}
-        className="anime-modal security-remediate-modal"
-        aria-label="Trust quality checks"
-      >
-        <div className="anime-modal-frame is-warning">
-          <ModalReticles />
-          <header className="anime-modal-head">
-            <div className="anime-modal-head-left">
-              <span
-                className="anime-modal-beacon is-warning"
-                aria-hidden="true"
-              />
-              <span className="anime-modal-code is-warning">
-                PERMISSION // PROJECT EXECUTION
-              </span>
-              <h2 className="anime-modal-title">Trust this project?</h2>
-            </div>
-            <button
-              type="button"
-              className="anime-modal-close"
-              aria-label="Close"
-              onClick={() => setTrustOpen(false)}
-            >
-              ×
-            </button>
-          </header>
-          <div className="security-remediate-body">
-            <p className="quality-modal-copy">
-              Project analyzers can execute repository configs, plugins, and
-              build hooks. Only trust projects you inspect and control. Scanning
-              runs locally and never transmits source code unless you explicitly
-              ask Rook.
-            </p>
-          </div>
-          <footer className="security-remediate-foot">
-            <button
-              type="button"
-              className="button button-quiet"
-              onClick={() => setTrustOpen(false)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="button button-primary anime-cta-chamfer"
-              onClick={() => {
-                void onTrust()
-                  .then(() => setTrustOpen(false))
-                  .catch((failure) => setError(String(failure)));
-              }}
-            >
-              Trust project
-            </button>
-          </footer>
-        </div>
-      </dialog>
-
       <dialog
         ref={buildDialog}
         onClose={() => setBuildConsentOpen(false)}

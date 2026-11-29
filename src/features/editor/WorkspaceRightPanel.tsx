@@ -42,8 +42,6 @@ export function WorkspaceRightPanel({
   onJumpToLocation,
   onExpandToContextLens,
   onRookModeChange,
-  onRookTrustBuild,
-  onRookDismissTrustPrompt,
   onRookNewSession,
   onRookOpenSession,
   onRookStart,
@@ -86,8 +84,6 @@ export function WorkspaceRightPanel({
   ) => void;
   onExpandToContextLens: (focusPath?: string) => void;
   onRookModeChange: (mode: RookMode) => void;
-  onRookTrustBuild: () => void;
-  onRookDismissTrustPrompt: () => void;
   onRookNewSession: () => void;
   onRookOpenSession: (id: string) => void;
   onRookStart: () => void;
@@ -160,8 +156,6 @@ export function WorkspaceRightPanel({
           browserPreview={browserPreview}
           focusNonce={rookFocusNonce}
           onRookModeChange={onRookModeChange}
-          onRookTrustBuild={onRookTrustBuild}
-          onRookDismissTrustPrompt={onRookDismissTrustPrompt}
           onRookNewSession={onRookNewSession}
           onRookOpenSession={onRookOpenSession}
           onRookStart={onRookStart}

@@ -98,6 +98,7 @@ import { QualityScreen } from "./features/quality/QualityScreen";
 import type { QualityRemediationLaunchRequest } from "./features/quality/quality-remediation";
 import type { SecurityRemediationLaunchRequest } from "./features/security/security-remediation";
 import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
+import { ProjectTrustModal } from "./features/shell/ProjectTrustModal";
 import {
   CommandPalette,
   type PaletteCommand,
@@ -470,6 +471,12 @@ export function App({ service, browserPreview = false }: AppProps) {
     string | null
   >(null);
   const [closeWindowError, setCloseWindowError] = useState<string>();
+  const [trustModal, setTrustModal] = useState<{
+    reason?: string;
+    onApproved?: () => void;
+  } | null>(null);
+  const [trustBusy, setTrustBusy] = useState(false);
+  const [trustError, setTrustError] = useState<string>();
   const [shortcutLeader, setShortcutLeader] = useState<"ctrl-b" | null>(null);
   const [paneFocusNonce, setPaneFocusNonce] = useState(0);
   const [xrayTriggerNonce, setXrayTriggerNonce] = useState(0);
@@ -1099,6 +1106,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       if (windowSwitchEpochRef.current !== epoch) return;
 
       setWorkspaceTrusted(trusted);
+      if (!trusted) void requestWorkspaceTrust();
       setChanges(changes);
       setExecutions(execs);
       setProjectRecipes(recipes);
@@ -1341,7 +1349,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
   }
 
-  async function switchRookMode(nextMode: RookMode) {
+  async function switchRookMode(nextMode: RookMode, trustVerified = false) {
     const store = useRookStore.getState();
     if (
       !activeProject ||
@@ -1350,11 +1358,13 @@ export function App({ service, browserPreview = false }: AppProps) {
       Boolean(store.runId)
     )
       return;
-    if (nextMode === "build" && !workspaceTrusted) {
-      store.setTrustPromptPending(true);
+    if (nextMode === "build" && !workspaceTrusted && !trustVerified) {
+      void requestWorkspaceTrust(
+        "Rook Build edits files and runs sandboxed commands directly in this repository.",
+        () => void switchRookMode("build", true),
+      );
       return;
     }
-    store.setTrustPromptPending(false);
     const previousSession = store.session;
     store.setSession(undefined);
     store.setMode(nextMode);
@@ -1365,26 +1375,46 @@ export function App({ service, browserPreview = false }: AppProps) {
     await ensureRookSession(activeProject, nextMode, true);
   }
 
-  async function trustAndEnableBuild() {
-    const store = useRookStore.getState();
-    if (!activeProject || rookStarting.current || Boolean(store.runId)) return;
-    store.setError(undefined);
+  function requestWorkspaceTrust(
+    reason?: string,
+    onApproved?: () => void,
+  ): Promise<void> {
+    setTrustError(undefined);
+    setTrustModal({ reason, onApproved });
+    return Promise.resolve();
+  }
+
+  async function approveWorkspaceTrust() {
+    if (!activeProject || trustBusy) return;
+    setTrustBusy(true);
+    setTrustError(undefined);
     try {
       await service.trustWorkspace(activeProject.id);
       setWorkspaceTrusted(true);
-      store.setTrustPromptPending(false);
-      const previousSession = store.session;
-      store.setSession(undefined);
-      store.setMode("build");
-      store.setSandbox(null);
-      if (previousSession) {
-        await service.stopRookAsk(previousSession).catch(() => undefined);
-      }
-      await ensureRookSession(activeProject, "build", true);
+      const onApproved = trustModal?.onApproved;
+      setTrustModal(null);
+      onApproved?.();
     } catch (failure) {
-      store.setError(
-        errorMessage(failure, "Project trust could not be enabled."),
+      setTrustError(errorMessage(failure, "Project trust could not be saved."));
+    } finally {
+      setTrustBusy(false);
+    }
+  }
+
+  async function revokeWorkspaceTrust() {
+    if (!activeProject || trustBusy) return;
+    setTrustBusy(true);
+    setTrustError(undefined);
+    try {
+      await service.untrustWorkspace(activeProject.id);
+      setWorkspaceTrusted(false);
+      setTrustModal(null);
+    } catch (failure) {
+      setTrustError(
+        errorMessage(failure, "Project trust could not be revoked."),
       );
+    } finally {
+      setTrustBusy(false);
     }
   }
 
@@ -1516,7 +1546,6 @@ export function App({ service, browserPreview = false }: AppProps) {
     if (!workspaceTrusted) {
       await service.trustWorkspace(targetProject.id);
       setWorkspaceTrusted(true);
-      store.setTrustPromptPending(false);
     }
 
     let wt = store.activeWorktree;
@@ -3730,11 +3759,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       isActive={page === "quality"}
       onRunningChange={setQualityScanning}
       onSaveAllDirty={() => saveDocuments(dirtyQualityDocs)}
-      onTrust={async () => {
-        if (!activeProject) return;
-        await service.trustWorkspace(activeProject.id);
-        setWorkspaceTrusted(true);
-      }}
+      onTrust={() => requestWorkspaceTrust()}
       onOpenFile={(path, line) => {
         navigateTo("editor");
         void openProjectFile(path, { line });
@@ -3796,10 +3821,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         workspaceTrusted={workspaceTrusted}
         isActive={page === "tools"}
         onDraftChange={setToolsHasDraft}
-        onTrustWorkspace={async () => {
-          await service.trustWorkspace(activeProject.id);
-          setWorkspaceTrusted(true);
-        }}
+        onTrustWorkspace={() => requestWorkspaceTrust()}
         onOpenRookWorkspace={() => focusDockedRook()}
         onOpenRookTerminal={openTerminalWithCommand}
         onOpenProjectFile={(path) => void openProjectFile(path)}
@@ -4052,11 +4074,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       onPromoteEditsToChange={promoteEditsToChange}
       onOpenWorkspaceReview={openWorkspaceReview}
       workspaceTrusted={workspaceTrusted}
-      onTrustWorkspace={async () => {
-        if (!activeProject) return;
-        await service.trustWorkspace(activeProject.id);
-        setWorkspaceTrusted(true);
-      }}
+      onTrustWorkspace={() => requestWorkspaceTrust()}
       onUntrustWorkspace={async () => {
         if (!activeProject) return;
         await service.untrustWorkspace(activeProject.id);
@@ -4121,10 +4139,6 @@ export function App({ service, browserPreview = false }: AppProps) {
       browserPreview={browserPreview}
       rookFocusNonce={rookFocusNonce}
       onRookModeChange={(mode) => void switchRookMode(mode)}
-      onRookTrustBuild={() => void trustAndEnableBuild()}
-      onRookDismissTrustPrompt={() =>
-        useRookStore.getState().setTrustPromptPending(false)
-      }
       onRookNewSession={() => void startNewRookChat()}
       onRookOpenSession={(id) => void openRookChat(id)}
       onRookStart={() => {
@@ -4553,11 +4567,42 @@ export function App({ service, browserPreview = false }: AppProps) {
         onDiscard={confirmDiscardAndCloseWindow}
       />
 
+      {activeProject && (
+        <ProjectTrustModal
+          open={trustModal !== null}
+          projectName={activeProject.name}
+          projectPath={activeProject.path}
+          trusted={workspaceTrusted}
+          reason={trustModal?.reason}
+          pending={trustBusy}
+          error={trustError}
+          onTrust={() => void approveWorkspaceTrust()}
+          onRevokeTrust={() => void revokeWorkspaceTrust()}
+          onClose={() => setTrustModal(null)}
+        />
+      )}
+
       <footer className="statusbar" aria-label="Application status">
         <div className="statusbar-group">
-          <span className="status-mark" aria-hidden="true">
-            ◈
-          </span>
+          {activeProject ? (
+            <button
+              type="button"
+              className={`statusbar-trust-btn ${workspaceTrusted ? "is-trusted" : "is-restricted"}`}
+              title={
+                workspaceTrusted
+                  ? "Project trusted — click to review or revoke"
+                  : "Restricted mode — click to review trust"
+              }
+              onClick={() => void requestWorkspaceTrust()}
+            >
+              <span className="statusbar-trust-dot" aria-hidden="true" />
+              {workspaceTrusted ? "Trusted" : "Restricted"}
+            </button>
+          ) : (
+            <span className="status-mark" aria-hidden="true">
+              ◈
+            </span>
+          )}
           {windowSwitcherItems.length > 0 && (
             <>
               <div

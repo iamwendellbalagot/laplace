@@ -747,8 +747,6 @@ export function WorkspaceScreen({
   browserPreview,
   rookFocusNonce,
   onRookModeChange,
-  onRookTrustBuild,
-  onRookDismissTrustPrompt,
   onRookNewSession,
   onRookOpenSession,
   onRookStart,
@@ -860,8 +858,6 @@ export function WorkspaceScreen({
   browserPreview: boolean;
   rookFocusNonce: number;
   onRookModeChange: (mode: RookMode) => void;
-  onRookTrustBuild: () => void;
-  onRookDismissTrustPrompt: () => void;
   onRookNewSession: () => void;
   onRookOpenSession: (id: string) => void;
   onRookStart: () => void;
@@ -1074,8 +1070,6 @@ export function WorkspaceScreen({
           browserPreview={browserPreview}
           focusNonce={rookFocusNonce}
           onRookModeChange={onRookModeChange}
-          onRookTrustBuild={onRookTrustBuild}
-          onRookDismissTrustPrompt={onRookDismissTrustPrompt}
           onRookNewSession={onRookNewSession}
           onRookOpenSession={onRookOpenSession}
           onRookStart={onRookStart}
@@ -2233,8 +2227,6 @@ export function WorkspaceScreen({
             onJumpToLocation={onJumpToLocation}
             onExpandToContextLens={onExpandToContextLens}
             onRookModeChange={onRookModeChange}
-            onRookTrustBuild={onRookTrustBuild}
-            onRookDismissTrustPrompt={onRookDismissTrustPrompt}
             onRookNewSession={onRookNewSession}
             onRookOpenSession={onRookOpenSession}
             onRookStart={onRookStart}

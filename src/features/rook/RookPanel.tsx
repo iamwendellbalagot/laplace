@@ -83,8 +83,6 @@ export function RookPanel({
   browserPreview,
   focusNonce = 0,
   onRookModeChange,
-  onRookTrustBuild,
-  onRookDismissTrustPrompt,
   onRookNewSession,
   onRookOpenSession,
   onRookStart,
@@ -103,8 +101,6 @@ export function RookPanel({
   browserPreview: boolean;
   focusNonce?: number;
   onRookModeChange: (mode: RookMode) => void;
-  onRookTrustBuild: () => void;
-  onRookDismissTrustPrompt: () => void;
   onRookNewSession: () => void;
   onRookOpenSession: (id: string) => void;
   onRookStart: () => void;
@@ -137,7 +133,6 @@ export function RookPanel({
   const session = useRookStore((s) => s.session);
   const rookMode = useRookStore((s) => s.mode);
   const rookSandbox = useRookStore((s) => s.sandbox);
-  const rookTrustPromptPending = useRookStore((s) => s.trustPromptPending);
   const planFirst = useRookStore((s) => s.planFirst);
   const buildTarget = useRookStore((s) => s.buildTarget);
   const activeWorktree = useRookStore((s) => s.activeWorktree);
@@ -945,37 +940,6 @@ export function RookPanel({
             </button>
           </div>
         )}
-        {rookTrustPromptPending && (
-          <div
-            className="rook-trust-banner"
-            role="region"
-            aria-label="Trust project for Build"
-          >
-            <p>
-              <strong>Trust {activeProject.name} to enable Build?</strong> Rook
-              Build edits files and runs sandboxed commands directly in this
-              repository.
-            </p>
-            <div className="rook-trust-banner-actions">
-              <button
-                className="button button-primary"
-                type="button"
-                disabled={rookPending}
-                onClick={onRookTrustBuild}
-              >
-                Trust &amp; switch to Build
-              </button>
-              <button
-                className="button button-quiet"
-                type="button"
-                onClick={onRookDismissTrustPrompt}
-              >
-                Stay in Ask
-              </button>
-            </div>
-          </div>
-        )}
-
         {activeWorktree && (
           <div
             className="rook-worktree-banner"
