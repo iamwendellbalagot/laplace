@@ -8874,6 +8874,7 @@ kbd,
   border-radius: 2px;
   background: var(--surface-raised);
   color: var(--text);
+  font-family: var(--mono);
   box-shadow:
     0 28px 80px rgb(0 0 0 / 64%),
     inset 0 3px 0 color-mix(in srgb, var(--brass) 60%, transparent);
@@ -8883,6 +8884,9 @@ kbd,
 .rook-worktree-compare-overlay {
   background: rgb(4 8 11 / 78%);
   backdrop-filter: blur(5px);
+}
+.rook-worktree-compare-dialog button {
+  font-family: var(--mono);
 }
 .rook-worktree-compare-header {
   display: flex;
@@ -8895,7 +8899,7 @@ kbd,
 }
 .rook-worktree-compare-heading h2 {
   margin: 0;
-  font: 600 18px/1.3 var(--sans);
+  font: 600 18px/1.3 var(--mono);
 }
 .rook-worktree-compare-heading p {
   margin: 5px 0 0;
@@ -9085,7 +9089,7 @@ kbd,
   padding: 20px;
   color: var(--muted);
   text-align: center;
-  font: 12px var(--sans);
+  font: 12px var(--mono);
 }
 .rook-worktree-empty > span {
   color: var(--brass);
