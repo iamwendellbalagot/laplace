@@ -29,6 +29,20 @@ export interface QualityCapabilities {
   changedFiles?: string[];
 }
 
+export interface PullRequestContext {
+  repository: string;
+  headBranch: string;
+  baseBranch: string;
+  commits: string[];
+  diff: string;
+  template: string;
+  ghAvailable: boolean;
+  ghAuthenticated: boolean;
+  existingPrUrl: string | null;
+  headPublished: boolean;
+  pushRemote: string;
+}
+
 export interface QualityRelatedLocation {
   path: string;
   line: number;

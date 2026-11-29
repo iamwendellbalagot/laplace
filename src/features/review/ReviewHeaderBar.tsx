@@ -20,6 +20,7 @@ export type BatchLensProgress = ReviewBatchLensProgress;
 export function ReviewHeaderBar({
   snapshot,
   scopeMode,
+  prSelected,
   compareRange,
   fileCount,
   totalAdded,
@@ -31,6 +32,7 @@ export function ReviewHeaderBar({
   latestQualityRun,
   latestQualityStale,
   onSelectScope,
+  onSelectPR,
   onClearCompare,
   onRunDiffLens,
   onCancelDiffLens,
@@ -40,6 +42,7 @@ export function ReviewHeaderBar({
 }: {
   snapshot?: WorkspaceReviewSnapshot;
   scopeMode: ReviewScopeMode;
+  prSelected: boolean;
   compareRange: ReviewCompareRange | null;
   fileCount: number;
   totalAdded: number;
@@ -52,6 +55,7 @@ export function ReviewHeaderBar({
   latestQualityStale?: boolean;
   executions?: ExecutionRecord[];
   onSelectScope: (next: ReviewScopeMode) => void;
+  onSelectPR: () => void;
   onClearCompare: () => void;
   onRunDiffLens: () => void;
   onCancelDiffLens: () => void;
@@ -63,18 +67,22 @@ export function ReviewHeaderBar({
   const isSingleRunning = lensEntry?.status === "running";
   const lensRunning = isBatchRunning || isSingleRunning;
   const isArchive = scopeMode === "history" && Boolean(compareRange);
-  const beaconTone = isArchive
-    ? "is-archive"
-    : fileCount > 0
-      ? "is-active"
-      : "is-standby";
-  const beaconLabel = isArchive
-    ? "ARCHIVE COMPARE"
-    : scopeMode === "last_review"
-      ? "CHECKPOINT DELTA"
+  const beaconTone = prSelected
+    ? "is-active"
+    : isArchive
+      ? "is-archive"
       : fileCount > 0
-        ? "WORKING TREE"
-        : "STANDBY";
+        ? "is-active"
+        : "is-standby";
+  const beaconLabel = prSelected
+    ? "PR COMPOSER"
+    : isArchive
+      ? "ARCHIVE COMPARE"
+      : scopeMode === "last_review"
+        ? "CHECKPOINT DELTA"
+        : fileCount > 0
+          ? "WORKING TREE"
+          : "STANDBY";
 
   return (
     <header className="rev-command-bar" aria-label="Delta command header">
@@ -122,8 +130,8 @@ export function ReviewHeaderBar({
           <button
             type="button"
             role="tab"
-            aria-selected={scopeMode === "head"}
-            className={`rev-scope-tab${scopeMode === "head" ? " is-active" : ""}`}
+            aria-selected={!prSelected && scopeMode === "head"}
+            className={`rev-scope-tab${!prSelected && scopeMode === "head" ? " is-active" : ""}`}
             onClick={() => onSelectScope("head")}
           >
             <span className="rev-scope-code">01</span>
@@ -138,8 +146,8 @@ export function ReviewHeaderBar({
             <button
               type="button"
               role="tab"
-              aria-selected={scopeMode === "last_review"}
-              className={`rev-scope-tab${scopeMode === "last_review" ? " is-active" : ""}`}
+              aria-selected={!prSelected && scopeMode === "last_review"}
+              className={`rev-scope-tab${!prSelected && scopeMode === "last_review" ? " is-active" : ""}`}
               title={
                 snapshot.checkpoints.find(
                   (checkpoint) =>
@@ -158,12 +166,22 @@ export function ReviewHeaderBar({
           <button
             type="button"
             role="tab"
-            aria-selected={scopeMode === "history"}
-            className={`rev-scope-tab${scopeMode === "history" ? " is-active" : ""}`}
+            aria-selected={!prSelected && scopeMode === "history"}
+            className={`rev-scope-tab${!prSelected && scopeMode === "history" ? " is-active" : ""}`}
             onClick={() => onSelectScope("history")}
           >
             <span className="rev-scope-code">03</span>
             <span>History</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={prSelected}
+            className={`rev-scope-tab${prSelected ? " is-active" : ""}`}
+            onClick={onSelectPR}
+          >
+            <span className="rev-scope-code">04</span>
+            <span>PR</span>
           </button>
         </div>
 

@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Added Delta PR composer (`src/features/review/PullRequestComposer.tsx`, `src/features/review/pull-request-drafter.ts`, `src-tauri/src/pull_request.rs`):
+  - Added fourth `PR` tab with branch/base/repository and committed-diff summary, edit/Markdown preview, Rook streaming/cancel/error handling, per-branch/base local drafts, refresh drift warning, and uncommitted-change warning.
+  - Drafting uses an ephemeral Rook Ask session and repository PR template. Publishing uses `gh pr create --draft`, detects existing PRs, and requires explicit approval before pushing unpublished commits.
+  - Added native GitHub CLI context/publish commands and focused draft-parser and AppService tests.
+  - Verified with `npx tsc --noEmit`, `npx vitest run src/features/review/pull-request-drafter.test.ts src/services/app-service.test.ts -t 'pull request|parsePullRequestDraft'` (3 passed), `npx vite build` (1435 modules), `cargo check --locked`, and `git diff --check`. No UI or native-app tests run.
+
 - Completed: Redesigned Rook Candidate Worktree Review (`src/features/rook/RookPanel.tsx`, `src/styles.css`):
   - **Scoped Modal Theme**: Portaled review dialog to the app-shell top layer to preserve theme tokens without constraining modal position to Rook dock. Added opaque backdrop, console reticles, JetBrains Mono typography, branch identity, change summary, responsive layout, and light/dark token support.
   - **Readable Patch Review**: Promoted filenames and directory paths, surfaced file overlap warnings, colored additions/deletions, removed Git boilerplate, prevented long lines from wrapping, and added clean/binary diff empty states.

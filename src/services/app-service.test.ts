@@ -36,6 +36,49 @@ beforeEach(() => {
 });
 
 describe("TauriAppService", () => {
+  it("loads pull request context and creates a draft through scoped commands", async () => {
+    mocks.invoke
+      .mockResolvedValueOnce({ headBranch: "feature", baseBranch: "main" })
+      .mockResolvedValueOnce("https://github.com/acme/app/pull/4");
+    const service = new TauriAppService();
+
+    await service.getPullRequestContext("/work/project");
+    await service.createDraftPullRequest(
+      "/work/project",
+      "main",
+      "Add feature",
+      "## Summary",
+      true,
+    );
+
+    expect(mocks.invoke).toHaveBeenNthCalledWith(
+      1,
+      "get_pull_request_context",
+      {
+        request: {
+          schemaVersion: 1,
+          operationId: expect.any(String),
+          projectId: "/work/project",
+        },
+      },
+    );
+    expect(mocks.invoke).toHaveBeenNthCalledWith(
+      2,
+      "create_draft_pull_request",
+      {
+        request: {
+          schemaVersion: 1,
+          operationId: expect.any(String),
+          projectId: "/work/project",
+          baseBranch: "main",
+          title: "Add feature",
+          body: "## Summary",
+          allowPush: true,
+        },
+      },
+    );
+  });
+
   it("starts scanner installation only through the explicit setup command", async () => {
     mocks.invoke.mockResolvedValue(undefined);
 

@@ -30,6 +30,7 @@ mod db_recovery;
 mod fs_service;
 mod git_service;
 mod impact;
+mod pull_request;
 mod pulse;
 mod quality;
 mod redact;
@@ -1844,6 +1845,8 @@ pub fn run() {
             review::request_change_revision,
             review::prepare_change_integration,
             review::execute_change_integration,
+            pull_request::get_pull_request_context,
+            pull_request::create_draft_pull_request,
             impact::get_workspace_impact_report,
             walkthrough::get_workspace_walkthrough,
             git_service::git_status,

@@ -93,6 +93,7 @@ import {
   type QualityInstallProgressEvent,
   type QualityProgressEvent,
   type QualityRun,
+  type PullRequestContext,
 } from "./contracts";
 
 export interface AppService {
@@ -295,6 +296,14 @@ export interface AppService {
     projectId: string,
     checkpointId?: string,
   ): Promise<WorkspaceReviewSnapshot>;
+  getPullRequestContext(projectId: string): Promise<PullRequestContext>;
+  createDraftPullRequest(
+    projectId: string,
+    baseBranch: string,
+    title: string,
+    body: string,
+    allowPush: boolean,
+  ): Promise<string>;
   saveWorkspaceCheckpoint(
     projectId: string,
     label?: string,
@@ -1034,6 +1043,38 @@ export class TauriAppService implements AppService {
       return await invoke<WorkspaceReviewSnapshot>("get_workspace_review", {
         request,
       });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async getPullRequestContext(projectId: string): Promise<PullRequestContext> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<PullRequestContext>("get_pull_request_context", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async createDraftPullRequest(
+    projectId: string,
+    baseBranch: string,
+    title: string,
+    body: string,
+    allowPush: boolean,
+  ): Promise<string> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      baseBranch,
+      title,
+      body,
+      allowPush,
+    };
+    try {
+      return await invoke<string>("create_draft_pull_request", { request });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }

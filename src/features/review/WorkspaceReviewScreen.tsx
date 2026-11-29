@@ -43,6 +43,7 @@ import {
   useDiffLensStore,
 } from "./diff-lens-runner";
 import { ReviewCommitTimeline } from "./ReviewCommitTimeline";
+import { PullRequestComposer } from "./PullRequestComposer";
 import {
   ReviewHeaderBar,
   type ReviewBatchLensProgress,
@@ -157,6 +158,7 @@ export function WorkspaceReviewScreen({
   const [commitsError, setCommitsError] = useState<string>();
 
   const [scopeMode, setScopeMode] = useState<ReviewScopeMode>(initialBaseline);
+  const [prSelected, setPrSelected] = useState(false);
   const [compareRange, setCompareRange] = useState<ReviewCompareRange | null>(
     null,
   );
@@ -1505,12 +1507,13 @@ export function WorkspaceReviewScreen({
 
   return (
     <section
-      className="review-page"
+      className={`review-page${prSelected ? " is-pr" : ""}`}
       aria-label="Working tree review and commit"
     >
       <ReviewHeaderBar
         snapshot={snapshot}
         scopeMode={scopeMode}
+        prSelected={prSelected}
         compareRange={compareRange}
         fileCount={rawVisibleFiles.length}
         totalAdded={totalAdded}
@@ -1522,7 +1525,11 @@ export function WorkspaceReviewScreen({
         latestQualityRun={latestQualityRun}
         latestQualityStale={latestQualityStale}
         executions={executions}
-        onSelectScope={handleSelectScope}
+        onSelectScope={(next) => {
+          setPrSelected(false);
+          handleSelectScope(next);
+        }}
+        onSelectPR={() => setPrSelected(true)}
         onClearCompare={() => handleSelectScope("head")}
         onRunDiffLens={handleRunBatchDiffLens}
         onCancelDiffLens={handleCancelDiffLens}
@@ -1533,6 +1540,18 @@ export function WorkspaceReviewScreen({
         }}
         onOpenQuality={onOpenQuality}
       />
+
+      {prSelected && (
+        <PullRequestComposer
+          service={service}
+          projectId={project.id}
+          uncommittedCount={
+            (snapshot?.changedFiles.length ?? 0) +
+            dirtyCount +
+            (inlineDirty ? 1 : 0)
+          }
+        />
+      )}
 
       {!isArchiveMode && (
         <section

@@ -37,6 +37,227 @@
     32px 32px;
 }
 
+.review-page.is-pr > :not(.rev-command-bar):not(.rev-pr-composer) {
+  display: none !important;
+}
+
+.review-page.is-pr .rev-command-actions {
+  display: none;
+}
+
+.rev-pr-composer {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px clamp(14px, 3vw, 36px);
+  border: 1px solid var(--border);
+  background: var(--shell);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--brass) 14%, transparent);
+}
+
+.rev-pr-head,
+.rev-pr-actions,
+.rev-pr-description-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rev-pr-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rev-pr-head h2 {
+  margin: 5px 0 0;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 19px;
+}
+
+.rev-pr-meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rev-pr-meta > div,
+.rev-pr-meta > label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--canvas) 78%, transparent);
+}
+
+.rev-pr-meta > div > span,
+.rev-pr-meta > label > span {
+  color: var(--text-muted);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.rev-pr-meta strong,
+.rev-pr-meta input {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rev-pr-meta input,
+.rev-pr-draft-dock input,
+.rev-pr-title input,
+.rev-pr-description textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.rev-pr-meta > label {
+  padding-bottom: 5px;
+}
+
+.rev-pr-meta input {
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+}
+
+.rev-pr-warning,
+.rev-pr-note {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 48%, var(--border));
+  color: var(--text);
+  font-size: 11px;
+}
+
+.rev-pr-note {
+  border-color: var(--border);
+}
+
+.rev-pr-note a {
+  color: var(--cyan);
+}
+
+.rev-pr-draft-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--canvas) 78%, transparent);
+}
+
+.rev-pr-stream {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--cyan);
+  font-size: 9px;
+}
+
+.rev-pr-title,
+.rev-pr-description {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.rev-pr-title input,
+.rev-pr-description textarea,
+.rev-pr-preview {
+  font-family: var(--sans) !important;
+  font-size: 12px;
+  text-transform: none;
+}
+
+.rev-pr-description {
+  flex: 1 1 240px;
+  min-height: 220px;
+}
+
+.rev-pr-description-head > div {
+  display: flex;
+  gap: 4px;
+}
+
+.rev-pr-description-head button {
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.rev-pr-description-head button.is-active {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.rev-pr-description textarea,
+.rev-pr-preview {
+  flex: 1;
+  min-height: 190px;
+  resize: vertical;
+  white-space: pre-wrap;
+}
+
+.rev-pr-preview {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.rev-pr-push-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 11px;
+}
+
+.rev-pr-saved {
+  margin-right: auto;
+  color: var(--green);
+  font-size: 9px;
+}
+
+@media (max-width: 760px) {
+  .rev-pr-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .rev-pr-actions {
+    flex-wrap: wrap;
+  }
+}
+
 .app-shell[data-theme="light"] .review-page {
   background-image:
     radial-gradient(
