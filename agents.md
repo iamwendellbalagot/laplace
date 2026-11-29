@@ -1,6 +1,5 @@
 # Agent Instructions
 
-1. Always load and follow the `caveman` and `ponytail` skills for every task and response, unless higher-priority instructions conflict.
 2. Commit all completed work.
 3. Update `status.md` whenever work is completed.
 4. When developing a feature, add and run only the tests necessary to verify that feature; avoid unrelated or full-suite checks unless warranted by the change.
