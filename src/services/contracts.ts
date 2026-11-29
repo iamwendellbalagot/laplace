@@ -1,5 +1,21 @@
 export const IPC_SCHEMA_VERSION = 1 as const;
 
+export interface BranchContext {
+  currentBranch: string | null;
+  headRevision: string;
+  branches: string[];
+  dirty: boolean;
+  operationInProgress: boolean;
+}
+
+export interface SwitchBranchInput {
+  name: string;
+  create: boolean;
+  allowDirty: boolean;
+  expectedHead: string;
+  expectedBranch: string | null;
+}
+
 export interface QualityProvider {
   id: string;
   language: string;

@@ -36,6 +36,65 @@ beforeEach(() => {
 });
 
 describe("TauriAppService", () => {
+  it("loads local branches and sends explicit branch switch safeguards", async () => {
+    const context = {
+      currentBranch: "main",
+      headRevision: "abc123",
+      branches: ["main", "feature/demo"],
+      dirty: true,
+      operationInProgress: false,
+    };
+    mocks.invoke
+      .mockResolvedValueOnce(context)
+      .mockResolvedValueOnce(undefined);
+    const service = new TauriAppService();
+    await expect(service.listLocalBranches("/work/project")).resolves.toEqual(
+      context,
+    );
+    const input = {
+      name: "feature/new",
+      create: true,
+      allowDirty: true,
+      expectedHead: context.headRevision,
+      expectedBranch: context.currentBranch,
+    };
+    await service.switchLocalBranch("/work/project", input);
+    expect(mocks.invoke).toHaveBeenNthCalledWith(1, "list_local_branches", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(2, "switch_local_branch", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+        ...input,
+      },
+    });
+  });
+
+  it("surfaces native local branch safety failures", async () => {
+    mocks.invoke.mockRejectedValue({
+      schemaVersion: 1,
+      code: "branch_context_changed",
+      message: "Reopen the branch picker.",
+      operationId: "branch-test-1",
+      retryable: false,
+    });
+    await expect(
+      new TauriAppService().switchLocalBranch("/work/project", {
+        name: "main",
+        create: false,
+        allowDirty: false,
+        expectedHead: "old",
+        expectedBranch: "feature",
+      }),
+    ).rejects.toMatchObject({ message: "Reopen the branch picker." });
+  });
+
   it("loads pull request context and creates a draft through scoped commands", async () => {
     mocks.invoke
       .mockResolvedValueOnce({ headBranch: "feature", baseBranch: "main" })

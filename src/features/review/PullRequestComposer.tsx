@@ -32,10 +32,12 @@ export function PullRequestComposer({
   service,
   projectId,
   uncommittedCount,
+  onBusyChange,
 }: {
   service: AppService;
   projectId: string;
   uncommittedCount: number;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const [context, setContext] = useState<PullRequestContext>();
   const [loading, setLoading] = useState(true);
@@ -46,6 +48,10 @@ export function PullRequestComposer({
   const [instructions, setInstructions] = useState("");
   const [drafting, setDrafting] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  useEffect(() => {
+    onBusyChange?.(drafting || publishing);
+    return () => onBusyChange?.(false);
+  }, [drafting, publishing, onBusyChange]);
   const [allowPush, setAllowPush] = useState(false);
   const [preview, setPreview] = useState(false);
   const [publishUrl, setPublishUrl] = useState<string>();

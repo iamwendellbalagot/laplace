@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Added local branch creation and checkout to Delta (`src/features/review/BranchControl.tsx`, `src-tauri/src/git_branches.rs`):
+  - Replaced the header branch chip with a compact picker and searchable local branch list. Creation starts at current HEAD and switches immediately. Reused themed anime-console modals, reticles, chamfered actions, and shared dark/light tokens; long branch names truncate in the header and wrap in the dialog.
+  - Blocked branch changes during unsaved editor/Delta edits, Git operations, active Gen-Lens work, and PR drafting/publishing. Required explicit approval to carry uncommitted changes. Native commands reject stale branch/HEAD context and never force checkout, auto-stash, overwrite ignored files, or guess remote branches.
+  - Preserved the selected Delta view where valid, cleared branch-specific review state, refreshed history and workspace files, and restored the selected branch's local PR draft. Guarded review/history refreshes against stale responses.
+  - Verified with `npx tsc --noEmit`, `npx vitest run src/services/app-service.test.ts -t 'local branch'` (2 passed), `cargo test --locked --lib git_branches::tests::local_branch_creation_switching_and_safety_guards` (1 isolated Git unit test passed), `cargo check --locked`, `npx vite build` (1436 modules), and `git diff --check`. No UI or native-app behavior tests run.
+
 - Completed: Fixed startup rejection of databases at schema v14 by aligning `EXPECTED_SCHEMA_VERSION` with latest migration `0014_workspace_checkpoints.sql`. Existing forward migration and data remain intact. Verified with `cargo check --locked` and `git diff --check`; native-app tests not run.
 
 - Completed: Added Delta PR composer (`src/features/review/PullRequestComposer.tsx`, `src/features/review/pull-request-drafter.ts`, `src-tauri/src/pull_request.rs`):

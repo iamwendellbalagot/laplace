@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type {
   ExecutionRecord,
   QualityRun,
@@ -19,6 +20,8 @@ export type BatchLensProgress = ReviewBatchLensProgress;
 
 export function ReviewHeaderBar({
   snapshot,
+  branchControl,
+  branchPending,
   scopeMode,
   prSelected,
   compareRange,
@@ -41,6 +44,8 @@ export function ReviewHeaderBar({
   onOpenQuality,
 }: {
   snapshot?: WorkspaceReviewSnapshot;
+  branchControl?: ReactNode;
+  branchPending?: boolean;
   scopeMode: ReviewScopeMode;
   prSelected: boolean;
   compareRange: ReviewCompareRange | null;
@@ -105,9 +110,11 @@ export function ReviewHeaderBar({
               </h1>
               {snapshot && (
                 <div className="rev-meta-strip">
-                  <span className="rev-branch-chip">
-                    {snapshot.branch ?? "detached"}
-                  </span>
+                  {branchControl ?? (
+                    <span className="rev-branch-chip">
+                      {snapshot.branch ?? "detached"}
+                    </span>
+                  )}
                   <span>HEAD {snapshot.headRevision.slice(0, 8)}</span>
                   <span>{fileCount} file(s)</span>
                   {(totalAdded > 0 || totalRemoved > 0) && (
@@ -133,6 +140,7 @@ export function ReviewHeaderBar({
             aria-selected={!prSelected && scopeMode === "head"}
             className={`rev-scope-tab${!prSelected && scopeMode === "head" ? " is-active" : ""}`}
             onClick={() => onSelectScope("head")}
+            disabled={branchPending}
           >
             <span className="rev-scope-code">01</span>
             <span>Working Tree</span>
@@ -155,6 +163,7 @@ export function ReviewHeaderBar({
                 )?.label ?? "Since checkpoint"
               }
               onClick={() => onSelectScope("last_review")}
+              disabled={branchPending}
             >
               <span className="rev-scope-code">02</span>
               <span>Checkpoint</span>
@@ -169,6 +178,7 @@ export function ReviewHeaderBar({
             aria-selected={!prSelected && scopeMode === "history"}
             className={`rev-scope-tab${!prSelected && scopeMode === "history" ? " is-active" : ""}`}
             onClick={() => onSelectScope("history")}
+            disabled={branchPending}
           >
             <span className="rev-scope-code">03</span>
             <span>History</span>
@@ -179,6 +189,7 @@ export function ReviewHeaderBar({
             aria-selected={prSelected}
             className={`rev-scope-tab${prSelected ? " is-active" : ""}`}
             onClick={onSelectPR}
+            disabled={branchPending}
           >
             <span className="rev-scope-code">04</span>
             <span>PR</span>

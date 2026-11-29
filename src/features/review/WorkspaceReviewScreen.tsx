@@ -44,6 +44,7 @@ import {
 } from "./diff-lens-runner";
 import { ReviewCommitTimeline } from "./ReviewCommitTimeline";
 import { PullRequestComposer } from "./PullRequestComposer";
+import { BranchControl } from "./BranchControl";
 import {
   ReviewHeaderBar,
   type ReviewBatchLensProgress,
@@ -159,6 +160,9 @@ export function WorkspaceReviewScreen({
 
   const [scopeMode, setScopeMode] = useState<ReviewScopeMode>(initialBaseline);
   const [prSelected, setPrSelected] = useState(false);
+  const [prBusy, setPrBusy] = useState(false);
+  const [branchPending, setBranchPending] = useState(false);
+  const [branchVersion, setBranchVersion] = useState(0);
   const [compareRange, setCompareRange] = useState<ReviewCompareRange | null>(
     null,
   );
@@ -177,6 +181,8 @@ export function WorkspaceReviewScreen({
   );
   const reviewedDigestRef = useRef<string | undefined>(undefined);
   const hasLoadedRef = useRef(false);
+  const reviewRequestRef = useRef(0);
+  const commitsRequestRef = useRef(0);
   const [walkthroughFilter, setWalkthroughFilter] =
     useState<WalkthroughFilter>("all");
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
@@ -266,28 +272,33 @@ export function WorkspaceReviewScreen({
 
   const loadCommits = useCallback(async () => {
     if (!service.listReviewCommits) return;
+    const request = ++commitsRequestRef.current;
     setCommitsLoading(true);
     setCommitsError(undefined);
     try {
       const result = await service.listReviewCommits(project.id, { limit: 35 });
+      if (request !== commitsRequestRef.current) return;
       setCommitsSnapshot(result);
     } catch (failure) {
+      if (request !== commitsRequestRef.current) return;
       setCommitsError(
         errorText(failure, "Commit history could not be loaded."),
       );
     } finally {
-      setCommitsLoading(false);
+      if (request === commitsRequestRef.current) setCommitsLoading(false);
     }
   }, [project.id, service]);
 
   const loadReview = useCallback(
     async (showLoading = false, checkpointId = selectedCheckpointId) => {
+      const request = ++reviewRequestRef.current;
       if (!hasLoadedRef.current || showLoading) {
         setLoading(true);
       }
       setError(undefined);
       try {
         const next = await service.getWorkspaceReview(project.id, checkpointId);
+        if (request !== reviewRequestRef.current) return;
         hasLoadedRef.current = true;
         setSnapshot(next);
         setSelectedCheckpointId(next.selectedCheckpointId ?? undefined);
@@ -313,8 +324,13 @@ export function WorkspaceReviewScreen({
         if (next.changedFiles.length > 0 && service.getWorkspaceImpactReport) {
           void service
             .getWorkspaceImpactReport(project.id)
-            .then(setImpactReport)
-            .catch(() => setImpactReport(undefined));
+            .then((report) => {
+              if (request === reviewRequestRef.current) setImpactReport(report);
+            })
+            .catch(() => {
+              if (request === reviewRequestRef.current)
+                setImpactReport(undefined);
+            });
         } else {
           setImpactReport(undefined);
         }
@@ -330,6 +346,7 @@ export function WorkspaceReviewScreen({
               next.selectedCheckpointId ?? undefined,
             )
             .then((wt) => {
+              if (request !== reviewRequestRef.current) return;
               setWalkthrough(wt);
               setReviewedStepIds((prev) =>
                 reconcileReviewedSteps(
@@ -346,17 +363,21 @@ export function WorkspaceReviewScreen({
                   : wt.steps[0]?.id,
               );
             })
-            .catch(() => setWalkthrough(undefined));
+            .catch(() => {
+              if (request === reviewRequestRef.current)
+                setWalkthrough(undefined);
+            });
         } else {
           setWalkthrough(undefined);
           setActiveStepId(undefined);
         }
       } catch (failure) {
+        if (request !== reviewRequestRef.current) return;
         setError(
           errorText(failure, "Working-tree review could not be loaded."),
         );
       } finally {
-        setLoading(false);
+        if (request === reviewRequestRef.current) setLoading(false);
       }
     },
     [isArchiveMode, project.id, scopeMode, selectedCheckpointId, service],
@@ -369,7 +390,14 @@ export function WorkspaceReviewScreen({
       .listBehaviorComparisons(project.id)
       .then(setComparisons)
       .catch(() => setComparisons([]));
-  }, [loadCommits, loadReview, project.id, service, syncVersion]);
+  }, [
+    branchVersion,
+    loadCommits,
+    loadReview,
+    project.id,
+    service,
+    syncVersion,
+  ]);
 
   const enterCommitCompare = useCallback(
     async (range: ReviewCompareRange) => {
@@ -1512,6 +1540,58 @@ export function WorkspaceReviewScreen({
     >
       <ReviewHeaderBar
         snapshot={snapshot}
+        branchPending={branchPending}
+        branchControl={
+          snapshot && (
+            <BranchControl
+              service={service}
+              projectId={project.id}
+              branch={snapshot.branch}
+              disabled={
+                loading ||
+                actionPending ||
+                branchPending ||
+                prBusy ||
+                savingInline ||
+                savingFiles ||
+                Boolean(batchLensProgress?.running) ||
+                activeLensEntry?.status === "running"
+              }
+              unsaved={dirtyCount > 0 || inlineDirty}
+              onPendingChange={setBranchPending}
+              onSwitched={async () => {
+                reviewRequestRef.current += 1;
+                commitsRequestRef.current += 1;
+                setLoading(true);
+                setCompareRange(null);
+                setArchiveFiles([]);
+                setSelectedCheckpointId(undefined);
+                setSelectedFile(undefined);
+                setSelectedPaths([]);
+                setDiffPair(undefined);
+                setEditedContent(undefined);
+                setCommitMessage("");
+                setAllowUnverified(false);
+                setCommitsSnapshot(undefined);
+                setWalkthrough(undefined);
+                setImpactReport(undefined);
+                setReviewedStepIds(new Set());
+                reviewedDigestRef.current = undefined;
+                setBranchVersion((version) => version + 1);
+                try {
+                  await onWorkspaceMutated();
+                } catch (failure) {
+                  setError(
+                    errorText(
+                      failure,
+                      "Branch switched, but workspace refresh failed. Refresh Delta to retry.",
+                    ),
+                  );
+                }
+              }}
+            />
+          )
+        }
         scopeMode={scopeMode}
         prSelected={prSelected}
         compareRange={compareRange}
@@ -1519,7 +1599,7 @@ export function WorkspaceReviewScreen({
         totalAdded={totalAdded}
         totalRemoved={totalRemoved}
         loading={loading}
-        actionPending={actionPending}
+        actionPending={actionPending || branchPending}
         lensEntry={activeLensEntry}
         batchLensProgress={batchLensProgress}
         latestQualityRun={latestQualityRun}
@@ -1543,8 +1623,10 @@ export function WorkspaceReviewScreen({
 
       {prSelected && (
         <PullRequestComposer
+          key={`${project.id}:${branchVersion}:${snapshot?.branch ?? "detached"}`}
           service={service}
           projectId={project.id}
+          onBusyChange={setPrBusy}
           uncommittedCount={
             (snapshot?.changedFiles.length ?? 0) +
             dirtyCount +

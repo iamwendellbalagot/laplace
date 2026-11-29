@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   IPC_SCHEMA_VERSION,
+  type BranchContext,
+  type SwitchBranchInput,
   type AppEvent,
   type IpcError,
   type PingRequest,
@@ -297,6 +299,8 @@ export interface AppService {
     checkpointId?: string,
   ): Promise<WorkspaceReviewSnapshot>;
   getPullRequestContext(projectId: string): Promise<PullRequestContext>;
+  listLocalBranches(projectId: string): Promise<BranchContext>;
+  switchLocalBranch(projectId: string, input: SwitchBranchInput): Promise<void>;
   createDraftPullRequest(
     projectId: string,
     baseBranch: string,
@@ -1054,6 +1058,27 @@ export class TauriAppService implements AppService {
       return await invoke<PullRequestContext>("get_pull_request_context", {
         request,
       });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async listLocalBranches(projectId: string): Promise<BranchContext> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<BranchContext>("list_local_branches", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async switchLocalBranch(
+    projectId: string,
+    input: SwitchBranchInput,
+  ): Promise<void> {
+    const request = { ...this.workspaceRequest(projectId), ...input };
+    try {
+      await invoke("switch_local_branch", { request });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }

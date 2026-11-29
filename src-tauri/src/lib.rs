@@ -28,6 +28,7 @@ mod compare;
 mod context;
 mod db_recovery;
 mod fs_service;
+mod git_branches;
 mod git_service;
 mod impact;
 mod pull_request;
@@ -1850,6 +1851,8 @@ pub fn run() {
             impact::get_workspace_impact_report,
             walkthrough::get_workspace_walkthrough,
             git_service::git_status,
+            git_branches::list_local_branches,
+            git_branches::switch_local_branch,
             git_service::git_diff,
             git_service::create_candidate_worktree,
             git_service::inspect_worktree_experiment,
