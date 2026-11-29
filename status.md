@@ -1,7 +1,7 @@
 # Status
 
 - Completed: Redesigned Rook Candidate Worktree Review (`src/features/rook/RookPanel.tsx`, `src/styles.css`):
-  - **Scoped Modal Theme**: Rendered review dialog inside themed app shell, fixed opaque surface/backdrop, and added console header, branch identity, file/add/remove summary, responsive layout, and light/dark token support.
+  - **Scoped Modal Theme**: Portaled review dialog to the app-shell top layer to preserve theme tokens without constraining modal position to Rook dock. Added opaque backdrop, console reticles, branch identity, change summary, responsive layout, and light/dark token support.
   - **Readable Patch Review**: Promoted filenames and directory paths, surfaced file overlap warnings, colored additions/deletions, removed Git boilerplate, prevented long lines from wrapping, and added clean/binary diff empty states.
   - **Safer Actions**: Moved Verify/Apply/Discard into stable footer, confirmed destructive discard inline, surfaced apply/discard errors in the modal, and clarified this view shows uncommitted candidate changes.
   - Verified with `npx prettier --write src/features/rook/RookPanel.tsx src/styles.css`, `npx tsc --noEmit`, `npx vite build` (1433 modules), and `git diff --check`. UI/native tests not run per `AGENTS.md`.
