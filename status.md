@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Fixed startup rejection of databases at schema v14 by aligning `EXPECTED_SCHEMA_VERSION` with latest migration `0014_workspace_checkpoints.sql`. Existing forward migration and data remain intact. Verified with `cargo check --locked` and `git diff --check`; native-app tests not run.
+
 - Completed: Added Delta PR composer (`src/features/review/PullRequestComposer.tsx`, `src/features/review/pull-request-drafter.ts`, `src-tauri/src/pull_request.rs`):
   - Added fourth `PR` tab with branch/base/repository and committed-diff summary, edit/Markdown preview, Rook streaming/cancel/error handling, per-branch/base local drafts, refresh drift warning, and uncommitted-change warning.
   - Drafting uses an ephemeral Rook Ask session and repository PR template. Publishing uses `gh pr create --draft`, detects existing PRs, and requires explicit approval before pushing unpublished commits.
