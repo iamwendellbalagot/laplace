@@ -14,6 +14,13 @@ import type {
 } from "../../services/contracts";
 import { SecurityScreen } from "./SecurityScreen";
 
+const runIsolatedDeepReview = vi.hoisted(() => vi.fn());
+
+vi.mock("./security-review", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./security-review")>()),
+  runIsolatedDeepReview,
+}));
+
 const sampleProject: ProjectSummary = {
   id: "/work/laplace-demo",
   name: "laplace-demo",
@@ -261,6 +268,64 @@ describe("SecurityScreen", () => {
     expect(
       await screen.findByText(/Ready to scan laplace-demo/i),
     ).toBeInTheDocument();
+  });
+
+  it("sends a Deep Review verdict's finding to Consult Rook from its card", async () => {
+    const onConsultFinding = vi.fn(async () => undefined);
+    runIsolatedDeepReview.mockImplementation(
+      async (options: { targetFindingIds: string[] }) => ({
+        assessments: options.targetFindingIds.map((findingId) => ({
+          findingId,
+          verdict: "needs_context",
+          confidence: "medium",
+          headline: "Input source unclear",
+          rationale: "The caller sits outside the excerpt.",
+          nextStep: "Read the route handler.",
+        })),
+        findings: [],
+        summary: "Reviewed one finding.",
+        modelName: null,
+      }),
+    );
+    const service = makeService({
+      listSecurityScans: vi.fn(async () => [makeCompletedScan()]),
+    });
+
+    render(
+      <SecurityScreen
+        service={service}
+        project={sampleProject}
+        browserPreview={false}
+        onConsultFinding={onConsultFinding}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Open latest report/i }),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /Deep Review/i }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Approve & run Deep Review/i }),
+      ).toBeEnabled(),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Approve & run Deep Review/i }),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Consult Rook ↗" }),
+    );
+    await waitFor(() => expect(onConsultFinding).toHaveBeenCalledTimes(1));
+    expect(onConsultFinding).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Avoid dynamic code evaluation via eval()",
+      }),
+      expect.objectContaining({
+        verdict: "needs_context",
+        headline: "Input source unclear",
+      }),
+    );
   });
 
   it("remembers the selected scan across tab unmounts/remounts in the same session", async () => {

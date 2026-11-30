@@ -217,6 +217,10 @@ interface SecurityScreenProps {
   onLaunchRemediation?: (
     request: SecurityRemediationLaunchRequest,
   ) => Promise<void>;
+  onConsultFinding?: (
+    finding: SecurityFinding,
+    assessment: DeepReviewAssessment,
+  ) => Promise<void>;
   onFocusRook?: () => void;
   onApplyRookWorktree?: () => Promise<void>;
   onMarkRemediationReScanned?: (scanId: string) => void;
@@ -232,6 +236,7 @@ export function SecurityScreen({
   activeWorktree = null,
   securityBatch = null,
   onLaunchRemediation,
+  onConsultFinding,
   onFocusRook,
   onApplyRookWorktree,
   onMarkRemediationReScanned,
@@ -883,6 +888,21 @@ export function SecurityScreen({
       return;
     }
     setRemediationModal({ preset, singleFindingId });
+  }
+
+  async function handleConsultFinding(
+    finding: SecurityFinding,
+    assessment: DeepReviewAssessment,
+  ) {
+    if (!onConsultFinding) return;
+    setReviewError(null);
+    try {
+      await onConsultFinding(finding, assessment);
+    } catch (error) {
+      setReviewError(
+        error instanceof Error ? error.message : "Could not consult Rook.",
+      );
+    }
   }
 
   async function handleVerifyAfterRemediation() {
@@ -2663,6 +2683,21 @@ export function SecurityScreen({
                                               }
                                             >
                                               Fix with Rook ↗
+                                            </button>
+                                          ) : null}
+                                          {onConsultFinding ? (
+                                            <button
+                                              type="button"
+                                              className="security-text-action"
+                                              disabled={rookBusy}
+                                              onClick={() =>
+                                                void handleConsultFinding(
+                                                  finding,
+                                                  assessment,
+                                                )
+                                              }
+                                            >
+                                              Consult Rook ↗
                                             </button>
                                           ) : null}
                                         </div>

@@ -238,6 +238,74 @@ export function buildDeepReviewPrompt(approvedContextPayload: string): string {
   ].join("\n");
 }
 
+export function buildConsultFindingPrompt(
+  finding: SecurityFinding,
+  assessment: DeepReviewAssessment | undefined,
+): string {
+  const lines = [
+    `Finding ID: ${finding.id}`,
+    `Title: ${finding.title}`,
+    `Severity: ${finding.severity}`,
+    `Category: ${finding.category}`,
+    `Rule: ${finding.ruleId}`,
+  ];
+  if (finding.path) {
+    const range =
+      finding.startLine &&
+      finding.endLine &&
+      finding.endLine !== finding.startLine
+        ? `${finding.startLine}-${finding.endLine}`
+        : finding.startLine
+          ? `${finding.startLine}`
+          : "";
+    lines.push(`Location: ${finding.path}${range ? `:${range}` : ""}`);
+  }
+  if (finding.package) {
+    const version = finding.package.installedVersion
+      ? ` ${finding.package.installedVersion}`
+      : "";
+    const fixed = finding.package.fixedVersion
+      ? `, fixed in ${finding.package.fixedVersion}`
+      : "";
+    lines.push(`Package: ${finding.package.name}${version}${fixed}`);
+  }
+  if (finding.cve) lines.push(`CVE: ${finding.cve}`);
+
+  const verdictLines = assessment
+    ? [
+        `Deep Review verdict: ${assessment.verdict} (${assessment.confidence} confidence)`,
+        `Headline: ${assessment.headline}`,
+        `Rationale: ${assessment.rationale}`,
+        `Suggested next step: ${assessment.nextStep}`,
+      ]
+    : ["Deep Review verdict: none recorded yet."];
+
+  const checks = [
+    "- Open the flagged code, the code that feeds it input, and any validation, sanitization, or auth around it.",
+    finding.package
+      ? "- Check the manifest and lockfile for the installed version, and whether the vulnerable code path is used."
+      : null,
+    "- Decide whether the risk is real and reachable, or a false positive. Name the evidence that settles it.",
+    "- End with one verdict line (CONFIRMED RISK, FALSE POSITIVE, or NEEDS INFO), then the concrete next step.",
+    finding.secretRedacted
+      ? "- This finding is a secret. Do not print, quote, or guess the secret value, even if you can read the file."
+      : null,
+  ].filter((line): line is string => line !== null);
+
+  return [
+    "Consult on one scanner finding in this workspace. Stay in Ask mode: read-only, no edits, no commands that change files.",
+    "",
+    "FINDING",
+    ...lines,
+    "",
+    "DEEP REVIEW RESULT (isolated, snippet-only)",
+    ...verdictLines,
+    "",
+    "VERIFY IN THE WORKSPACE",
+    ...checks,
+  ].join("\n");
+}
+
 const DEFAULT_HEADLINE: Record<DeepReviewVerdict, string> = {
   confirmed_risk: "Rook confirmed this risk",
   likely_false_positive: "Rook thinks this is a false positive",

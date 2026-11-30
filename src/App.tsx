@@ -97,6 +97,11 @@ import { checkRookModelAvailability } from "./features/editor/file-xray";
 import { QualityScreen } from "./features/quality/QualityScreen";
 import type { QualityRemediationLaunchRequest } from "./features/quality/quality-remediation";
 import type { SecurityRemediationLaunchRequest } from "./features/security/security-remediation";
+import type { SecurityFinding } from "./features/security/security-domain";
+import {
+  buildConsultFindingPrompt,
+  type DeepReviewAssessment,
+} from "./features/security/security-review";
 import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
 import { ProjectTrustModal } from "./features/shell/ProjectTrustModal";
 import {
@@ -1681,6 +1686,28 @@ export function App({ service, browserPreview = false }: AppProps) {
       },
       onRollback: () => useRookStore.getState().setSecurityBatch(null),
     });
+  }
+
+  async function consultSecurityFinding(
+    finding: SecurityFinding,
+    assessment: DeepReviewAssessment,
+  ) {
+    if (!activeProject || browserPreview) return;
+    const store = useRookStore.getState();
+    if (rookStarting.current || store.runId) {
+      throw new Error("Wait for the active Rook turn to finish first.");
+    }
+    const prompt = buildConsultFindingPrompt(finding, assessment);
+    store.setDraft(prompt);
+    rookDraftByProject.current[activeProject.id] = prompt;
+    focusDockedRook();
+    if (rookMode !== "ask") {
+      await switchRookMode("ask");
+    } else if (store.session) {
+      await startNewRookChat();
+    } else {
+      await ensureRookSession(activeProject, "ask");
+    }
   }
 
   async function launchQualityRemediation(
@@ -3924,6 +3951,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         activeWorktree={rookActiveWorktree}
         securityBatch={securityBatch}
         onLaunchRemediation={launchSecurityRemediation}
+        onConsultFinding={consultSecurityFinding}
         onFocusRook={focusDockedRook}
         onApplyRookWorktree={applyActiveWorktree}
         onMarkRemediationReScanned={(scanId) => {

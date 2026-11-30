@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Defense Deep Review verdicts can be consulted in Rook's Workspace Ask mode (`src/features/security/SecurityScreen.tsx`, `src/features/security/security-review.ts`, `src/App.tsx`):
+  - Each verdict card has **Consult Rook ↗**. It starts a new Ask session with the finding, its location or package, and the Deep Review verdict as a draft in the composer. Nothing is sent until you send it.
+  - The prompt tells Rook to check callers, validation, and manifests in the workspace, and to end with CONFIRMED RISK, FALSE POSITIVE, or NEEDS INFO. Secret findings are told not to echo the value.
+  - Verified with `pnpm exec tsc --noEmit` and `pnpm exec vitest run src/features/security` (31 passed). Manual check in a running window pending.
+
 - Completed: Defense no longer auto-selects findings after a scan, and the queue has Select all / Unselect all (`src/features/security/SecurityScreen.tsx`, `src/features/security/SecurityScreen.test.tsx`, `src/styles.css`):
   - A scan load starts with nothing checked. Deep Review still falls back to the focused finding when nothing is checked.
   - **Select all** and **Unselect all** sit in the queue header. They act on the visible (filtered) findings, which is every actionable finding when no filter is active.

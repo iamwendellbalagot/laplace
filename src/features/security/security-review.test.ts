@@ -4,6 +4,7 @@ import type { SecurityFinding } from "./security-domain";
 import {
   REDACTED_LINE_MARKER,
   buildApprovedReviewContext,
+  buildConsultFindingPrompt,
   parseDeepReviewResponse,
   planReviewSnippets,
 } from "./security-review";
@@ -231,6 +232,61 @@ describe("security deep review helpers", () => {
       confidence: "low",
       headline: "No verdict returned",
     });
+  });
+
+  it("builds a consult prompt that carries the finding and its Deep Review verdict", () => {
+    const prompt = buildConsultFindingPrompt(
+      { ...sampleFindings[0], endLine: 12 },
+      {
+        findingId: "f1",
+        verdict: "needs_context",
+        confidence: "medium",
+        headline: "Input source unclear",
+        rationale: "The caller is outside the excerpt.",
+        nextStep: "Read the route handler.",
+      },
+    );
+
+    expect(prompt).toContain("Stay in Ask mode");
+    expect(prompt).toContain("Rule: laplace.javascript.dynamic-code-eval");
+    expect(prompt).toContain("Location: src/app.ts:10-12");
+    expect(prompt).toContain(
+      "Deep Review verdict: needs_context (medium confidence)",
+    );
+    expect(prompt).toContain("Rationale: The caller is outside the excerpt.");
+    expect(prompt).toContain("Suggested next step: Read the route handler.");
+    expect(prompt).not.toContain("Do not print, quote, or guess");
+  });
+
+  it("adds dependency guidance and no secret rule for a dependency finding", () => {
+    const prompt = buildConsultFindingPrompt(
+      {
+        ...sampleFindings[0],
+        category: "dependency",
+        package: {
+          name: "lodash",
+          installedVersion: "4.17.20",
+          fixedVersion: "4.17.21",
+        },
+        cve: "CVE-2021-23337",
+      },
+      undefined,
+    );
+
+    expect(prompt).toContain("Package: lodash 4.17.20, fixed in 4.17.21");
+    expect(prompt).toContain("CVE: CVE-2021-23337");
+    expect(prompt).toContain("Check the manifest and lockfile");
+    expect(prompt).not.toContain(
+      "Do not print, quote, or guess the secret value",
+    );
+    expect(prompt).toContain("Deep Review verdict: none recorded yet.");
+  });
+
+  it("forbids echoing the secret value for a redacted secret finding", () => {
+    const prompt = buildConsultFindingPrompt(sampleFindings[1], undefined);
+
+    expect(prompt).toContain("Do not print, quote, or guess the secret value");
+    expect(prompt).not.toContain("Check the manifest and lockfile");
   });
 
   it("returns unverified assessments for every target when Rook's reply is unreadable", () => {
