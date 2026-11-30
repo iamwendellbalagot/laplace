@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Defense no longer auto-selects findings after a scan, and the queue has Select all / Unselect all (`src/features/security/SecurityScreen.tsx`, `src/features/security/SecurityScreen.test.tsx`, `src/styles.css`):
+  - A scan load starts with nothing checked. Deep Review still falls back to the focused finding when nothing is checked.
+  - **Select all** and **Unselect all** sit in the queue header. They act on the visible (filtered) findings, which is every actionable finding when no filter is active.
+  - Verified with `pnpm exec tsc --noEmit` and `pnpm exec vitest run src/features/security` (32 passed). Manual check in a running window pending.
+
 - Completed: Deep Review with Rook validates the selected findings (`src/features/security/SecurityScreen.tsx`, `src/features/security/security-review.ts`, `src/features/editor/file-xray.ts`, `src/styles.css`):
   - **Targets**: Deep Review validates the checked scanner findings, or the focused finding when none are checked. "Validate this finding with Rook ↗" validates only that finding.
   - **Auto-staged context**: Code for each target is read automatically (±6 lines, nearby ranges in the same file merged, 18k total budget). Secret lines are masked. The payload is still shown in the preview, and "Approve & run" is still the consent step.

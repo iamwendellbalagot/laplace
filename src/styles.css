@@ -11531,8 +11531,20 @@ dialog.anime-modal::backdrop {
   letter-spacing: 0;
 }
 
-.security-text-action:hover {
+.security-text-action:hover:not(:disabled) {
   text-decoration: underline;
+}
+
+.security-text-action:disabled {
+  color: var(--muted);
+  cursor: default;
+  opacity: 0.5;
+}
+
+.security-queue-select-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .security-queue-list {

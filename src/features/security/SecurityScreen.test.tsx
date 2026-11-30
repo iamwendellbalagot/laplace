@@ -428,9 +428,13 @@ describe("SecurityScreen", () => {
     await screen.findByRole("button", { name: /Fix All \(2\)/i });
 
     expect(
+      screen.getByRole("button", { name: /Selected \(0\)/i }),
+    ).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    expect(
       screen.getByRole("button", { name: /Selected \(2\)/i }),
     ).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: /Clear visible/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Unselect all" }));
     expect(
       screen.getByRole("button", { name: /Selected \(0\)/i }),
     ).toBeDisabled();

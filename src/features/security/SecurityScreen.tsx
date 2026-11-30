@@ -487,14 +487,7 @@ export function SecurityScreen({
   }, [activeScan, project]);
 
   useEffect(() => {
-    const defaultIds = findings
-      .filter(
-        (item) =>
-          item.origin === "scanner" && item.classification !== "resolved",
-      )
-      .slice(0, 10)
-      .map((item) => item.id);
-    setSelectedForReview(defaultIds);
+    setSelectedForReview([]);
     setSelectedFindingId(findings[0]?.id ?? null);
     setApprovedSnippets([]);
     setContextNotice(null);
@@ -766,6 +759,9 @@ export function SecurityScreen({
   const allVisibleSelected =
     visibleActionableIds.length > 0 &&
     visibleActionableIds.every((id) => selectedForReview.includes(id));
+  const anyVisibleSelected = visibleActionableIds.some((id) =>
+    selectedForReview.includes(id),
+  );
 
   const remediationCounts = useMemo(
     () => countRemediationPresetMatches(findings, selectedForReview),
@@ -1866,31 +1862,38 @@ export function SecurityScreen({
                             {findings.length === 1 ? "" : "s"}
                           </span>
                           {visibleActionableIds.length > 0 ? (
-                            <button
-                              type="button"
-                              className="security-text-action"
-                              onClick={() => {
-                                if (allVisibleSelected) {
-                                  setSelectedForReview((prev) =>
-                                    prev.filter(
-                                      (id) =>
-                                        !visibleActionableIds.includes(id),
-                                    ),
-                                  );
-                                } else {
+                            <div className="security-queue-select-actions">
+                              <button
+                                type="button"
+                                className="security-text-action"
+                                disabled={allVisibleSelected}
+                                onClick={() =>
                                   setSelectedForReview((prev) => [
                                     ...new Set([
                                       ...prev,
                                       ...visibleActionableIds,
                                     ]),
-                                  ]);
+                                  ])
                                 }
-                              }}
-                            >
-                              {allVisibleSelected
-                                ? "Clear visible"
-                                : "Select visible"}
-                            </button>
+                              >
+                                Select all
+                              </button>
+                              <button
+                                type="button"
+                                className="security-text-action"
+                                disabled={!anyVisibleSelected}
+                                onClick={() =>
+                                  setSelectedForReview((prev) =>
+                                    prev.filter(
+                                      (id) =>
+                                        !visibleActionableIds.includes(id),
+                                    ),
+                                  )
+                                }
+                              >
+                                Unselect all
+                              </button>
+                            </div>
                           ) : null}
                         </div>
 
