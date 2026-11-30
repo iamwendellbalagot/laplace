@@ -473,6 +473,37 @@ describe("TauriAppService", () => {
     });
   });
 
+  it("routes custom provider list, upsert, and remove over native IPC", async () => {
+    const snapshot = { path: "/home/u/.pi/agent/models.json", providers: [] };
+    mocks.invoke.mockResolvedValue(snapshot);
+    const service = new TauriAppService();
+    await service.listCustomProviders();
+    await service.upsertCustomProvider({
+      id: "RONE_Models",
+      baseUrl: "https://ai.example.com/v1",
+      api: "openai-completions",
+      authMode: "env",
+      apiKeyRef: "$RONE_API_KEY",
+      models: [{ id: "gpt-6-sol" }],
+    });
+    await service.removeCustomProvider("RONE_Models");
+    expect(mocks.invoke).toHaveBeenNthCalledWith(1, "list_custom_providers");
+    expect(mocks.invoke).toHaveBeenNthCalledWith(2, "upsert_custom_provider", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        provider: expect.objectContaining({ id: "RONE_Models" }),
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(3, "remove_custom_provider", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        id: "RONE_Models",
+      },
+    });
+  });
+
   it("reads and updates the local Rook developer checkout setting", async () => {
     mocks.invoke
       .mockResolvedValueOnce({ enabled: true, checkoutPath: null })

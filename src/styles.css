@@ -2590,6 +2590,216 @@ kbd,
   border-top: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 60%, transparent);
 }
+.rook-custom-provider-dialog {
+  font-family: var(--mono);
+}
+
+.rook-custom-provider-frame {
+  width: min(720px, 94vw);
+  max-height: min(84vh, 680px);
+}
+
+.rook-custom-provider-body {
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.rook-custom-provider-trigger {
+  border-color: color-mix(in srgb, var(--brass) 45%, var(--border));
+  color: var(--brass-light);
+}
+
+.rook-custom-provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rook-custom-empty {
+  padding: 12px 0;
+  color: var(--text-muted);
+  font: 11px/1.4 var(--mono);
+}
+
+.rook-custom-provider-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--brass);
+  background: var(--surface);
+}
+
+.rook-custom-provider-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rook-custom-provider-path {
+  color: var(--text-muted);
+  font: 10px/1.3 var(--mono);
+  word-break: break-all;
+}
+
+.rook-custom-provider-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.rook-custom-auth-tag {
+  color: var(--text-secondary);
+  font: 600 9px/1 var(--mono);
+  letter-spacing: 0.08em;
+}
+
+.rook-custom-auth-tag.is-warn {
+  color: var(--amber);
+}
+
+.rook-custom-provider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.rook-custom-danger-btn {
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 60%, var(--border));
+  background: color-mix(in srgb, var(--red) 12%, var(--canvas));
+  color: var(--red);
+  font: 600 10px/1 var(--mono);
+  cursor: pointer;
+}
+
+.rook-custom-danger-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.rook-custom-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rook-custom-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rook-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.08em;
+}
+
+.rook-custom-field .rook-setup-input,
+.rook-custom-field .rook-setup-select {
+  width: 100%;
+}
+
+.rook-custom-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font: 11px/1.5 var(--mono);
+}
+
+.rook-custom-warning {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 55%, var(--border));
+  border-left: 2px solid var(--amber);
+  color: var(--amber);
+  font: 11px/1.5 var(--mono);
+}
+
+.rook-custom-error {
+  margin: 0;
+  color: var(--red);
+  font: 11px/1.5 var(--mono);
+}
+
+.rook-custom-models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.rook-custom-model-head,
+.rook-custom-model-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 0.8fr 0.8fr 24px;
+  align-items: center;
+  gap: 6px;
+}
+
+.rook-custom-model-head {
+  color: var(--text-muted);
+  font: 600 9px/1 var(--mono);
+  letter-spacing: 0.1em;
+}
+
+.rook-custom-remove-row {
+  width: 24px;
+  height: 32px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--text-secondary);
+  font: 600 14px/1 var(--mono);
+  cursor: pointer;
+}
+
+.rook-custom-remove-row:hover {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.rook-custom-add-model {
+  align-self: flex-start;
+}
+
+.rook-custom-foot {
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+@media (max-width: 640px) {
+  .rook-custom-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .rook-custom-model-head {
+    display: none;
+  }
+  .rook-custom-model-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .rook-custom-provider-row {
+    grid-template-columns: 1fr;
+  }
+  .rook-custom-provider-meta {
+    align-items: flex-start;
+  }
+}
+
 .rook-version-note {
   align-self: center;
 }

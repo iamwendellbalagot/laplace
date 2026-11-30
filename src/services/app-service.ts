@@ -62,6 +62,8 @@ import {
   type RookPermissionChoice,
   type RookModel,
   type RookProvider,
+  type CustomProviderInput,
+  type CustomProvidersSnapshot,
   type RookSessionSummary,
   type RookSessionMessage,
   type FileContextSnapshot,
@@ -493,6 +495,11 @@ export interface AppService {
     sessionId: string,
   ): Promise<{ models: RookModel[]; currentModel: RookModel | null }>;
   selectRookModel(sessionId: string, model: RookModel): Promise<RookModel>;
+  listCustomProviders(): Promise<CustomProvidersSnapshot>;
+  upsertCustomProvider(
+    provider: CustomProviderInput,
+  ): Promise<CustomProvidersSnapshot>;
+  removeCustomProvider(id: string): Promise<CustomProvidersSnapshot>;
   loginRookProvider(
     sessionId: string,
     loginId: string,
@@ -1866,6 +1873,42 @@ export class TauriAppService implements AppService {
       },
     });
     return response;
+  }
+
+  async listCustomProviders(): Promise<CustomProvidersSnapshot> {
+    return invoke<CustomProvidersSnapshot>("list_custom_providers");
+  }
+
+  async upsertCustomProvider(
+    provider: CustomProviderInput,
+  ): Promise<CustomProvidersSnapshot> {
+    const request = {
+      schemaVersion: IPC_SCHEMA_VERSION,
+      operationId: crypto.randomUUID(),
+      provider,
+    };
+    try {
+      return await invoke<CustomProvidersSnapshot>("upsert_custom_provider", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async removeCustomProvider(id: string): Promise<CustomProvidersSnapshot> {
+    const request = {
+      schemaVersion: IPC_SCHEMA_VERSION,
+      operationId: crypto.randomUUID(),
+      id,
+    };
+    try {
+      return await invoke<CustomProvidersSnapshot>("remove_custom_provider", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
   }
 
   async selectRookModel(

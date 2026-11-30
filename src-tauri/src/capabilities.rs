@@ -317,7 +317,7 @@ fn mcp_config_paths(root: &Path) -> (PathBuf, PathBuf) {
     (project, pi_agent_dir().join("mcp.json"))
 }
 
-fn pi_agent_dir() -> PathBuf {
+pub(crate) fn pi_agent_dir() -> PathBuf {
     std::env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".pi").join("agent"))
@@ -1461,7 +1461,7 @@ fn command_on_path(cmd: &str) -> bool {
     dirs.iter().any(|dir| dir.join(cmd).is_file())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     let parent = path.parent().ok_or("Invalid path.")?;
     fs::create_dir_all(parent).map_err(|_| "Could not create directory.".to_owned())?;
     let tmp = path.with_extension(format!("laplace-{}.tmp", crypto_operation_id()));
@@ -1482,7 +1482,7 @@ fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> 
     })
 }
 
-fn is_symlink(path: &Path) -> bool {
+pub(crate) fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)

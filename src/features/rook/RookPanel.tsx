@@ -15,6 +15,7 @@ import {
   formatFailureContextExcerpt,
   serializeRookContextChips,
 } from "../runs/stack-trace";
+import { CustomProviderDialog } from "./CustomProviderDialog";
 import { hasPendingTouchedDiff, segmentsForMessage } from "./rook-markdown";
 import {
   buildModelCatalogView,
@@ -210,6 +211,7 @@ export function RookPanel({
   const shouldAutoScrollRef = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [customProvidersOpen, setCustomProvidersOpen] = useState(false);
   const lastModelPickerNonceRef = useRef(modelPickerRequestNonce);
   const pendingModelPickerOpenRef = useRef(false);
   const [setupModel, setSetupModel] = useState<RookModel>();
@@ -1852,6 +1854,14 @@ export function RookPanel({
                             </div>
 
                             <div className="rook-catalog-controls">
+                              <button
+                                type="button"
+                                className="rook-catalog-mini-btn rook-custom-provider-trigger"
+                                disabled={pending}
+                                onClick={() => setCustomProvidersOpen(true)}
+                              >
+                                Custom Providers
+                              </button>
                               {catalogView.divisions.length > 1 && (
                                 <select
                                   className="rook-catalog-provider-select"
@@ -2065,6 +2075,19 @@ export function RookPanel({
                         </footer>
                       </div>
                     </dialog>
+
+                    <CustomProviderDialog
+                      service={service}
+                      open={customProvidersOpen}
+                      runActive={Boolean(runId)}
+                      onClose={(changed) => {
+                        setCustomProvidersOpen(false);
+                        if (changed) {
+                          setModelPickerOpen(false);
+                          useRookStore.getState().requestRookRestart();
+                        }
+                      }}
+                    />
 
                     <dialog
                       ref={setupDialogRef}

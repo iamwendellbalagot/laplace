@@ -424,6 +424,15 @@ export function App({ service, browserPreview = false }: AppProps) {
   const qualityBatch = useRookStore((s) => s.qualityBatch);
   const rookCurrentModel = useRookStore((s) => s.currentModel);
   const rookProviders = useRookStore((s) => s.providers);
+  const rookRestartRequestNonce = useRookStore(
+    (s) => s.rookRestartRequestNonce,
+  );
+  const handledRookRestartNonce = useRef(rookRestartRequestNonce);
+  useEffect(() => {
+    if (rookRestartRequestNonce === handledRookRestartNonce.current) return;
+    handledRookRestartNonce.current = rookRestartRequestNonce;
+    void restartRookSession();
+  }, [rookRestartRequestNonce]);
   const [latestQuality, setLatestQuality] = useState<{
     projectId: string;
     run: QualityRun | null;
@@ -1373,6 +1382,18 @@ export function App({ service, browserPreview = false }: AppProps) {
       await service.stopRookAsk(previousSession).catch(() => undefined);
     }
     await ensureRookSession(activeProject, nextMode, true);
+  }
+
+  async function restartRookSession() {
+    const store = useRookStore.getState();
+    if (!activeProject || rookStarting.current || store.runId) return;
+    const previousSession = store.session;
+    store.setSession(undefined);
+    if (previousSession) {
+      await service.stopRookAsk(previousSession).catch(() => undefined);
+    }
+    await ensureRookSession(activeProject, rookMode, true);
+    useRookStore.getState().requestOpenModelPicker();
   }
 
   function requestWorkspaceTrust(

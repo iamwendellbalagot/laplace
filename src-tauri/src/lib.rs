@@ -26,6 +26,7 @@ mod capabilities;
 mod checks_service;
 mod compare;
 mod context;
+mod custom_providers;
 mod db_recovery;
 mod fs_service;
 mod git_branches;
@@ -1883,6 +1884,9 @@ pub fn run() {
             capabilities::save_skill,
             capabilities::delete_skill,
             capabilities::import_external_skill,
+            custom_providers::list_custom_providers,
+            custom_providers::upsert_custom_provider,
+            custom_providers::remove_custom_provider,
             rook_runtime::get_runtime_diagnostics,
             pulse::get_workspace_pulse,
             watcher::start_workspace_watcher,

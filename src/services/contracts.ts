@@ -814,6 +814,41 @@ export interface RookModel {
   missingEnvironmentVariables?: string[];
 }
 
+export type CustomProviderApi =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai";
+
+export type CustomProviderAuthMode = "stored" | "env" | "command";
+
+export interface CustomProviderModel {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+}
+
+export interface CustomProviderConfig {
+  id: string;
+  name?: string;
+  baseUrl: string;
+  api: CustomProviderApi;
+  /** "literal" marks a legacy raw key in models.json; it is read-only and never sent back. */
+  authMode: CustomProviderAuthMode | "literal";
+  apiKeyRef?: string;
+  models: CustomProviderModel[];
+}
+
+export type CustomProviderInput = Omit<CustomProviderConfig, "authMode"> & {
+  authMode: CustomProviderAuthMode;
+};
+
+export interface CustomProvidersSnapshot {
+  path: string;
+  providers: CustomProviderConfig[];
+}
+
 export interface RookAuthPrompt {
   type: "text" | "secret" | "manual_code" | "select";
   message: string;

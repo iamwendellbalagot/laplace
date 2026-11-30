@@ -1,5 +1,13 @@
 # Status
 
+- Completed: Added Custom Providers management for Rook's Select Model picker (`src/features/rook/CustomProviderDialog.tsx`, `src/features/rook/RookPanel.tsx`, `src/App.tsx`, `src-tauri/src/custom_providers.rs`):
+  - Added a `Custom Providers` action to the model catalog toolbar. The dialog lists, adds, edits, and removes providers in the global Pi `models.json` (`PI_CODING_AGENT_DIR` or `~/.pi/agent`), so they appear across projects and worktrees.
+  - API keys are never written to `models.json`. Supported auth: stored key (AUTH-GATE / auth.json), `$ENV_VAR`, or `!command`. Legacy raw keys show as read-only `LEGACY KEY`, and the key is never returned to the UI. Models with no key stay visible but not ready.
+  - Native commands validate provider ID, http/https base URL without credentials, API protocol, auth mode, models, and duplicates. Writes are atomic and refuse symlinks. Unrelated provider and model fields are preserved.
+  - Closing the dialog after a change restarts the Rook session so Pi reloads `models.json`, then reopens the picker. Add, edit, and remove are disabled while a run is active.
+  - Styled with the anime-console modal, reticles, chamfered primary action, monospace type, and Dark/Light tokens. No `window.confirm`/`alert`.
+  - Verified with `pnpm typecheck`, `pnpm exec vitest run src/services/app-service.test.ts -t 'custom provider'` (1 passed), `cargo check --manifest-path src-tauri/Cargo.toml`, `cargo test --lib custom_providers_tests` (4 passed), Prettier on changed files, and `git diff --check`. No UI or native-app tests run.
+
 - Completed: Added local branch creation and checkout to Delta (`src/features/review/BranchControl.tsx`, `src-tauri/src/git_branches.rs`):
   - Replaced the header branch chip with a compact picker and searchable local branch list. Creation starts at current HEAD and switches immediately. Reused themed anime-console modals, reticles, chamfered actions, and shared dark/light tokens; long branch names truncate in the header and wrap in the dialog.
   - Blocked branch changes during unsaved editor/Delta edits, Git operations, active Gen-Lens work, and PR drafting/publishing. Required explicit approval to carry uncommitted changes. Native commands reject stale branch/HEAD context and never force checkout, auto-stash, overwrite ignored files, or guess remote branches.

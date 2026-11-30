@@ -120,6 +120,7 @@ interface RookStoreState {
   availableThinkingLevels: string[];
   taskReceipt: string | null;
   modelPickerRequestNonce: number;
+  rookRestartRequestNonce: number;
 
   setSession: (session?: string) => void;
   setMode: (mode: RookMode) => void;
@@ -186,6 +187,7 @@ interface RookStoreState {
   setAvailableThinkingLevels: (levels: string[]) => void;
   setTaskReceipt: (receipt: string | null) => void;
   requestOpenModelPicker: () => void;
+  requestRookRestart: () => void;
   resetForProjectSwitch: (draft: string) => void;
 }
 
@@ -218,6 +220,7 @@ export const useRookStore = create<RookStoreState>((set) => ({
   availableThinkingLevels: [],
   taskReceipt: null,
   modelPickerRequestNonce: 0,
+  rookRestartRequestNonce: 0,
 
   setSession: (session) => set({ session }),
   setMode: (mode) => set({ mode }),
@@ -292,6 +295,10 @@ export const useRookStore = create<RookStoreState>((set) => ({
   requestOpenModelPicker: () =>
     set((state) => ({
       modelPickerRequestNonce: state.modelPickerRequestNonce + 1,
+    })),
+  requestRookRestart: () =>
+    set((state) => ({
+      rookRestartRequestNonce: state.rookRestartRequestNonce + 1,
     })),
   resetForProjectSwitch: (draft) =>
     set({
