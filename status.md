@@ -1,5 +1,10 @@
 # Status
 
+- Fixed: opening a file in the editor crashed with "Could not observe device pixel dimensions" (`src/features/editor/CodeEditor.tsx`):
+  - Monaco 0.57 turned on experimental WebGPU rendering whenever `navigator.gpu` existed. The WebView rejects its `device-pixel-content-box` observer, so the editor failed on mount.
+  - Removed the WebGPU opt-in. The editor now uses Monaco's default DOM renderer, which is what the app used before.
+  - Verified with `pnpm exec tsc --noEmit` and `pnpm exec vitest run src/features/editor`. Manual check of the file tree in a running window pending.
+
 - Completed: Defense Deep Review verdicts can be consulted in Rook's Workspace Ask mode (`src/features/security/SecurityScreen.tsx`, `src/features/security/security-review.ts`, `src/App.tsx`):
   - Each verdict card has **Consult Rook ↗**. It starts a new Ask session with the finding, its location or package, and the Deep Review verdict as a draft in the composer. Nothing is sent until you send it.
   - The prompt tells Rook to check callers, validation, and manifests in the workspace, and to end with CONFIRMED RISK, FALSE POSITIVE, or NEEDS INFO. Secret findings are told not to echo the value.
