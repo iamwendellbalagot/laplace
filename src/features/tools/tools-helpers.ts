@@ -2,6 +2,9 @@ import type {
   CapabilityExternalSkillSummary,
   CapabilityMcpServerSummary,
   CapabilitySkillSummary,
+  McpRuntimeAction,
+  McpRuntimeServer,
+  McpRuntimeStatus,
   RookParityItem,
 } from "../../services/contracts";
 
@@ -13,7 +16,9 @@ export interface CapabilityStatePill {
 
 export function mcpStatePills(
   server: CapabilityMcpServerSummary,
+  runtime?: McpRuntimeStatus,
 ): CapabilityStatePill[] {
+  const entry = runtime?.servers.find((item) => item.name === server.name);
   return [
     {
       dimension: "Configured",
@@ -31,8 +36,7 @@ export function mcpStatePills(
     },
     {
       dimension: "Connected",
-      value: server.connected ? "Connected" : "Not connected",
-      tone: server.connected ? "passed" : "inconclusive",
+      ...mcpConnectionState(runtime, entry),
     },
     {
       dimension: "Authorized",
@@ -40,6 +44,51 @@ export function mcpStatePills(
       tone: "stale",
     },
   ];
+}
+
+function mcpConnectionState(
+  runtime: McpRuntimeStatus | undefined,
+  entry: McpRuntimeServer | undefined,
+): Pick<CapabilityStatePill, "value" | "tone"> {
+  if (!runtime?.live) return { value: "Not connected", tone: "inconclusive" };
+  if (!entry) return { value: "Not started", tone: "inconclusive" };
+  switch (entry.state) {
+    case "connected":
+      return {
+        value:
+          entry.toolCount === null
+            ? "Connected"
+            : `Connected · ${entry.toolCount} tools`,
+        tone: "passed",
+      };
+    case "needs-auth":
+      return { value: "Needs sign-in", tone: "stale" };
+    case "disabled":
+      return { value: "Disabled", tone: "stale" };
+    case "disconnected":
+      return { value: "Idle · reconnects on call", tone: "inconclusive" };
+    default:
+      return entry.error
+        ? { value: "Failed", tone: "failed" }
+        : { value: entry.state, tone: "inconclusive" };
+  }
+}
+
+export function mcpRuntimeActions(
+  runtime: McpRuntimeStatus | undefined,
+  entry: McpRuntimeServer | undefined,
+): McpRuntimeAction[] {
+  if (!runtime?.live || !entry) return [];
+  switch (entry.state) {
+    case "needs-auth":
+      return ["login"];
+    case "connected":
+      return ["reconnect", "logout"];
+    case "disabled":
+      return [];
+    default:
+      return ["login", "reconnect"];
+  }
 }
 
 export function parityStatusLabel(status: RookParityItem["status"]): string {
@@ -202,6 +251,15 @@ export const MCP_PRESETS: McpPreset[] = [
     command: "uvx",
     args: "mcp-server-fetch",
     url: "",
+  },
+  {
+    id: "atlassian",
+    label: "Atlassian",
+    transport: "http",
+    name: "atlassian",
+    command: "",
+    args: "",
+    url: "https://mcp.atlassian.com/v2/mcp",
   },
 ];
 

@@ -798,6 +798,7 @@ pub(crate) async fn start_rook_session(
         &runtime,
         mode,
         auto_approve,
+        request.isolated_review,
         &request.operation_id,
     )?;
     let pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<serde_json::Value>>>> =
@@ -1220,6 +1221,7 @@ pub(crate) fn spawn_rook(
     runtime: &rook_runtime::RookRuntimeResolution,
     mode: RookMode,
     auto_approve: bool,
+    isolated_review: bool,
     operation_id: &str,
 ) -> Result<SpawnedRook, IpcError> {
     let mut command = Command::new(&runtime.node_bin);
@@ -1230,6 +1232,9 @@ pub(crate) fn spawn_rook(
         if auto_approve {
             command.arg("--auto-approve");
         }
+    }
+    if isolated_review {
+        command.arg("--isolated-review");
     }
     let mut child = command
         .env("LAPLACE_ROOK_SESSION_DIR", session_dir)

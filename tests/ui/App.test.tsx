@@ -244,6 +244,12 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
         truncated: false,
       }),
     ),
+    getMcpRuntimeStatus: vi.fn(async () => ({
+      live: false,
+      servers: [],
+      issues: [],
+    })),
+    runMcpServerAction: vi.fn(async () => ({ notices: [] })),
     updateMcpServerConfig: vi.fn(async () => ({
       runtimeSource: "rook_stdio",
       arbitraryMcpEnabled: false,

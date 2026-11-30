@@ -2,6 +2,9 @@ use super::*;
 use std::collections::{BTreeMap, HashSet};
 
 const MAX_SKILL_INSPECT_BYTES: usize = 64 * 1024;
+const RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+// Sign-in waits for the browser; Rook gives up on a redirect prompt after five minutes.
+const MCP_ACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(330);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -276,9 +279,9 @@ fn default_parity_inventory() -> Vec<RookParityItem> {
         RookParityItem {
             id: "mcp-runtime".to_owned(),
             feature: "Live MCP tool execution".to_owned(),
-            status: "terminal_handoff".to_owned(),
-            detail: "Blocked in Laplace stdio sessions (arbitraryMcp: false). Open Rook Terminal to connect and authorize MCP calls.".to_owned(),
-            terminal_command: Some("rook".to_owned()),
+            status: "native".to_owned(),
+            detail: "Runs in Rook stdio sessions with per-call approval in Ask mode; sign-in and status are native. Isolated security review never loads MCP.".to_owned(),
+            terminal_command: None,
         },
         RookParityItem {
             id: "project-memory".to_owned(),
@@ -658,8 +661,8 @@ fn summarize_mcp_server(
         ("disabled".to_owned(), "Disabled in mcp.json.".to_owned())
     } else {
         (
-            "blocked_by_stdio_policy".to_owned(),
-            "Not connected: Laplace stdio sessions pin arbitraryMcp=false. Use Rook Terminal to connect and invoke MCP tools.".to_owned(),
+            "not_connected".to_owned(),
+            "Not connected until a Rook session starts. Live status and sign-in appear once it runs.".to_owned(),
         )
     };
 
@@ -790,6 +793,7 @@ async fn send_rook_workspace_rpc(
     method: &str,
     params: serde_json::Value,
     operation_id: &str,
+    timeout: std::time::Duration,
 ) -> Result<Option<serde_json::Value>, IpcError> {
     let target_process = {
         let guard = processes.0.lock().map_err(|_| {
@@ -854,7 +858,7 @@ async fn send_rook_workspace_rpc(
         (id, receiver)
     };
 
-    let response = match tokio::time::timeout(std::time::Duration::from_secs(15), receiver).await {
+    let response = match tokio::time::timeout(timeout, receiver).await {
         Ok(Ok(response)) => response,
         _ => {
             if let Ok(guard) = process.lock() {
@@ -882,6 +886,142 @@ async fn send_rook_workspace_rpc(
         ));
     }
     Ok(Some(response["result"].clone()))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpRuntimeServer {
+    pub(crate) name: String,
+    pub(crate) state: String,
+    pub(crate) tool_count: Option<u32>,
+    pub(crate) exposure: String,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpRuntimeNotice {
+    pub(crate) level: String,
+    pub(crate) message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpRuntimeStatus {
+    pub(crate) live: bool,
+    pub(crate) servers: Vec<McpRuntimeServer>,
+    pub(crate) issues: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpActionRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    action: String,
+    server_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpActionResult {
+    pub(crate) notices: Vec<McpRuntimeNotice>,
+}
+
+fn is_valid_mcp_server_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+}
+
+fn parse_mcp_runtime_status(value: &serde_json::Value) -> McpRuntimeStatus {
+    McpRuntimeStatus {
+        live: true,
+        servers: serde_json::from_value(value["servers"].clone()).unwrap_or_default(),
+        issues: serde_json::from_value(value["issues"].clone()).unwrap_or_default(),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn get_mcp_runtime_status(
+    processes: tauri::State<'_, RookProcesses>,
+    request: GitRequest,
+) -> Result<McpRuntimeStatus, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_mcp_status_request",
+            "The MCP status request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let root = fs::canonicalize(&request.project_id).map_err(|_| {
+        terminal_error(
+            "workspace_unavailable",
+            "The workspace is no longer available.",
+            &request.operation_id,
+        )
+    })?;
+    let status = send_rook_workspace_rpc(
+        &processes,
+        &root,
+        "mcp/status",
+        serde_json::json!({}),
+        &request.operation_id,
+        RPC_TIMEOUT,
+    )
+    .await?;
+    Ok(status
+        .as_ref()
+        .map(parse_mcp_runtime_status)
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+pub(crate) async fn run_mcp_server_action(
+    processes: tauri::State<'_, RookProcesses>,
+    request: McpActionRequest,
+) -> Result<McpActionResult, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION
+        || !validate_operation_id(&request.operation_id)
+        || !matches!(request.action.as_str(), "login" | "logout" | "reconnect")
+        || !is_valid_mcp_server_name(&request.server_name)
+    {
+        return Err(terminal_error(
+            "invalid_mcp_action",
+            "MCP action and server name are required.",
+            &request.operation_id,
+        ));
+    }
+    let root = fs::canonicalize(&request.project_id).map_err(|_| {
+        terminal_error(
+            "workspace_unavailable",
+            "The workspace is no longer available.",
+            &request.operation_id,
+        )
+    })?;
+    let result = send_rook_workspace_rpc(
+        &processes,
+        &root,
+        "mcp/action",
+        serde_json::json!({ "action": request.action, "name": request.server_name }),
+        &request.operation_id,
+        MCP_ACTION_TIMEOUT,
+    )
+    .await?;
+    let Some(value) = result else {
+        return Err(terminal_error(
+            "rook_session_unavailable",
+            "Start a Rook chat in this workspace before managing MCP servers.",
+            &request.operation_id,
+        ));
+    };
+    Ok(McpActionResult {
+        notices: serde_json::from_value(value["notices"].clone()).unwrap_or_default(),
+    })
 }
 
 fn build_disk_snapshot(root: &Path, project_trusted: bool) -> CapabilitiesSnapshot {
@@ -1024,7 +1164,7 @@ fn parse_rook_snapshot_json(
 ) -> CapabilitiesSnapshot {
     CapabilitiesSnapshot {
         runtime_source: "rook_stdio".to_owned(),
-        arbitrary_mcp_enabled: false,
+        arbitrary_mcp_enabled: value["arbitraryMcpEnabled"].as_bool().unwrap_or(false),
         project_trusted: fallback.project_trusted,
         unreviewed_project_changes: false,
         changed_project_areas: Vec::new(),
@@ -1101,6 +1241,7 @@ async fn snapshot_for_root(
         "capabilities/snapshot",
         serde_json::json!({ "projectTrusted": project_trusted }),
         operation_id,
+        RPC_TIMEOUT,
     )
     .await
     {
@@ -1142,6 +1283,7 @@ pub(crate) async fn inspect_skill_source(
         "skills/inspect",
         serde_json::json!({ "name": request.name, "scope": request.scope }),
         &request.operation_id,
+        RPC_TIMEOUT,
     )
     .await
     {
@@ -1279,6 +1421,7 @@ pub(crate) async fn update_mcp_server_config(
         "mcp/update",
         rpc_params,
         &request.operation_id,
+        RPC_TIMEOUT,
     )
     .await?;
     // No live Rook session (or older Rook without mcp/update): edit mcp.json directly.
@@ -2177,7 +2320,7 @@ mod capabilities_tests {
             .unwrap();
         assert!(docs_trusted.enabled);
         assert!(!docs_trusted.connected);
-        assert_eq!(docs_trusted.connection_status, "blocked_by_stdio_policy");
+        assert_eq!(docs_trusted.connection_status, "not_connected");
 
         let _ = fs::remove_dir_all(&dir);
     }

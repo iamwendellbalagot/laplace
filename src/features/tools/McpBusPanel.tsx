@@ -1,14 +1,24 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type {
   CapabilityMcpServerSummary,
+  McpRuntimeAction,
+  McpRuntimeNotice,
+  McpRuntimeStatus,
   McpServerUpdateInput,
 } from "../../services/contracts";
 import {
   capabilityMonogram,
   MCP_PRESETS,
   mcpEditBlockReason,
+  mcpRuntimeActions,
   mcpStatePills,
 } from "./tools-helpers";
+
+const RUNTIME_ACTION_LABELS: Record<McpRuntimeAction, string> = {
+  login: "Sign in ↗",
+  logout: "Sign out",
+  reconnect: "Reconnect",
+};
 
 interface McpForm {
   mode: "add" | "edit";
@@ -40,8 +50,12 @@ export function McpBusPanel({
   pending,
   addSignal,
   filterBar,
+  runtime,
+  runtimeBusy,
+  runtimeNotices,
   onSelect,
   onUpdate,
+  onRuntimeAction,
   onRequestRemove,
   onOpenRookTerminal,
 }: {
@@ -55,13 +69,23 @@ export function McpBusPanel({
   /** Increment to open the add form from outside. */
   addSignal: number;
   filterBar: ReactNode;
+  /** Live state from an open Rook session; undefined until first loaded. */
+  runtime?: McpRuntimeStatus;
+  /** Server whose sign-in, sign-out, or reconnect is running. */
+  runtimeBusy?: string;
+  runtimeNotices?: { server: string; notices: McpRuntimeNotice[] };
   onSelect: (name: string) => void;
   onUpdate: (input: McpServerUpdateInput) => Promise<boolean>;
+  onRuntimeAction: (name: string, action: McpRuntimeAction) => void;
   onRequestRemove: (server: CapabilityMcpServerSummary) => void;
   onOpenRookTerminal: (command?: string) => void;
 }) {
   const [form, setForm] = useState<McpForm | null>(null);
   const selected = servers.find((s) => s.name === selectedName);
+  const runtimeEntry = selected
+    ? runtime?.servers.find((item) => item.name === selected.name)
+    : undefined;
+  const runtimeActions = mcpRuntimeActions(runtime, runtimeEntry);
 
   useEffect(() => {
     if (addSignal > 0) setForm({ ...EMPTY_FORM });
@@ -212,9 +236,8 @@ export function McpBusPanel({
         )}
         <p className="tools-footnote">
           Changes write to <code>mcp.json</code> (through Rook when a session is
-          live, otherwise directly). Laplace sessions keep{" "}
-          <code>arbitraryMcp: false</code>; use Rook Terminal to connect live
-          tools.
+          live, otherwise directly). Live tools run in Rook chat sessions and
+          each Ask-mode call asks for one-time approval.
         </p>
       </div>
 
@@ -344,7 +367,7 @@ export function McpBusPanel({
             <span className="tools-deck-tag">MCP // READOUT</span>
             <h2>{selected.name}</h2>
             <div className="tools-state-pills">
-              {mcpStatePills(selected).map((pill) => (
+              {mcpStatePills(selected, runtime).map((pill) => (
                 <div key={pill.dimension} className="tools-state-pill-row">
                   <span>{pill.dimension}</span>
                   <span
@@ -407,6 +430,40 @@ export function McpBusPanel({
                 ))}
               </ul>
             )}
+            {runtimeEntry?.error && (
+              <p className="tools-path">Last error: {runtimeEntry.error}</p>
+            )}
+            {!runtime?.live && (
+              <p className="tools-path">
+                Start a Rook chat in this workspace to connect this server and
+                sign in.
+              </p>
+            )}
+            {runtimeActions.length > 0 && (
+              <div className="tools-actions">
+                {runtimeActions.map((action) => (
+                  <button
+                    key={action}
+                    type="button"
+                    className={`button ${action === "login" ? "button-primary anime-cta-chamfer" : "button-quiet"}`}
+                    disabled={pending || Boolean(runtimeBusy)}
+                    onClick={() => onRuntimeAction(selected.name, action)}
+                  >
+                    {runtimeBusy === selected.name
+                      ? "Working…"
+                      : RUNTIME_ACTION_LABELS[action]}
+                  </button>
+                ))}
+              </div>
+            )}
+            {runtimeNotices?.server === selected.name &&
+              runtimeNotices.notices.length > 0 && (
+                <ul className="compare-warning-list">
+                  {runtimeNotices.notices.map((notice, index) => (
+                    <li key={`${index}:${notice.message}`}>{notice.message}</li>
+                  ))}
+                </ul>
+              )}
             {editBlock && <p className="tools-path">{editBlock}</p>}
             <div className="tools-actions">
               <button

@@ -20,6 +20,8 @@ export function RookPermissionCard({
   const toolName =
     typeof request.toolName === "string" ? request.toolName : "tool";
   const access = request.access;
+  const serverName =
+    typeof request.serverName === "string" ? request.serverName : undefined;
   const command =
     typeof request.command === "string" ? request.command : undefined;
   const targetPath =
@@ -61,7 +63,10 @@ export function RookPermissionCard({
         </div>
       )}
       <div className="permission-card-header">
-        <strong>{accessLabel(access)}</strong>
+        <strong>
+          {accessLabel(access)}
+          {access === "mcp" && serverName ? ` · ${serverName}` : ""}
+        </strong>
         <span className="permission-card-meta">
           {toolName}
           {sandboxed !== undefined &&

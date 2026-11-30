@@ -1287,6 +1287,34 @@ describe("TauriAppService", () => {
     });
   });
 
+  it("reads live MCP status and runs sign-in actions through Rook", async () => {
+    mocks.invoke
+      .mockResolvedValueOnce({ live: false, servers: [], issues: [] })
+      .mockResolvedValueOnce({ notices: [] });
+    const service = new TauriAppService();
+
+    await service.getMcpRuntimeStatus("/work/project");
+    await service.runMcpServerAction("/work/project", "login", "atlassian");
+
+    expect(mocks.invoke).toHaveBeenNthCalledWith(1, "get_mcp_runtime_status", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+        untrackedPath: null,
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(2, "run_mcp_server_action", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        projectId: "/work/project",
+        action: "login",
+        serverName: "atlassian",
+      },
+    });
+  });
+
   it("reads capabilities, inspects skills, and updates MCP config via Rook", async () => {
     mocks.invoke
       .mockResolvedValueOnce({

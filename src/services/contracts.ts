@@ -1074,7 +1074,7 @@ export interface CapabilityMcpServerSummary {
   enabled: boolean;
   connected: boolean;
   connectionStatus:
-    | "blocked_by_stdio_policy"
+    | "not_connected"
     | "disabled"
     | "untrusted_project"
     | "invalid_config"
@@ -1192,6 +1192,33 @@ export interface McpServerUpdateInput {
   command?: string;
   args?: string[];
   url?: string;
+}
+
+export type McpRuntimeAction = "login" | "logout" | "reconnect";
+
+export interface McpRuntimeServer {
+  name: string;
+  /** Pi connection state, e.g. "connected", "needs-auth", "disconnected", "failed", "disabled". */
+  state: string;
+  toolCount: number | null;
+  exposure: string;
+  error: string | null;
+}
+
+export interface McpRuntimeNotice {
+  level: "info" | "warning" | "error" | string;
+  message: string;
+}
+
+/** Live MCP state from an open Rook session for this workspace. `live: false` means no session is running. */
+export interface McpRuntimeStatus {
+  live: boolean;
+  servers: McpRuntimeServer[];
+  issues: string[];
+}
+
+export interface McpActionResult {
+  notices: McpRuntimeNotice[];
 }
 
 export interface RuntimeDiagnostics {

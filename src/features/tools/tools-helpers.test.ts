@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { CapabilityMcpServerSummary } from "../../services/contracts";
+import type {
+  CapabilityMcpServerSummary,
+  McpRuntimeStatus,
+} from "../../services/contracts";
 import {
   buildSkillDraftPrompt,
   buildSkillMarkdown,
@@ -9,6 +12,7 @@ import {
   filterSkills,
   isValidSkillSlug,
   mcpEditBlockReason,
+  mcpRuntimeActions,
   mcpStatePills,
   parityStatusLabel,
   readFrontmatterField,
@@ -29,8 +33,8 @@ describe("tools helpers", () => {
       configEnabled: true,
       enabled: true,
       connected: false,
-      connectionStatus: "blocked_by_stdio_policy",
-      connectionNote: "Disabled in stdio",
+      connectionStatus: "not_connected",
+      connectionNote: "Not connected",
       authorizationPolicy: "approval_required",
       authorizationNote: "Requires approval",
       exposure: "codemode",
@@ -48,6 +52,45 @@ describe("tools helpers", () => {
     expect(pills[1].value).toBe("Enabled");
     expect(pills[2].value).toBe("Not connected");
     expect(pills[3].value).toBe("Approval required");
+  });
+
+  it("reads live MCP runtime state into the connection pill and offers matching actions", () => {
+    const server: CapabilityMcpServerSummary = {
+      name: "atlassian",
+      scope: "global",
+      sourcePath: "~/.pi/agent/mcp.json",
+      overridePath: null,
+      transport: "http",
+      target: "https://mcp.atlassian.com/v2/mcp",
+      configured: "valid",
+      configEnabled: true,
+      enabled: true,
+      connected: false,
+      connectionStatus: "not_connected",
+      connectionNote: "Not connected",
+      authorizationPolicy: "approval_required",
+      authorizationNote: "Requires approval",
+      exposure: "codemode",
+      redactedHeaders: [],
+      errors: [],
+    };
+    const runtime: McpRuntimeStatus = {
+      live: true,
+      servers: [
+        {
+          name: "atlassian",
+          state: "needs-auth",
+          toolCount: null,
+          exposure: "codemode",
+          error: null,
+        },
+      ],
+      issues: [],
+    };
+    const entry = runtime.servers[0];
+    expect(mcpStatePills(server, runtime)[2].value).toBe("Needs sign-in");
+    expect(mcpRuntimeActions(runtime, entry)).toEqual(["login"]);
+    expect(mcpRuntimeActions(undefined, undefined)).toEqual([]);
   });
 
   it("maps parity labels and monograms cleanly", () => {

@@ -75,6 +75,9 @@ import {
   type ImportExternalSkillInput,
   type SaveSkillInput,
   type SkillInspectResult,
+  type McpActionResult,
+  type McpRuntimeAction,
+  type McpRuntimeStatus,
   type McpServerUpdateInput,
   type RuntimeDiagnostics,
   type WorkspacePulse,
@@ -550,6 +553,12 @@ export interface AppService {
     projectId: string,
     input: McpServerUpdateInput,
   ): Promise<CapabilitiesSnapshot>;
+  getMcpRuntimeStatus(projectId: string): Promise<McpRuntimeStatus>;
+  runMcpServerAction(
+    projectId: string,
+    action: McpRuntimeAction,
+    serverName: string,
+  ): Promise<McpActionResult>;
   acknowledgeWorkspaceCapabilities(
     projectId: string,
   ): Promise<CapabilitiesSnapshot>;
@@ -2559,6 +2568,39 @@ export class TauriAppService implements AppService {
     };
     try {
       return await invoke<CapabilitiesSnapshot>("update_mcp_server_config", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async getMcpRuntimeStatus(projectId: string): Promise<McpRuntimeStatus> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      untrackedPath: null,
+    };
+    try {
+      return await invoke<McpRuntimeStatus>("get_mcp_runtime_status", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async runMcpServerAction(
+    projectId: string,
+    action: McpRuntimeAction,
+    serverName: string,
+  ): Promise<McpActionResult> {
+    const request = {
+      ...this.workspaceRequest(projectId),
+      action,
+      serverName,
+    };
+    try {
+      return await invoke<McpActionResult>("run_mcp_server_action", {
         request,
       });
     } catch (error) {

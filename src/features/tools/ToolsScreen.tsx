@@ -4,6 +4,9 @@ import type {
   CapabilitiesSnapshot,
   CapabilityMcpServerSummary,
   CapabilitySkillSummary,
+  McpRuntimeAction,
+  McpRuntimeNotice,
+  McpRuntimeStatus,
   McpServerUpdateInput,
   ProjectSummary,
   SaveSkillInput,
@@ -142,9 +145,40 @@ export function ToolsScreen({
     }
   }, [applySnapshot, project.id, service]);
 
+  const [runtime, setRuntime] = useState<McpRuntimeStatus>();
+  const [runtimeBusy, setRuntimeBusy] = useState<string>();
+  const [runtimeNotices, setRuntimeNotices] = useState<{
+    server: string;
+    notices: McpRuntimeNotice[];
+  }>();
+
+  const loadRuntime = useCallback(async () => {
+    try {
+      setRuntime(await service.getMcpRuntimeStatus(project.id));
+    } catch {
+      setRuntime(undefined);
+    }
+  }, [project.id, service]);
+
   useEffect(() => {
     void loadSnapshot();
-  }, [loadSnapshot, workspaceTrusted]);
+    void loadRuntime();
+  }, [loadRuntime, loadSnapshot, workspaceTrusted]);
+
+  async function runRuntimeAction(name: string, action: McpRuntimeAction) {
+    setRuntimeBusy(name);
+    setError(undefined);
+    setRuntimeNotices(undefined);
+    try {
+      const result = await service.runMcpServerAction(project.id, action, name);
+      setRuntimeNotices({ server: name, notices: result.notices });
+    } catch (failure) {
+      setError(errorText(failure, `MCP ${action} failed for "${name}".`));
+    } finally {
+      setRuntimeBusy(undefined);
+      await loadRuntime();
+    }
+  }
 
   /** Runs one mutation; the backend returns the refreshed snapshot. */
   async function mutate(
@@ -610,8 +644,14 @@ export function ToolsScreen({
             pending={pending}
             addSignal={mcpAddSignal}
             filterBar={filterBar}
+            runtime={runtime}
+            runtimeBusy={runtimeBusy}
+            runtimeNotices={runtimeNotices}
             onSelect={setSelectedMcpName}
             onUpdate={updateMcp}
+            onRuntimeAction={(name, action) =>
+              void runRuntimeAction(name, action)
+            }
             onRequestRemove={(server) =>
               setConfirmDelete({ kind: "mcp", server })
             }

@@ -1879,6 +1879,8 @@ pub fn run() {
             capabilities::get_capabilities_snapshot,
             capabilities::inspect_skill_source,
             capabilities::update_mcp_server_config,
+            capabilities::get_mcp_runtime_status,
+            capabilities::run_mcp_server_action,
             capabilities::acknowledge_workspace_capabilities,
             capabilities::record_capability_activity,
             capabilities::save_skill,
@@ -2256,6 +2258,7 @@ mod rook_start_tests {
             Path::new("/tmp/laplace-test-rook-sessions"),
             &runtime,
             RookMode::Ask,
+            false,
             false,
             "rook-test-op",
         )

@@ -1,5 +1,13 @@
 # Status
 
+- Completed: MCP servers run in Rook chat with live status and sign-in (`src/features/tools/McpBusPanel.tsx`, `src/features/tools/ToolsScreen.tsx`, `src/features/tools/tools-helpers.ts`, `src/features/rook/RookPermissionCard.tsx`, `src/services/app-service.ts`, `src/services/contracts.ts`, `src-tauri/src/capabilities.rs`, `src-tauri/src/rook_service.rs`, `src-tauri/src/lib.rs`; Rook side in `../rook` commit `2aa4bdf`):
+  - Rook's Ask and Build chats keep MCP tools. Deep Review runs with `--isolated-review`, so it never gets MCP.
+  - The MCP Bus shows live connection state from the open Rook session for the workspace. **Sign in ↗**, **Sign out**, and **Reconnect** run Pi's `/mcp` commands through Rook. Browser sign-in URLs come from Pi's own OAuth flow.
+  - Ask mode asks for one-time approval per MCP call. The permission card names the server.
+  - Added an Atlassian preset pointing at `https://mcp.atlassian.com/v2/mcp`. The v1 endpoint is deprecated and goes away on 2027-03-01.
+  - Not included yet: exposure selector and Env/Headers editing.
+  - Verified with `npx tsc --noEmit`, `npx vitest run src/features/tools src/services/app-service.test.ts` (46 passed), `cargo test --lib redacts_mcp_secrets` (1 passed), and `prettier --check` on touched TypeScript. Manual sign-in against a real Atlassian account pending.
+
 - Fixed: opening a file in the editor crashed with "Could not observe device pixel dimensions" (`src/features/editor/CodeEditor.tsx`):
   - Monaco 0.57 turned on experimental WebGPU rendering whenever `navigator.gpu` existed. The WebView rejects its `device-pixel-content-box` observer, so the editor failed on mount.
   - Removed the WebGPU opt-in. The editor now uses Monaco's default DOM renderer, which is what the app used before.
