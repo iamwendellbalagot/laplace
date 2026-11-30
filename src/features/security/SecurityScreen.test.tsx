@@ -251,9 +251,11 @@ describe("SecurityScreen", () => {
     expect(
       screen.getByText(/Isolated review runtime verified/i),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /Approve & run Deep Review/i }),
-    ).toBeEnabled();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Approve & run Deep Review/i }),
+      ).toBeEnabled(),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /← Initial/i }));
     expect(

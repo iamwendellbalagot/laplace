@@ -29,9 +29,11 @@ import {
 } from "./security-domain";
 import {
   buildApprovedReviewContext,
+  planReviewSnippets,
   runIsolatedDeepReview,
   type ApprovedSnippet,
   type DeepReviewAssessment,
+  type DeepReviewVerdict,
 } from "./security-review";
 
 const SCOPE_OPTIONS: Array<{
@@ -87,12 +89,59 @@ const SEVERITY_PILLS: Array<{
   { id: "unknown", label: "Unrated" },
 ];
 
+const VERDICT_META: Record<DeepReviewVerdict, { label: string; tag: string }> =
+  {
+    confirmed_risk: { label: "Confirmed risk", tag: "VALIDATED" },
+    likely_false_positive: {
+      label: "Likely false positive",
+      tag: "FALSE POS?",
+    },
+    needs_context: { label: "Needs context", tag: "NEEDS INFO" },
+  };
+
+interface CachedDeepReview {
+  summary: string | null;
+  assessments: Record<string, DeepReviewAssessment>;
+}
+
 const capabilitiesCache = new WeakMap<
   AppService,
   Map<string, SecurityCapabilities>
 >();
 const scansCache = new WeakMap<AppService, Map<string, SecurityScanRecord[]>>();
 const activeScanIdCache = new WeakMap<AppService, Map<string, string | null>>();
+const deepReviewCache = new WeakMap<
+  AppService,
+  Map<string, CachedDeepReview>
+>();
+
+function deepReviewCacheKey(projectId: string, scanId: string): string {
+  return `${projectId}\0${scanId}`;
+}
+
+function getCachedDeepReview(
+  service: AppService,
+  projectId: string,
+  scanId: string,
+): CachedDeepReview | undefined {
+  return deepReviewCache
+    .get(service)
+    ?.get(deepReviewCacheKey(projectId, scanId));
+}
+
+function setCachedDeepReview(
+  service: AppService,
+  projectId: string,
+  scanId: string,
+  value: CachedDeepReview,
+) {
+  let map = deepReviewCache.get(service);
+  if (!map) {
+    map = new Map();
+    deepReviewCache.set(service, map);
+  }
+  map.set(deepReviewCacheKey(projectId, scanId), value);
+}
 
 function getCachedActiveScanId(
   service: AppService,
@@ -263,6 +312,10 @@ export function SecurityScreen({
   const [approvedSnippets, setApprovedSnippets] = useState<ApprovedSnippet[]>(
     [],
   );
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextNotice, setContextNotice] = useState<string | null>(null);
+  const stagedKeyRef = useRef<string | null>(null);
+  const stagingTokenRef = useRef(0);
   const [showContextPreview, setShowContextPreview] = useState(false);
   const [reviewRunning, setReviewRunning] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
@@ -444,9 +497,14 @@ export function SecurityScreen({
     setSelectedForReview(defaultIds);
     setSelectedFindingId(findings[0]?.id ?? null);
     setApprovedSnippets([]);
+    setContextNotice(null);
     setReviewError(null);
-    setReviewSummary(null);
-    setReviewAssessments({});
+    const cachedReview =
+      browserPreview || !project || !activeScan
+        ? undefined
+        : getCachedDeepReview(service, project.id, activeScan.scanId);
+    setReviewSummary(cachedReview?.summary ?? null);
+    setReviewAssessments(cachedReview?.assessments ?? {});
     setWarningsExpanded(false);
   }, [activeScan?.scanId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -594,15 +652,100 @@ export function SecurityScreen({
     capabilities?.rookAvailable && capabilities?.rookIsolationEnforced,
   );
 
+  const reviewTargetIds = useMemo(() => {
+    const isReviewable = (item: SecurityFinding) =>
+      item.origin === "scanner" && item.classification !== "resolved";
+    const checked = findings
+      .filter(
+        (item) => isReviewable(item) && selectedForReview.includes(item.id),
+      )
+      .map((item) => item.id);
+    if (checked.length > 0) return checked;
+    return selectedFinding && isReviewable(selectedFinding)
+      ? [selectedFinding.id]
+      : [];
+  }, [findings, selectedFinding, selectedForReview]);
+
+  const reviewTargetKey = reviewTargetIds.join("\u0001");
+  const reviewUsesFocusedFinding =
+    reviewTargetIds.length > 0 &&
+    !reviewTargetIds.some((id) => selectedForReview.includes(id));
+
   const approvedContext = useMemo(() => {
     if (!activeScan || activeScan.lifecycle !== "completed") return null;
     return buildApprovedReviewContext({
       scan: activeScan,
       findings,
-      selectedFindingIds: selectedForReview,
+      selectedFindingIds: reviewTargetIds,
       approvedSnippets,
     });
-  }, [activeScan, approvedSnippets, findings, selectedForReview]);
+  }, [activeScan, approvedSnippets, findings, reviewTargetIds]);
+
+  useEffect(() => {
+    if (
+      inspectorTab !== "review" ||
+      browserPreview ||
+      !project ||
+      !activeScan ||
+      activeScan.lifecycle !== "completed"
+    ) {
+      return;
+    }
+    const stagingKey = `${activeScan.scanId}\u0002${reviewTargetKey}`;
+    if (stagedKeyRef.current === stagingKey) return;
+    stagedKeyRef.current = stagingKey;
+    const token = ++stagingTokenRef.current;
+    const targetProjectId = project.id;
+    const targets = findings.filter((item) =>
+      reviewTargetIds.includes(item.id),
+    );
+    const readPaths = [
+      ...new Set(
+        targets.flatMap((item) =>
+          item.path && item.startLine ? [item.path] : [],
+        ),
+      ),
+    ];
+    setContextLoading(true);
+    setContextNotice(null);
+    void Promise.allSettled(
+      readPaths.map(async (path) => {
+        const file = await service.readProjectFile(targetProjectId, path);
+        return file.kind === "text" && typeof file.content === "string"
+          ? ([path, file.content] as const)
+          : null;
+      }),
+    ).then((results) => {
+      if (token !== stagingTokenRef.current) return;
+      const files = new Map<string, string>();
+      const unreadable: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled" && result.value) {
+          files.set(result.value[0], result.value[1]);
+        } else {
+          unreadable.push(readPaths[index]);
+        }
+      });
+      setApprovedSnippets(
+        planReviewSnippets({ targets, allFindings: findings, files }),
+      );
+      setContextNotice(
+        unreadable.length > 0
+          ? `Could not stage ${unreadable.join(", ")}. Those findings are validated from scanner metadata only.`
+          : null,
+      );
+      setContextLoading(false);
+    });
+  }, [
+    activeScan,
+    browserPreview,
+    findings,
+    inspectorTab,
+    project,
+    reviewTargetIds,
+    reviewTargetKey,
+    service,
+  ]);
 
   const hasActiveFilters = Boolean(
     normalizedQuery ||
@@ -774,20 +917,27 @@ export function SecurityScreen({
     findingId: string,
     verification: ReviewVerification,
   ) {
-    if (!project || !activeScan) return;
+    await handleVerificationChanges([[findingId, verification]]);
+  }
+
+  async function handleVerificationChanges(
+    changes: ReadonlyArray<readonly [string, ReviewVerification]>,
+  ) {
+    if (!project || !activeScan || changes.length === 0) return;
     const targetProjectId = project.id;
     const targetScanId = activeScan.scanId;
-    const nextOverrides = {
+    const changed = new Map(changes);
+    const nextOverrides: Record<string, string> = {
       ...activeScan.verificationOverrides,
-      [findingId]: verification,
     };
+    for (const [findingId, verification] of changes) {
+      nextOverrides[findingId] = verification;
+    }
     const nextReviewFindings = activeScan.reviewFindings.map((item) => {
-      if (
-        typeof item === "object" &&
-        item !== null &&
-        (item as { id?: unknown }).id === findingId
-      ) {
-        return { ...item, verification };
+      if (typeof item !== "object" || item === null) return item;
+      const id = (item as { id?: unknown }).id;
+      if (typeof id === "string" && changed.has(id)) {
+        return { ...item, verification: changed.get(id) };
       }
       return item;
     });
@@ -820,42 +970,10 @@ export function SecurityScreen({
     }
   }
 
-  async function handleAttachExcerpt(finding: SecurityFinding) {
-    if (!project || !finding.path || finding.secretRedacted) return;
-    const targetPath = finding.path;
-    const alreadyAttached = approvedSnippets.some(
-      (snippet) =>
-        snippet.path === targetPath &&
-        snippet.startLine <= (finding.startLine ?? 1) &&
-        snippet.endLine >= (finding.startLine ?? 1),
-    );
-    if (alreadyAttached) return;
-    try {
-      const file = await service.readProjectFile(project.id, targetPath);
-      if (file.kind !== "text" || typeof file.content !== "string") return;
-      const lines = file.content.split(/\r?\n/);
-      const anchor = Math.max(1, finding.startLine ?? 1);
-      const startLine = Math.max(1, anchor - 6);
-      const endLine = Math.min(lines.length, (finding.endLine ?? anchor) + 6);
-      const excerpt = lines.slice(startLine - 1, endLine).join("\n");
-      setApprovedSnippets((prev) => [
-        ...prev,
-        { path: targetPath, startLine, endLine, excerpt },
-      ]);
-    } catch {
-      setReviewError(`Could not read ${targetPath} for context approval.`);
-    }
-  }
-
   async function handleRunDeepReview() {
     if (!project || !activeScan || !approvedContext || !rookReady) return;
-    if (
-      approvedContext.includedFindings.length === 0 &&
-      approvedSnippets.length === 0
-    ) {
-      setReviewError(
-        "Select at least one scanner finding or attach an approved excerpt before sending.",
-      );
+    if (reviewTargetIds.length === 0) {
+      setReviewError("Select at least one finding to validate.");
       return;
     }
     const targetProjectId = project.id;
@@ -867,14 +985,19 @@ export function SecurityScreen({
         service,
         projectId: targetProjectId,
         scanId: targetScanId,
+        targetFindingIds: reviewTargetIds,
         approvedContextPayload: approvedContext.payload,
       });
-      setReviewSummary(result.summary);
       const byFinding: Record<string, DeepReviewAssessment> = {};
       for (const item of result.assessments) {
         byFinding[item.findingId] = item;
       }
+      setReviewSummary(result.summary);
       setReviewAssessments(byFinding);
+      setCachedDeepReview(service, targetProjectId, targetScanId, {
+        summary: result.summary,
+        assessments: byFinding,
+      });
       if (result.findings.length > 0) {
         const latestScan =
           scansRef.current.find((item) => item.scanId === targetScanId) ??
@@ -907,6 +1030,61 @@ export function SecurityScreen({
       setReviewRunning(false);
     }
   }
+
+  const pendingVerdictChanges = useMemo(() => {
+    const changes: Array<readonly [string, ReviewVerification]> = [];
+    for (const finding of findings) {
+      const assessment = reviewAssessments[finding.id];
+      if (
+        finding.origin !== "scanner" ||
+        !assessment ||
+        assessment.confidence !== "high"
+      ) {
+        continue;
+      }
+      if (
+        assessment.verdict === "confirmed_risk" &&
+        finding.verification !== "reviewer_confirmed"
+      ) {
+        changes.push([finding.id, "reviewer_confirmed"]);
+      } else if (
+        assessment.verdict === "likely_false_positive" &&
+        finding.verification !== "disputed"
+      ) {
+        changes.push([finding.id, "disputed"]);
+      }
+    }
+    return changes;
+  }, [findings, reviewAssessments]);
+
+  const reviewTally = useMemo(() => {
+    const tally: Record<DeepReviewVerdict, number> = {
+      confirmed_risk: 0,
+      likely_false_positive: 0,
+      needs_context: 0,
+    };
+    for (const finding of findings) {
+      const assessment = reviewAssessments[finding.id];
+      if (assessment) tally[assessment.verdict] += 1;
+    }
+    return tally;
+  }, [findings, reviewAssessments]);
+
+  const reviewGroups = useMemo(() => {
+    const groups = new Map<
+      string,
+      Array<{ finding: SecurityFinding; assessment: DeepReviewAssessment }>
+    >();
+    for (const finding of findings) {
+      const assessment = reviewAssessments[finding.id];
+      if (!assessment) continue;
+      const key = finding.path ?? "Project-wide";
+      const entries = groups.get(key) ?? [];
+      entries.push({ finding, assessment });
+      groups.set(key, entries);
+    }
+    return [...groups.entries()];
+  }, [findings, reviewAssessments]);
 
   function handleExportJson() {
     if (!activeScan) return;
@@ -1796,9 +1974,6 @@ export function SecurityScreen({
                             const isChecked = selectedForReview.includes(
                               finding.id,
                             );
-                            const hasAssessment = Boolean(
-                              reviewAssessments[finding.id],
-                            );
                             const locationText = formatLocation(finding);
                             return (
                               <li
@@ -1843,9 +2018,16 @@ export function SecurityScreen({
                                           )}
                                         </span>
                                       ) : null}
-                                      {hasAssessment ? (
-                                        <span className="security-tag is-rook">
-                                          ROOK NOTE
+                                      {reviewAssessments[finding.id] ? (
+                                        <span
+                                          className={`security-tag is-verdict-${reviewAssessments[finding.id].verdict}`}
+                                        >
+                                          {
+                                            VERDICT_META[
+                                              reviewAssessments[finding.id]
+                                                .verdict
+                                            ].tag
+                                          }
                                         </span>
                                       ) : null}
                                     </span>
@@ -2032,16 +2214,7 @@ export function SecurityScreen({
                               ) : null}
 
                               {selectedAssessment ? (
-                                <div className="security-finding-assessment">
-                                  <strong>
-                                    Rook assessment ·{" "}
-                                    {selectedAssessment.verdict.replaceAll(
-                                      "_",
-                                      " ",
-                                    )}
-                                  </strong>
-                                  <p>{selectedAssessment.rationale}</p>
-                                </div>
+                                <VerdictNote assessment={selectedAssessment} />
                               ) : null}
 
                               <div className="security-detail-section">
@@ -2120,7 +2293,7 @@ export function SecurityScreen({
                               {selectedFinding.origin === "scanner" ? (
                                 <div className="security-detail-section">
                                   <span className="security-field-label">
-                                    ROOK CONTEXT PREPARATION
+                                    ROOK VALIDATION
                                   </span>
                                   <div className="security-detail-review-actions">
                                     <label className="security-review-checkbox">
@@ -2138,26 +2311,32 @@ export function SecurityScreen({
                                       />
                                       <span>Include in Deep Review</span>
                                     </label>
-                                    {selectedFinding.path &&
-                                    !selectedFinding.secretRedacted ? (
+                                    {selectedFinding.classification !==
+                                    "resolved" ? (
                                       <button
                                         type="button"
                                         className="button button-quiet security-compact-btn"
-                                        disabled={Boolean(
-                                          selectedAttachedSnippet,
-                                        )}
-                                        onClick={() =>
-                                          void handleAttachExcerpt(
-                                            selectedFinding,
-                                          )
-                                        }
+                                        onClick={() => {
+                                          setSelectedForReview([
+                                            selectedFinding.id,
+                                          ]);
+                                          setInspectorTab("review");
+                                        }}
                                       >
-                                        {selectedAttachedSnippet
-                                          ? "Excerpt attached ✓"
-                                          : "+ Attach excerpt for Rook"}
+                                        Validate this finding with Rook ↗
                                       </button>
                                     ) : null}
                                   </div>
+                                  <p className="security-context-status">
+                                    {selectedFinding.secretRedacted
+                                      ? "Secret value masked. Rook sees surrounding code only."
+                                      : selectedAttachedSnippet
+                                        ? `Code staged: lines ${selectedAttachedSnippet.startLine}-${selectedAttachedSnippet.endLine}`
+                                        : selectedFinding.path &&
+                                            selectedFinding.startLine
+                                          ? "Code is staged automatically when Deep Review targets this finding."
+                                          : "Metadata only: no source excerpt for this finding."}
+                                  </p>
                                   {selectedAttachedSnippet ? (
                                     <pre className="security-context-preview">
                                       {`// ${selectedAttachedSnippet.path}:${selectedAttachedSnippet.startLine}-${selectedAttachedSnippet.endLine}\n${selectedAttachedSnippet.excerpt}`}
@@ -2199,9 +2378,9 @@ export function SecurityScreen({
                           </div>
 
                           <p className="security-review-copy">
-                            Challenge likely false positives and inspect
-                            contextual risks strictly from the JSON payload you
-                            approve below.
+                            Rook checks each targeted finding against its staged
+                            code and returns one verdict per finding. Nothing in
+                            your project is changed.
                           </p>
 
                           <div
@@ -2231,10 +2410,9 @@ export function SecurityScreen({
                           <div className="security-review-controls">
                             <div className="security-review-stats">
                               <span>
-                                {selectedForReview.length} finding
-                                {selectedForReview.length === 1
-                                  ? ""
-                                  : "s"} · {approvedSnippets.length} excerpt
+                                {reviewTargetIds.length} target
+                                {reviewTargetIds.length === 1 ? "" : "s"} ·{" "}
+                                {approvedSnippets.length} excerpt
                                 {approvedSnippets.length === 1 ? "" : "s"}
                               </span>
                               <button
@@ -2249,6 +2427,22 @@ export function SecurityScreen({
                                   : "Preview context"}
                               </button>
                             </div>
+
+                            <p
+                              className="security-context-status"
+                              role="status"
+                            >
+                              {reviewTargetIds.length === 0
+                                ? "Check findings in the queue, or select one to validate."
+                                : contextLoading
+                                  ? "Staging code for the selected findings…"
+                                  : reviewUsesFocusedFinding
+                                    ? "No findings checked. Rook will validate the focused finding."
+                                    : "Rook will validate the checked findings."}
+                              {!contextLoading && contextNotice
+                                ? ` ${contextNotice}`
+                                : ""}
+                            </p>
 
                             {approvedSnippets.length > 0 ? (
                               <div className="security-snippet-chips">
@@ -2299,39 +2493,180 @@ export function SecurityScreen({
 
                             {reviewSummary ? (
                               <div className="security-review-summary">
-                                <strong>Latest Deep Review summary</strong>
+                                <strong>Latest Deep Review</strong>
                                 <p>{reviewSummary}</p>
-                                {summary.rook.unverifiedCount +
-                                  summary.rook.confirmedCount >
-                                0 ? (
-                                  <div className="security-review-summary-actions">
+                                <div
+                                  className="security-verdict-tally"
+                                  aria-label="Verdict tally"
+                                >
+                                  <span className="is-verdict-confirmed_risk">
+                                    {reviewTally.confirmed_risk} validated
+                                  </span>
+                                  <span className="is-verdict-likely_false_positive">
+                                    {reviewTally.likely_false_positive} false
+                                    positive?
+                                  </span>
+                                  <span className="is-verdict-needs_context">
+                                    {reviewTally.needs_context} needs info
+                                  </span>
+                                </div>
+                                <div className="security-review-summary-actions">
+                                  {pendingVerdictChanges.length > 0 ? (
                                     <button
                                       type="button"
                                       className="security-text-action"
                                       onClick={() =>
-                                        setOriginFilter("rook_review")
+                                        void handleVerificationChanges(
+                                          pendingVerdictChanges,
+                                        )
                                       }
                                     >
-                                      Filter Rook concerns →
+                                      Apply {pendingVerdictChanges.length}{" "}
+                                      high-confidence verdict
+                                      {pendingVerdictChanges.length === 1
+                                        ? ""
+                                        : "s"}{" "}
+                                      ↗
                                     </button>
-                                    {onLaunchRemediation &&
-                                    remediationCounts.allCount > 0 ? (
+                                  ) : null}
+                                  {summary.rook.unverifiedCount +
+                                    summary.rook.confirmedCount >
+                                  0 ? (
+                                    <>
                                       <button
                                         type="button"
                                         className="security-text-action"
                                         onClick={() =>
-                                          openRemediationModal(
-                                            remediationCounts.confirmedCount > 0
-                                              ? "confirmed"
-                                              : "all",
-                                          )
+                                          setOriginFilter("rook_review")
                                         }
                                       >
-                                        Fix confirmed & Rook concerns ↗
+                                        Filter Rook concerns →
                                       </button>
-                                    ) : null}
-                                  </div>
-                                ) : null}
+                                      {onLaunchRemediation &&
+                                      remediationCounts.allCount > 0 ? (
+                                        <button
+                                          type="button"
+                                          className="security-text-action"
+                                          onClick={() =>
+                                            openRemediationModal(
+                                              remediationCounts.confirmedCount >
+                                                0
+                                                ? "confirmed"
+                                                : "all",
+                                            )
+                                          }
+                                        >
+                                          Fix confirmed & Rook concerns ↗
+                                        </button>
+                                      ) : null}
+                                    </>
+                                  ) : null}
+                                </div>
+                              </div>
+                            ) : null}
+
+                            {reviewGroups.length > 0 ? (
+                              <div className="security-verdict-list">
+                                {reviewGroups.map(([path, entries]) => (
+                                  <section
+                                    key={path}
+                                    className="security-verdict-group"
+                                  >
+                                    <span className="security-field-label">
+                                      {path}
+                                    </span>
+                                    {entries.map(({ finding, assessment }) => (
+                                      <article
+                                        key={finding.id}
+                                        className={`security-verdict-card is-${assessment.verdict}`}
+                                      >
+                                        <button
+                                          type="button"
+                                          className="security-verdict-jump"
+                                          aria-label={`Open ${finding.title}`}
+                                          onClick={() => {
+                                            setSelectedFindingId(finding.id);
+                                            setInspectorTab("detail");
+                                          }}
+                                        >
+                                          <span
+                                            className={`security-tag is-verdict-${assessment.verdict}`}
+                                          >
+                                            {
+                                              VERDICT_META[assessment.verdict]
+                                                .tag
+                                            }
+                                          </span>
+                                          <strong>{finding.title}</strong>
+                                          {finding.startLine ? (
+                                            <span className="security-verdict-line">
+                                              L{finding.startLine}
+                                            </span>
+                                          ) : null}
+                                        </button>
+                                        <p className="security-verdict-headline">
+                                          {assessment.headline}
+                                        </p>
+                                        <p>{assessment.rationale}</p>
+                                        <p className="security-verdict-next">
+                                          Next: {assessment.nextStep}
+                                        </p>
+                                        <div className="security-verdict-actions">
+                                          <button
+                                            type="button"
+                                            className={`security-verify-btn${finding.verification === "reviewer_confirmed" ? " is-active is-confirm" : ""}`}
+                                            aria-pressed={
+                                              finding.verification ===
+                                              "reviewer_confirmed"
+                                            }
+                                            onClick={() =>
+                                              void handleVerificationChange(
+                                                finding.id,
+                                                "reviewer_confirmed",
+                                              )
+                                            }
+                                          >
+                                            Confirm
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className={`security-verify-btn${finding.verification === "disputed" ? " is-active is-dispute" : ""}`}
+                                            aria-pressed={
+                                              finding.verification ===
+                                              "disputed"
+                                            }
+                                            onClick={() =>
+                                              void handleVerificationChange(
+                                                finding.id,
+                                                "disputed",
+                                              )
+                                            }
+                                          >
+                                            Dispute
+                                          </button>
+                                          {assessment.verdict ===
+                                            "confirmed_risk" &&
+                                          finding.classification !==
+                                            "resolved" &&
+                                          onLaunchRemediation ? (
+                                            <button
+                                              type="button"
+                                              className="security-text-action"
+                                              onClick={() =>
+                                                openRemediationModal(
+                                                  "single",
+                                                  finding.id,
+                                                )
+                                              }
+                                            >
+                                              Fix with Rook ↗
+                                            </button>
+                                          ) : null}
+                                        </div>
+                                      </article>
+                                    ))}
+                                  </section>
+                                ))}
                               </div>
                             ) : null}
                           </div>
@@ -2343,9 +2678,8 @@ export function SecurityScreen({
                               !rookReady ||
                               activeScan.lifecycle !== "completed" ||
                               reviewRunning ||
-                              ((approvedContext?.includedFindings.length ??
-                                0) === 0 &&
-                                approvedSnippets.length === 0)
+                              contextLoading ||
+                              reviewTargetIds.length === 0
                             }
                             onClick={() => void handleRunDeepReview()}
                           >
@@ -2480,6 +2814,24 @@ function renderActionGate(input: {
           {actionLabel}
         </button>
       ) : null}
+    </div>
+  );
+}
+
+function VerdictNote({ assessment }: { assessment: DeepReviewAssessment }) {
+  return (
+    <div className={`security-finding-assessment is-${assessment.verdict}`}>
+      <div className="security-verdict-head">
+        <span className={`security-tag is-verdict-${assessment.verdict}`}>
+          {VERDICT_META[assessment.verdict].tag}
+        </span>
+        <span className="security-verdict-confidence">
+          {assessment.confidence.toUpperCase()} CONFIDENCE
+        </span>
+      </div>
+      <strong>{assessment.headline}</strong>
+      <p>{assessment.rationale}</p>
+      <p className="security-verdict-next">Next: {assessment.nextStep}</p>
     </div>
   );
 }

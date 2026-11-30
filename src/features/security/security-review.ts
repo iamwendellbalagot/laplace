@@ -21,10 +21,18 @@ export interface ApprovedSnippet {
   excerpt: string;
 }
 
+export type DeepReviewVerdict =
+  | "likely_false_positive"
+  | "confirmed_risk"
+  | "needs_context";
+
 export interface DeepReviewAssessment {
   findingId: string;
-  verdict: "likely_false_positive" | "confirmed_risk" | "needs_context";
+  verdict: DeepReviewVerdict;
+  confidence: "high" | "medium" | "low";
+  headline: string;
   rationale: string;
+  nextStep: string;
 }
 
 export interface DeepReviewResult {
@@ -35,7 +43,106 @@ export interface DeepReviewResult {
 }
 
 const MAX_SNIPPET_CHARS = 3_000;
+const MAX_SNIPPET_BUDGET_CHARS = 18_000;
 const MAX_TOTAL_CONTEXT_CHARS = 24_000;
+const SNIPPET_CONTEXT_LINES = 6;
+const SNIPPET_MERGE_GAP_LINES = 3;
+export const REDACTED_LINE_MARKER =
+  "[REDACTED by Laplace: secret value hidden]";
+
+type LineRange = [number, number];
+
+function mergeLineRanges(ranges: LineRange[]): LineRange[] {
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+  const merged: LineRange[] = [];
+  for (const [start, end] of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1] + SNIPPET_MERGE_GAP_LINES) {
+      last[1] = Math.max(last[1], end);
+    } else {
+      merged.push([start, end]);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Builds the code excerpts Rook may see for the targeted findings. Only files
+ * supplied in `files` are read, nearby ranges in the same file are merged, and
+ * every line of a secret finding is replaced with a marker, including secrets
+ * that sit in the context window of a non-secret target.
+ */
+export function planReviewSnippets(input: {
+  targets: readonly SecurityFinding[];
+  allFindings: readonly SecurityFinding[];
+  files: ReadonlyMap<string, string>;
+}): ApprovedSnippet[] {
+  const secretLines = new Map<string, Set<number>>();
+  for (const finding of input.allFindings) {
+    if (!finding.secretRedacted || !finding.path || !finding.startLine)
+      continue;
+    const lines = secretLines.get(finding.path) ?? new Set<number>();
+    for (
+      let line = finding.startLine;
+      line <= (finding.endLine ?? finding.startLine);
+      line++
+    ) {
+      lines.add(line);
+    }
+    secretLines.set(finding.path, lines);
+  }
+
+  const rangesByPath = new Map<string, LineRange[]>();
+  for (const finding of input.targets) {
+    if (!finding.path || !finding.startLine || !input.files.has(finding.path)) {
+      continue;
+    }
+    const ranges = rangesByPath.get(finding.path) ?? [];
+    ranges.push([
+      Math.max(1, finding.startLine - SNIPPET_CONTEXT_LINES),
+      (finding.endLine ?? finding.startLine) + SNIPPET_CONTEXT_LINES,
+    ]);
+    rangesByPath.set(finding.path, ranges);
+  }
+
+  const drafts: ApprovedSnippet[] = [];
+  for (const [path, ranges] of rangesByPath) {
+    const lines = (input.files.get(path) ?? "").split(/\r?\n/);
+    const hidden = secretLines.get(path) ?? new Set<number>();
+    for (const [start, requestedEnd] of mergeLineRanges(ranges)) {
+      const end = Math.min(requestedEnd, lines.length);
+      if (start > end) continue;
+      const excerpt = lines
+        .slice(start - 1, end)
+        .map((line, offset) =>
+          hidden.has(start + offset) ? REDACTED_LINE_MARKER : line,
+        )
+        .join("\n");
+      drafts.push({ path, startLine: start, endLine: end, excerpt });
+    }
+  }
+
+  if (drafts.length === 0) return [];
+  const perSnippetBudget = Math.min(
+    MAX_SNIPPET_CHARS,
+    Math.floor(MAX_SNIPPET_BUDGET_CHARS / drafts.length),
+  );
+  return drafts.map((snippet) => {
+    if (snippet.excerpt.length <= perSnippetBudget) return snippet;
+    const kept: string[] = [];
+    let size = 0;
+    for (const line of snippet.excerpt.split("\n")) {
+      if (size + line.length + 1 > perSnippetBudget) break;
+      kept.push(line);
+      size += line.length + 1;
+    }
+    return {
+      ...snippet,
+      endLine: snippet.startLine + Math.max(kept.length, 1) - 1,
+      excerpt: kept.join("\n") || snippet.excerpt.slice(0, perSnippetBudget),
+    };
+  });
+}
 
 export function buildApprovedReviewContext(input: {
   scan: SecurityScanRecord;
@@ -71,7 +178,7 @@ export function buildApprovedReviewContext(input: {
     secretRedacted: finding.secretRedacted,
   }));
 
-  const snippets = input.approvedSnippets.slice(0, 8).map((snippet) => ({
+  const snippets = input.approvedSnippets.slice(0, 24).map((snippet) => ({
     path: snippet.path,
     startLine: snippet.startLine,
     endLine: snippet.endLine,
@@ -107,27 +214,46 @@ export function buildApprovedReviewContext(input: {
 
 export function buildDeepReviewPrompt(approvedContextPayload: string): string {
   return [
-    "You are performing an isolated security Deep Review inside Laplace.",
-    "You have NO shell access, NO file-edit access, and NO workspace file access outside the approved JSON payload below.",
-    "Do NOT ask to read additional files. Analyze ONLY the approved context provided.",
+    "You are validating scanner findings inside Laplace's security console.",
+    "You have NO shell access, NO file-edit access, and NO workspace access beyond the approved JSON context below. Do NOT ask to read more files.",
     "",
-    "Tasks:",
-    "1. Assess each included scanner finding (likely_false_positive | confirmed_risk | needs_context) with a short technical rationale.",
-    "2. Report any additional contextual risks evidenced ONLY by the approved snippets or dependency/config metadata.",
-    "3. Return strictly valid JSON with shape:",
+    'For EACH finding in "findings", decide whether the scanner result is a real risk, a false positive, or needs more context.',
+    '- Judge each finding from its rule, location, package metadata, and the matching "approvedSnippets" code excerpt.',
+    "- confirmed_risk: the excerpt shows the flagged behavior is reachable and unsafe.",
+    "- likely_false_positive: the excerpt shows the pattern is safe, unreachable, a test fixture, or a placeholder.",
+    "- needs_context: the excerpt lacks a caller, definition, or config needed to decide. Name exactly what is missing.",
+    `- Lines reading "${REDACTED_LINE_MARKER}" hide secret values on purpose. Judge from the surrounding code only and never guess the secret.`,
+    "- Do NOT report new issues or comment on code that is not part of a listed finding.",
+    "",
+    "Return ONLY strict JSON, with no text outside it:",
     "{",
-    '  "summary": "short overall assessment",',
+    '  "summary": "one or two sentences on the overall validation result",',
     '  "assessments": [',
-    '    { "findingId": "...", "verdict": "likely_false_positive|confirmed_risk|needs_context", "rationale": "..." }',
-    "  ],",
-    '  "concerns": [',
-    '    { "title": "...", "category": "source|dependency|secret|configuration", "severity": "informational|low|medium|high|critical|unknown", "path": "optional/path", "startLine": 1, "rationale": "...", "linkedFindingIds": [] }',
+    '    { "findingId": "exact id from findings", "verdict": "confirmed_risk|likely_false_positive|needs_context", "confidence": "high|medium|low", "headline": "one short plain-English conclusion", "rationale": "two or three sentences grounded in the evidence", "nextStep": "one concrete action for the developer" }',
     "  ]",
     "}",
     "",
     "APPROVED CONTEXT:",
     approvedContextPayload,
   ].join("\n");
+}
+
+const DEFAULT_HEADLINE: Record<DeepReviewVerdict, string> = {
+  confirmed_risk: "Rook confirmed this risk",
+  likely_false_positive: "Rook thinks this is a false positive",
+  needs_context: "Rook needs more context",
+};
+
+function unverifiedAssessment(findingId: string): DeepReviewAssessment {
+  return {
+    findingId,
+    verdict: "needs_context",
+    confidence: "low",
+    headline: "No verdict returned",
+    rationale:
+      "Rook did not return a verdict for this finding. Inspect it manually or run Deep Review again.",
+    nextStep: "Inspect the finding manually or run Deep Review again.",
+  };
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -152,12 +278,14 @@ export function parseDeepReviewResponse(
   rawText: string,
   scanId: string,
   modelName: string | null,
+  expectedFindingIds: readonly string[] = [],
 ): DeepReviewResult {
   const parsed = extractJsonObject(rawText);
   if (!parsed) {
     return {
-      summary: rawText.trim().slice(0, 600) || "Rook completed review.",
-      assessments: [],
+      summary:
+        "Rook's reply was not a readable validation result. Run Deep Review again.",
+      assessments: expectedFindingIds.map(unverifiedAssessment),
       findings: [],
       modelName,
     };
@@ -166,30 +294,58 @@ export function parseDeepReviewResponse(
   const summary =
     typeof parsed.summary === "string" && parsed.summary.trim()
       ? parsed.summary.trim().slice(0, 800)
-      : "Rook completed isolated Deep Review.";
+      : "Rook completed the validation.";
 
-  const assessments: DeepReviewAssessment[] = [];
+  const expected = new Set(expectedFindingIds);
+  const byId = new Map<string, DeepReviewAssessment>();
   if (Array.isArray(parsed.assessments)) {
     for (const item of parsed.assessments.slice(0, 50)) {
       if (typeof item !== "object" || item === null) continue;
       const rec = item as Record<string, unknown>;
       const findingId =
         typeof rec.findingId === "string" ? rec.findingId.trim() : "";
-      const verdict =
+      if (!findingId || byId.has(findingId)) continue;
+      if (expected.size > 0 && !expected.has(findingId)) continue;
+      const verdict: DeepReviewVerdict =
         rec.verdict === "likely_false_positive" ||
         rec.verdict === "confirmed_risk" ||
         rec.verdict === "needs_context"
           ? rec.verdict
           : "needs_context";
+      const confidence =
+        rec.confidence === "high" ||
+        rec.confidence === "medium" ||
+        rec.confidence === "low"
+          ? rec.confidence
+          : "low";
       const rationale =
         typeof rec.rationale === "string"
           ? rec.rationale.trim().slice(0, 600)
           : "";
-      if (findingId && rationale) {
-        assessments.push({ findingId, verdict, rationale });
-      }
+      const headline =
+        typeof rec.headline === "string" && rec.headline.trim()
+          ? rec.headline.trim().slice(0, 160)
+          : DEFAULT_HEADLINE[verdict];
+      const nextStep =
+        typeof rec.nextStep === "string"
+          ? rec.nextStep.trim().slice(0, 240)
+          : "";
+      if (!rationale && !headline) continue;
+      byId.set(findingId, {
+        findingId,
+        verdict,
+        confidence,
+        headline,
+        rationale: rationale || headline,
+        nextStep,
+      });
     }
   }
+  const assessments = expectedFindingIds.length
+    ? expectedFindingIds.map(
+        (findingId) => byId.get(findingId) ?? unverifiedAssessment(findingId),
+      )
+    : [...byId.values()];
 
   const findings: SecurityFinding[] = [];
   if (Array.isArray(parsed.concerns)) {
@@ -261,16 +417,27 @@ export async function runIsolatedDeepReview(options: {
   service: AppService;
   projectId: string;
   scanId: string;
+  targetFindingIds: readonly string[];
   approvedContextPayload: string;
 }): Promise<DeepReviewResult> {
-  const { service, projectId, scanId, approvedContextPayload } = options;
+  const {
+    service,
+    projectId,
+    scanId,
+    targetFindingIds,
+    approvedContextPayload,
+  } = options;
   const rookState = useRookStore.getState();
   const dockActive = Boolean(rookState.session);
   const dockModel = rookState.currentModel;
   const dockProviders = rookState.providers;
 
   if (dockActive && rookState.providerControlsAvailable) {
-    const preflightError = checkRookModelAvailability(dockModel, dockProviders);
+    const preflightError = checkRookModelAvailability(
+      dockModel,
+      dockProviders,
+      "Deep Review",
+    );
     if (preflightError) {
       throw new Error(preflightError.message);
     }
@@ -303,6 +470,7 @@ export async function runIsolatedDeepReview(options: {
     const modelError = checkRookModelAvailability(
       effectiveModel,
       effectiveProviders,
+      "Deep Review",
     );
     if (modelError) {
       throw new Error(modelError.message);
@@ -414,6 +582,7 @@ export async function runIsolatedDeepReview(options: {
       assistantText,
       scanId,
       effectiveModel?.name ?? null,
+      targetFindingIds,
     );
   } catch (failure) {
     const rawMessage =
@@ -425,7 +594,9 @@ export async function runIsolatedDeepReview(options: {
             typeof (failure as { message?: unknown }).message === "string"
           ? (failure as { message: string }).message
           : "Deep Review failed.";
-    throw new Error(classifyXRayRuntimeError(rawMessage).message);
+    throw new Error(
+      classifyXRayRuntimeError(rawMessage, "Deep Review").message,
+    );
   } finally {
     unlisten?.();
     void service.stopRookAsk(sessionId).catch(() => undefined);

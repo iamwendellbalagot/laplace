@@ -72,12 +72,12 @@ export function computeContentHash(content: string): string {
 export function checkRookModelAvailability(
   currentModel: RookModel | null,
   providers: RookProvider[],
+  feature = "X-Ray",
 ): FileXRayError | null {
   if (!currentModel) {
     return {
       kind: "no_model",
-      message:
-        "No Rook model is selected. Choose and configure a model in Rook to run X-Ray.",
+      message: `No Rook model is selected. Choose and configure a model in Rook to run ${feature}.`,
     };
   }
   const provider = providers.find((item) => item.id === currentModel.provider);
@@ -86,8 +86,8 @@ export function checkRookModelAvailability(
     const missingEnv = provider?.missingEnvironmentVariables ?? [];
     const detail =
       missingEnv.length > 0
-        ? `Set ${missingEnv.join(", ")} in your environment or sign in to ${providerLabel} in Rook before running X-Ray.`
-        : `Sign in to ${providerLabel} in Rook before running X-Ray with ${currentModel.name}.`;
+        ? `Set ${missingEnv.join(", ")} in your environment or sign in to ${providerLabel} in Rook before running ${feature}.`
+        : `Sign in to ${providerLabel} in Rook before running ${feature} with ${currentModel.name}.`;
     return {
       kind: "provider_unconfigured",
       providerName: providerLabel,
@@ -97,8 +97,11 @@ export function checkRookModelAvailability(
   return null;
 }
 
-export function classifyXRayRuntimeError(message: string): FileXRayError {
-  const trimmed = message.trim() || "X-Ray analysis failed.";
+export function classifyXRayRuntimeError(
+  message: string,
+  feature = "X-Ray",
+): FileXRayError {
+  const trimmed = message.trim() || `${feature} analysis failed.`;
   if (
     /no model|choose.*model|select.*model|model.*not.*selected|model.*not.*found/i.test(
       trimmed,

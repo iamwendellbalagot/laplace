@@ -1,5 +1,13 @@
 # Status
 
+- Completed: Deep Review with Rook validates the selected findings (`src/features/security/SecurityScreen.tsx`, `src/features/security/security-review.ts`, `src/features/editor/file-xray.ts`, `src/styles.css`):
+  - **Targets**: Deep Review validates the checked scanner findings, or the focused finding when none are checked. "Validate this finding with Rook ↗" validates only that finding.
+  - **Auto-staged context**: Code for each target is read automatically (±6 lines, nearby ranges in the same file merged, 18k total budget). Secret lines are masked. The payload is still shown in the preview, and "Approve & run" is still the consent step.
+  - **Verdicts**: Rook returns one verdict per target (`VALIDATED`, `FALSE POS?`, `NEEDS INFO`) with a headline, rationale, and next step. Speculative concerns are no longer requested. A missing or unreadable verdict shows as `NEEDS INFO` with "No verdict returned".
+  - **Results**: Verdicts are grouped by file with a tally and per-finding Confirm/Dispute. "Apply N high-confidence verdicts" saves them in one write. Results are cached per scan for the session.
+  - Dependency findings are sent as metadata only; manifests and lockfiles are not read.
+  - Verified with `pnpm exec tsc --noEmit`, `pnpm exec vitest run src/features/security src/features/editor/file-xray.test.ts` (32 passed), and `prettier --check`. Manual check in a running window pending.
+
 - Completed: Added Custom Providers management for Rook's Select Model picker (`src/features/rook/CustomProviderDialog.tsx`, `src/features/rook/RookPanel.tsx`, `src/App.tsx`, `src-tauri/src/custom_providers.rs`):
   - Added a `Custom Providers` action to the model catalog toolbar. The dialog lists, adds, edits, and removes providers in the global Pi `models.json` (`PI_CODING_AGENT_DIR` or `~/.pi/agent`), so they appear across projects and worktrees.
   - API keys are never written to `models.json`. Supported auth: stored key (AUTH-GATE / auth.json), `$ENV_VAR`, or `!command`. Legacy raw keys show as read-only `LEGACY KEY`, and the key is never returned to the UI. Models with no key stay visible but not ready.

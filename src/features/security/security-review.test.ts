@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { SecurityScanRecord } from "../../services/contracts";
 import type { SecurityFinding } from "./security-domain";
 import {
+  REDACTED_LINE_MARKER,
   buildApprovedReviewContext,
   parseDeepReviewResponse,
+  planReviewSnippets,
 } from "./security-review";
 
 const sampleScan: SecurityScanRecord = {
@@ -140,5 +142,112 @@ describe("security deep review helpers", () => {
       "Request body is forwarded straight into eval.",
     );
     expect(result.findings[1].path).toBeUndefined();
+  });
+
+  it("merges nearby targets in the same file into one staged excerpt", () => {
+    const lines = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`);
+    const snippets = planReviewSnippets({
+      targets: [
+        { ...sampleFindings[0], path: "src/app.ts", startLine: 10 },
+        { ...sampleFindings[0], id: "f3", path: "src/app.ts", startLine: 14 },
+      ],
+      allFindings: sampleFindings,
+      files: new Map([["src/app.ts", lines.join("\n")]]),
+    });
+
+    expect(snippets).toHaveLength(1);
+    expect(snippets[0].startLine).toBe(4);
+    expect(snippets[0].endLine).toBe(20);
+  });
+
+  it("masks every line of a secret finding inside a staged excerpt", () => {
+    const snippets = planReviewSnippets({
+      targets: [{ ...sampleFindings[0], path: "src/config.ts", startLine: 4 }],
+      allFindings: sampleFindings,
+      files: new Map([
+        [
+          "src/config.ts",
+          [
+            "const a = 1;",
+            "const token = 'ghp_SECRET';",
+            "const b = 2;",
+            "run(token);",
+          ].join("\n"),
+        ],
+      ]),
+    });
+
+    expect(snippets).toHaveLength(1);
+    expect(snippets[0].excerpt).toContain(REDACTED_LINE_MARKER);
+    expect(snippets[0].excerpt).not.toContain("ghp_SECRET");
+    expect(snippets[0].excerpt).toContain("run(token);");
+  });
+
+  it("keeps each staged excerpt within the context budget", () => {
+    const longLine = "x".repeat(400);
+    const lines = Array.from({ length: 200 }, () => longLine);
+    const [snippet] = planReviewSnippets({
+      targets: [{ ...sampleFindings[0], path: "src/big.ts", startLine: 100 }],
+      allFindings: sampleFindings,
+      files: new Map([["src/big.ts", lines.join("\n")]]),
+    });
+
+    expect(snippet.excerpt.length).toBeLessThanOrEqual(3_000);
+    expect(snippet.endLine - snippet.startLine + 1).toBe(
+      snippet.excerpt.split("\n").length,
+    );
+  });
+
+  it("fills every expected finding with needs_context when Rook omits it", () => {
+    const result = parseDeepReviewResponse(
+      JSON.stringify({
+        summary: "Checked the allowlist.",
+        assessments: [
+          {
+            findingId: "f1",
+            verdict: "likely_false_positive",
+            confidence: "high",
+            headline: "Input is allowlisted",
+            rationale: "Only fixed values reach eval.",
+            nextStep: "Dispute the finding.",
+          },
+        ],
+      }),
+      "scan-123",
+      "mock-model",
+      ["f1", "f2"],
+    );
+
+    expect(result.assessments).toHaveLength(2);
+    expect(result.assessments[0]).toMatchObject({
+      findingId: "f1",
+      verdict: "likely_false_positive",
+      confidence: "high",
+      headline: "Input is allowlisted",
+    });
+    expect(result.assessments[1]).toMatchObject({
+      findingId: "f2",
+      verdict: "needs_context",
+      confidence: "low",
+      headline: "No verdict returned",
+    });
+  });
+
+  it("returns unverified assessments for every target when Rook's reply is unreadable", () => {
+    const result = parseDeepReviewResponse(
+      "I could not complete this review.",
+      "scan-123",
+      null,
+      ["f1"],
+    );
+
+    expect(result.summary).toMatch(/not a readable validation result/);
+    expect(result.assessments).toEqual([
+      expect.objectContaining({
+        findingId: "f1",
+        verdict: "needs_context",
+        headline: "No verdict returned",
+      }),
+    ]);
   });
 });
