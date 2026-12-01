@@ -5,6 +5,7 @@ import type {
   RookDevSettings,
   UiPreferences,
 } from "../../services/contracts";
+import { defaultInspectorWidth } from "../../state/app-store";
 import { RuntimeDiagnosticsPanel } from "./RuntimeDiagnosticsPanel";
 
 function PreferenceRow({
@@ -321,7 +322,7 @@ export function SettingsScreen({
             >
               <span className="mono-value">
                 {preferences.explorerWidth ?? 238} ·{" "}
-                {preferences.inspectorWidth} px
+                {preferences.inspectorWidth ?? defaultInspectorWidth()} px
               </span>
             </PreferenceRow>
           </section>

@@ -185,7 +185,7 @@ export interface UiPreferences {
   editorFontSize: number;
   navigationCollapsed: boolean;
   inspectorCollapsed: boolean;
-  inspectorWidth: number;
+  inspectorWidth?: number;
   explorerCollapsed?: boolean;
   explorerWidth?: number;
   bottomDrawerCollapsed?: boolean;
@@ -847,11 +847,18 @@ export interface CustomProviderConfig {
   /** "literal" marks a legacy raw key in models.json; it is read-only and never sent back. */
   authMode: CustomProviderAuthMode | "literal";
   apiKeyRef?: string;
+  /** True when auth.json holds a key for this provider; the key itself is never returned. */
+  hasStoredKey?: boolean;
   models: CustomProviderModel[];
 }
 
-export type CustomProviderInput = Omit<CustomProviderConfig, "authMode"> & {
+export type CustomProviderInput = Omit<
+  CustomProviderConfig,
+  "authMode" | "hasStoredKey"
+> & {
   authMode: CustomProviderAuthMode;
+  /** Write-only raw key for auth.json; only sent with stored auth. */
+  apiKey?: string;
 };
 
 export interface CustomProvidersSnapshot {

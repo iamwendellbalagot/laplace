@@ -21,7 +21,11 @@ import type {
   RookMode,
   UiPreferences,
 } from "./services/contracts";
-import { useAppStore, type PageId } from "./state/app-store";
+import {
+  defaultInspectorWidth,
+  useAppStore,
+  type PageId,
+} from "./state/app-store";
 import { useRookStore } from "./state/rook-store";
 import {
   useWorkspaceStore,
@@ -4349,7 +4353,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       style={
         {
           "--editor-font-size": `${preferences.editorFontSize}px`,
-          "--inspector-width": `${preferences.inspectorWidth}px`,
+          "--inspector-width": `${preferences.inspectorWidth ?? defaultInspectorWidth()}px`,
           "--explorer-width": `${preferences.explorerWidth ?? 238}px`,
           "--drawer-height": `${preferences.bottomDrawerHeight ?? 240}px`,
         } as CSSProperties
@@ -4554,28 +4558,36 @@ export function App({ service, browserPreview = false }: AppProps) {
         <div className="global-alert-stack">
           {preferencesError && (
             <div className="global-alert" role="alert">
-              <span>{preferencesError}</span>
-              <button
-                type="button"
-                className="global-alert-close"
-                aria-label="Dismiss preferences error"
-                onClick={() => setPreferencesError(undefined)}
-              >
-                ×
-              </button>
+              <div className="global-alert-head">
+                <span className="global-alert-code">
+                  SYS-ERR // PREFERENCES
+                </span>
+                <button
+                  type="button"
+                  className="global-alert-close"
+                  aria-label="Dismiss preferences error"
+                  onClick={() => setPreferencesError(undefined)}
+                >
+                  ×
+                </button>
+              </div>
+              <p className="global-alert-message">{preferencesError}</p>
             </div>
           )}
           {projectError && (
             <div className="global-alert" role="alert">
-              <span>{projectError}</span>
-              <button
-                type="button"
-                className="global-alert-close"
-                aria-label="Dismiss project error"
-                onClick={() => setProjectError(undefined)}
-              >
-                ×
-              </button>
+              <div className="global-alert-head">
+                <span className="global-alert-code">SYS-ERR // PROJECT</span>
+                <button
+                  type="button"
+                  className="global-alert-close"
+                  aria-label="Dismiss project error"
+                  onClick={() => setProjectError(undefined)}
+                >
+                  ×
+                </button>
+              </div>
+              <p className="global-alert-message">{projectError}</p>
             </div>
           )}
         </div>

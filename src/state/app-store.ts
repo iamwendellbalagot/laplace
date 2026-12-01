@@ -7,12 +7,15 @@ export const DEFAULT_PREFERENCES: UiPreferences = {
   editorFontSize: 12,
   navigationCollapsed: false,
   inspectorCollapsed: false,
-  inspectorWidth: 360,
   explorerCollapsed: false,
   explorerWidth: 238,
   bottomDrawerCollapsed: false,
   bottomDrawerHeight: 240,
 };
+
+export function defaultInspectorWidth(): number {
+  return Math.round(Math.min(560, Math.max(220, window.innerWidth * 0.25)));
+}
 
 export type PageId =
   | "home"

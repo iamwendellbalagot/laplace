@@ -5,23 +5,6 @@
   - Typing `/` opens a command menu. Arrow keys move, Tab or Enter accepts, and Escape dismisses.
   - Verified with `npx tsc --noEmit`, `npx vitest run src/services/app-service.test.ts -t Rook` (10 passed), and Rook's `npx vitest run tests/protocol/stdio.test.ts -t session/undo` (1 passed). Manual check in a running window pending.
 
-- Completed: Delta prompts for a Git identity when a commit is blocked (`src-tauri/src/review.rs`, `src-tauri/src/lib.rs`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`, `src/features/review/review.css`, `src/services/app-service.ts`, `src/services/contracts.ts`):
-  - Before writing any review state, the commit path runs `git var GIT_COMMITTER_IDENT`. If Git has no usable name or email, it returns `git_identity_missing`.
-  - The identity panel pre-fills name and email from the active `gh` account (`gh api user`, with the `<id>+<login>@users.noreply.github.com` fallback when the email is private). **Save & commit** writes `user.name` and `user.email` with `git config --local` (This repo only) or `--global` (All repos), then retries the commit.
-  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and `cargo test --lib review_tests` (11 passed, including the identity save and validation test). Manual check in a running window pending.
-
-- Completed: Delta commit-selected-files keeps errors visible, keeps an empty selection, and commits staged renames whole (`src-tauri/src/review.rs`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`):
-  - Commit failures and the disabled reason now show inside the commit dock instead of the top of Delta. A refresh no longer clears the failure.
-  - An explicitly empty file selection survives refresh instead of reselecting every file. Delta reloads when it becomes active again.
-  - A staged rename includes its old path, so the deletion is committed with the rename. Untracked files added for a commit are unstaged again if the commit fails.
-  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and `cargo test --lib review_tests::workspace_review` (3 passed). Manual commit check in a running window pending.
-
-- Completed: Rook chat no longer stalls while streaming (`src/features/editor/WorkspaceScreen.tsx`; Rook side in `../rook` commit `c8a394c`):
-  - Rook rewrote its full replay tail to disk on every streamed token, which blocked Rook's event loop. Writes are now batched on a 300ms timer (`../rook/src/protocol/event-journal.ts`).
-  - The workspace no longer re-renders on every token. It subscribes only to the recent touched-file list, so the file tree stops rebuilding while text streams.
-  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and Rook's `tests/protocol/event-journal.test.ts`. Manual check in a running window pending.
-  - Not addressed yet: the per-token `setMessages` in `src/App.tsx`, the full markdown re-parse of the streaming message, and `aria-live` on the conversation.
-
 - Completed: MCP servers run in Rook chat with live status and sign-in (`src/features/tools/McpBusPanel.tsx`, `src/features/tools/ToolsScreen.tsx`, `src/features/tools/tools-helpers.ts`, `src/features/rook/RookPermissionCard.tsx`, `src/services/app-service.ts`, `src/services/contracts.ts`, `src-tauri/src/capabilities.rs`, `src-tauri/src/rook_service.rs`, `src-tauri/src/lib.rs`; Rook side in `../rook` commit `2aa4bdf`):
   - Rook's Ask and Build chats keep MCP tools. Deep Review runs with `--isolated-review`, so it never gets MCP.
   - The MCP Bus shows live connection state from the open Rook session for the workspace. **Sign in ↗**, **Sign out**, and **Reconnect** run Pi's `/mcp` commands through Rook. Browser sign-in URLs come from Pi's own OAuth flow.
@@ -52,6 +35,39 @@
   - **Results**: Verdicts are grouped by file with a tally and per-finding Confirm/Dispute. "Apply N high-confidence verdicts" saves them in one write. Results are cached per scan for the session.
   - Dependency findings are sent as metadata only; manifests and lockfiles are not read.
   - Verified with `pnpm exec tsc --noEmit`, `pnpm exec vitest run src/features/security src/features/editor/file-xray.test.ts` (32 passed), and `prettier --check`. Manual check in a running window pending.
+
+- Completed: Defense and Integrity issue list and detail panes stay equal height (`src/styles.css`, `src/features/quality/quality.css`):
+  - The workbench grid uses `align-items: stretch` with a `minmax(0, 1fr)` row on desktop, so both panes always match. The old `align-items: start` let each pane size to its own content.
+  - Each page is locked to its parent height (`height: 100%`). The issue list and detail body scroll inside their panes. Defense's `.screen` is now `overflow: hidden`, like Integrity's.
+  - At `<= 1120px` the panes stack again with auto rows, and the old 540px list cap is kept.
+  - Verified with `npx prettier --check`. Visual check in a running window pending.
+
+- Completed: Defense and Integrity fill the full screen width like Arsenal (`src/styles.css`, `src/features/quality/quality.css`):
+  - Removed the `max-width: 1460px` cap from `.security-page` and `.qs-page` (Integrity). Arsenal's `.tools-page` has no cap.
+  - Verified with `npx prettier --check`. Visual check in a running window pending.
+
+- Completed: Custom Providers can save an API key directly (`src-tauri/src/custom_providers.rs`, `src/features/rook/CustomProviderDialog.tsx`, `src/services/contracts.ts`):
+  - **Save Key**: With stored auth, a password field writes the raw key to `~/.pi/agent/auth.json` as `{ "type": "api_key", "key" }`. `models.json` still never holds a secret. Blank on edit keeps the saved key.
+  - **Read-back**: The snapshot returns `hasStoredKey` only. The key is never sent back to the UI. The list shows `AUTH: KEY SET` or `AUTH: NO KEY`.
+  - **Cleanup**: Removing a provider drops its `api_key` entry from `auth.json`. OAuth entries are left alone.
+  - **Validation**: Keys are rejected unless auth is stored, and keys starting with `$` or `!` are rejected because Pi would treat them as references.
+  - Verified with `npx prettier --check`, `npx tsc --noEmit`, and `cargo test --locked --lib custom_providers` (7 passed). Manual save-and-select check in a running window pending.
+
+- Completed: Set Rook dock initial width to 25% of the viewport (`src/state/app-store.ts`, `src/services/contracts.ts`, `src/features/editor/WorkspaceScreen.tsx`, `src/App.tsx`, `src/features/settings/SettingsScreen.tsx`, `src-tauri/src/lib.rs`):
+  - **Optional Width**: `inspectorWidth` is now unset by default (`Option<u16>` in Rust, `inspectorWidth?` in TypeScript), matching `explorerWidth`. Once the user resizes or uses arrow keys, the saved value is kept.
+  - **Default Helper**: `defaultInspectorWidth()` returns `window.innerWidth * 0.25`, clamped to the existing 220–560 range so the value always passes native validation.
+  - Verified with `npx prettier --check`, `npx tsc --noEmit`, `cargo test --locked --lib preferences` (2 passed), and `git diff --check`. Manual check in a running window pending.
+
+- Completed: Fixed panel resize failing with "SYS-ERR // PREFERENCES" (`src/features/editor/WorkspaceScreen.tsx`):
+  - **Root Cause**: Pointer-drag resizing for the Rook dock, file explorer, and bottom drawer sent fractional pixel sizes (high-DPI/trackpad coordinates) to `update_preferences`. The Rust `UiPreferences` widths/heights are `u16`, so IPC deserialization failed and `normalizeError` fell back to the generic "native command failed" message.
+  - **Fix**: `clampPanelSize` now rounds to whole pixels, covering all three resizers.
+  - Verified with `npx prettier --check` and `npx tsc --noEmit`. Not reproduced in a running Tauri window; manual resize check pending.
+
+- Completed: Redesigned alerts and switched the app to global monospace typography (`src/styles.css`, `src/main.tsx`, `src/App.tsx`):
+  - **Global Alert Stack**: Restyled bottom-right preferences/project errors as anime-console system notices with `SYS-ERR // PREFERENCES` / `SYS-ERR // PROJECT` HUD headers, 1px borders, brass-free red accent bar, corner crop-mark reticles, and Dark/Light surfaces. Dismiss buttons are square and keep their accessible labels.
+  - **Shared Inline Errors**: `.inline-error` (used across features) now uses the same 1px border and 3px accent treatment.
+  - **Monospace Everywhere**: `--sans` and `--serif` now resolve to JetBrains Mono, so all UI text, buttons, and fields (including `textarea`, which was missing from the global form reset) use mono. Loaded JetBrains Mono 600 and dropped IBM Plex Sans imports. Editor and terminal fonts are unchanged.
+  - Verified with `npx prettier --check`, `npx tsc --noEmit`, `npx vite build`, and `git diff --check`. No UI or native-app tests run per `AGENTS.md`; visual check pending. `@fontsource/ibm-plex-sans` is now unused in `package.json` and can be removed with `pnpm remove`.
 
 - Completed: Added Custom Providers management for Rook's Select Model picker (`src/features/rook/CustomProviderDialog.tsx`, `src/features/rook/RookPanel.tsx`, `src/App.tsx`, `src-tauri/src/custom_providers.rs`):
   - Added a `Custom Providers` action to the model catalog toolbar. The dialog lists, adds, edits, and removes providers in the global Pi `models.json` (`PI_CODING_AGENT_DIR` or `~/.pi/agent`), so they appear across projects and worktrees.

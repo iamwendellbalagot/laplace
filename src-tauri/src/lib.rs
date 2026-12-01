@@ -283,7 +283,8 @@ pub struct UiPreferences {
     pub editor_font_size: u8,
     pub navigation_collapsed: bool,
     pub inspector_collapsed: bool,
-    pub inspector_width: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspector_width: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explorer_collapsed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,7 +303,7 @@ impl Default for UiPreferences {
             editor_font_size: 12,
             navigation_collapsed: false,
             inspector_collapsed: false,
-            inspector_width: 286,
+            inspector_width: None,
             explorer_collapsed: None,
             explorer_width: None,
             bottom_drawer_collapsed: None,
@@ -548,7 +549,9 @@ fn validate_operation_id(operation_id: &str) -> bool {
 
 fn validate_preferences(preferences: &UiPreferences) -> bool {
     (10..=24).contains(&preferences.editor_font_size)
-        && (220..=560).contains(&preferences.inspector_width)
+        && preferences
+            .inspector_width
+            .is_none_or(|width| (220..=560).contains(&width))
         && preferences
             .explorer_width
             .is_none_or(|width| (170..=420).contains(&width))
@@ -2633,7 +2636,7 @@ mod tests {
         let preferences = UiPreferences {
             theme: ThemePreference::Light,
             density: DensityPreference::Compact,
-            inspector_width: 340,
+            inspector_width: Some(340),
             ..UiPreferences::default()
         };
         write_preferences(&path, &preferences, "settings-test-1").unwrap();
@@ -2649,7 +2652,7 @@ mod tests {
             ..UiPreferences::default()
         };
         let invalid_inspector_width = UiPreferences {
-            inspector_width: 600,
+            inspector_width: Some(600),
             ..UiPreferences::default()
         };
         let invalid_explorer_width = UiPreferences {

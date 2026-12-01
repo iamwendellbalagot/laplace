@@ -36,6 +36,8 @@ interface ProviderDraft {
   api: CustomProviderApi;
   authMode: CustomProviderAuthMode;
   apiKeyRef: string;
+  apiKey: string;
+  hasStoredKey: boolean;
   legacyLiteral: boolean;
   models: ModelDraft[];
 }
@@ -58,6 +60,8 @@ function blankDraft(): ProviderDraft {
     api: "openai-completions",
     authMode: "stored",
     apiKeyRef: "",
+    apiKey: "",
+    hasStoredKey: false,
     legacyLiteral: false,
     models: [emptyModel()],
   };
@@ -72,6 +76,8 @@ function draftFromProvider(provider: CustomProviderConfig): ProviderDraft {
     api: provider.api,
     authMode: provider.authMode === "literal" ? "stored" : provider.authMode,
     apiKeyRef: provider.apiKeyRef ?? "",
+    apiKey: "",
+    hasStoredKey: provider.hasStoredKey ?? false,
     legacyLiteral: provider.authMode === "literal",
     models: provider.models.length
       ? provider.models.map((model) => ({
@@ -98,6 +104,10 @@ function toInput(draft: ProviderDraft): CustomProviderInput {
     api: draft.api,
     authMode: draft.authMode,
     apiKeyRef: draft.authMode === "stored" ? undefined : draft.apiKeyRef.trim(),
+    apiKey:
+      draft.authMode === "stored" && draft.apiKey.trim()
+        ? draft.apiKey.trim()
+        : undefined,
     models: draft.models
       .filter((model) => model.id.trim())
       .map((model) => ({
@@ -109,10 +119,13 @@ function toInput(draft: ProviderDraft): CustomProviderInput {
   };
 }
 
-function authLabel(mode: CustomProviderConfig["authMode"]): string {
+function authLabel(
+  mode: CustomProviderConfig["authMode"],
+  hasStoredKey: boolean | undefined,
+): string {
   switch (mode) {
     case "stored":
-      return "AUTH: auth.json";
+      return hasStoredKey ? "AUTH: KEY SET" : "AUTH: NO KEY";
     case "env":
       return "AUTH: $ENV";
     case "command":
@@ -271,7 +284,7 @@ export function CustomProviderDialog({
                     provider.authMode === "literal" ? " is-warn" : ""
                   }`}
                 >
-                  {authLabel(provider.authMode)}
+                  {authLabel(provider.authMode, provider.hasStoredKey)}
                 </span>
               </div>
               <div className="rook-custom-provider-actions">
@@ -347,8 +360,8 @@ export function CustomProviderDialog({
         <div className="rook-custom-form">
           {current.legacyLiteral && (
             <p className="rook-custom-warning">
-              models.json holds a raw key for this provider. Saving removes it
-              from the file; re-enter the key through AUTH-GATE on first use.
+              models.json holds a raw key for this provider. Enter the key below
+              and save; it moves to auth.json and is removed from models.json.
             </p>
           )}
           <div className="rook-custom-grid-2">
@@ -429,10 +442,30 @@ export function CustomProviderDialog({
             </label>
           </div>
           {current.authMode === "stored" ? (
-            <p className="rook-custom-hint">
-              No key is written to models.json. Pi prompts on first use through
-              AUTH-GATE and stores it in auth.json.
-            </p>
+            <div className="rook-custom-field">
+              <label>
+                <span>API KEY</span>
+                <input
+                  className="rook-setup-input"
+                  type="password"
+                  autoComplete="off"
+                  value={current.apiKey}
+                  placeholder={
+                    current.hasStoredKey
+                      ? "•••••••• saved · leave blank to keep"
+                      : "Paste API key"
+                  }
+                  spellCheck={false}
+                  onChange={(event) =>
+                    patchDraft({ apiKey: event.currentTarget.value })
+                  }
+                />
+              </label>
+              <p className="rook-custom-hint">
+                Saved to auth.json, never to models.json. Pi falls back to
+                AUTH-GATE if no key is saved.
+              </p>
+            </div>
           ) : (
             <label className="rook-custom-field">
               <span>

@@ -23,6 +23,7 @@ import type {
   UiPreferences,
 } from "../../services/contracts";
 import {
+  defaultInspectorWidth,
   useAppStore,
   type BottomDrawerTab,
   type RightPanelTab,
@@ -72,7 +73,7 @@ const CodeEditor = lazy(() =>
 );
 
 function clampPanelSize(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
+  return Math.round(Math.max(min, Math.min(max, value)));
 }
 
 function EdgeBracketTab({
@@ -901,10 +902,12 @@ export function WorkspaceScreen({
 
   const explorerCollapsed = Boolean(preferences.explorerCollapsed);
   const bottomDrawerCollapsed = Boolean(preferences.bottomDrawerCollapsed);
+  const resolvedInspectorWidth =
+    preferences.inspectorWidth ?? defaultInspectorWidth();
   const resolvedExplorerWidth = preferences.explorerWidth ?? 238;
   const resolvedDrawerHeight = preferences.bottomDrawerHeight ?? 240;
 
-  const [draftWidth, setDraftWidth] = useState(preferences.inspectorWidth);
+  const [draftWidth, setDraftWidth] = useState(resolvedInspectorWidth);
   const [draftExplorerWidth, setDraftExplorerWidth] = useState(
     resolvedExplorerWidth,
   );
@@ -945,7 +948,7 @@ export function WorkspaceScreen({
     () => new Map(orderedGroups.map((group, idx) => [group.id, idx])),
     [orderedGroups],
   );
-  const draftWidthRef = useRef(preferences.inspectorWidth);
+  const draftWidthRef = useRef(resolvedInspectorWidth);
   const draftExplorerWidthRef = useRef(resolvedExplorerWidth);
   const draftDrawerHeightRef = useRef(resolvedDrawerHeight);
   const drag = useRef<{ x: number; width: number } | undefined>(undefined);
@@ -966,13 +969,13 @@ export function WorkspaceScreen({
   }, [activeDocumentKey, projectDocuments.length]);
 
   useEffect(() => {
-    setDraftWidth(preferences.inspectorWidth);
-    draftWidthRef.current = preferences.inspectorWidth;
+    setDraftWidth(resolvedInspectorWidth);
+    draftWidthRef.current = resolvedInspectorWidth;
     document.documentElement.style.setProperty(
       "--inspector-width-live",
-      `${preferences.inspectorWidth}px`,
+      `${resolvedInspectorWidth}px`,
     );
-  }, [preferences.inspectorWidth]);
+  }, [resolvedInspectorWidth]);
 
   useEffect(() => {
     setDraftExplorerWidth(resolvedExplorerWidth);

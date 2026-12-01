@@ -1,5 +1,5 @@
 :root {
-  --sans: "IBM Plex Sans", Inter, "Helvetica Neue", Arial, sans-serif;
+  --sans: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   --selection: rgb(74 222 128 / 22%);
   font-family: var(--sans);
   font-synthesis: none;
@@ -26,7 +26,8 @@ body {
 }
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 button {
@@ -70,7 +71,7 @@ input:focus-visible,
   --cyan: #56d4dd;
   --info: var(--cyan);
   --red: #f87171;
-  --serif: "IBM Plex Sans", Inter, "Helvetica Neue", Arial, sans-serif;
+  --serif: var(--sans);
   --mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   --font-mono: var(--mono);
   --nav-width: 72px;
@@ -384,6 +385,7 @@ kbd,
 .screen:has(> .workbench-persistent-host:not(.is-hidden)),
 .screen:has(> .review-page),
 .screen:has(> .qs-page),
+.screen:has(> .security-page),
 .screen:has(> .tools-page) {
   overflow: hidden;
 }
@@ -1010,7 +1012,7 @@ kbd,
 .content-page.qs-page,
 .qs-page {
   width: 100%;
-  max-width: 1460px;
+  max-width: none;
   padding: 16px clamp(16px, 2.5vw, 28px) 28px;
 }
 .page-heading {
@@ -4385,12 +4387,14 @@ kbd,
   overflow-wrap: anywhere;
 }
 .inline-error {
-  padding: 10px 12px;
-  border-left: 2px solid var(--red);
-  background: color-mix(in srgb, var(--red) 9%, transparent);
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 40%, var(--border));
+  border-left: 3px solid var(--red);
+  background: color-mix(in srgb, var(--red) 8%, var(--canvas));
   color: var(--red);
   font-size: 11px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 .global-alert-stack {
   position: fixed;
@@ -4399,34 +4403,84 @@ kbd,
   bottom: 42px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   max-width: min(440px, calc(100vw - 32px));
 }
 .global-alert {
+  position: relative;
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px 10px;
+  border: 1px solid color-mix(in srgb, var(--red) 55%, var(--border));
+  border-left: 3px solid var(--red);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--shell) 95%, var(--canvas));
+  color: var(--text);
+  font: 11px/1.5 var(--mono);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--red) 22%, transparent),
+    0 16px 40px rgb(0 0 0 / 36%);
+}
+.app-shell[data-theme="light"] .global-alert {
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgb(15 23 42 / 16%);
+}
+.global-alert::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--red), var(--red)) top left / 10px 1px no-repeat,
+    linear-gradient(var(--red), var(--red)) top left / 1px 10px no-repeat,
+    linear-gradient(var(--red), var(--red)) top right / 10px 1px no-repeat,
+    linear-gradient(var(--red), var(--red)) top right / 1px 10px no-repeat,
+    linear-gradient(var(--red), var(--red)) bottom left / 10px 1px no-repeat,
+    linear-gradient(var(--red), var(--red)) bottom left / 1px 10px no-repeat,
+    linear-gradient(var(--red), var(--red)) bottom right / 10px 1px no-repeat,
+    linear-gradient(var(--red), var(--red)) bottom right / 1px 10px no-repeat;
+  opacity: 0.8;
+}
+.global-alert-head {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 13px;
-  border: 1px solid var(--red);
-  border-radius: 4px;
-  background: var(--surface-raised);
+}
+.global-alert-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--red);
-  font-size: 11px;
-  line-height: 1.6;
-  box-shadow: 0 10px 28px rgb(0 0 0 / 32%);
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+}
+.global-alert-code::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: var(--red);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--red) 75%, transparent);
+}
+.global-alert-message {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .global-alert-close {
   flex: 0 0 auto;
-  border: 0;
-  padding: 0 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  font-size: 14px;
-  line-height: 1.2;
+  font: 500 13px/1 var(--mono);
 }
 .global-alert-close:hover {
+  border-color: var(--red);
   color: var(--text);
 }
 .save-indicator {
@@ -10492,8 +10546,10 @@ dialog.anime-modal::backdrop {
   flex-direction: column;
   gap: 12px;
   width: 100%;
-  max-width: 1460px;
-  min-height: 100%;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
   padding: 16px clamp(16px, 2.5vw, 28px) 28px;
   color: var(--text);
   background-color: var(--canvas);
@@ -11449,10 +11505,11 @@ dialog.anime-modal::backdrop {
 .security-split-workbench {
   display: grid;
   grid-template-columns: minmax(320px, 1.05fr) minmax(340px, 0.95fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   flex: 1;
   min-height: 360px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .security-queue-pane,
@@ -11461,6 +11518,12 @@ dialog.anime-modal::backdrop {
   border: 1px solid var(--border);
   border-radius: 3px;
   background: var(--surface);
+}
+
+.security-queue-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .security-queue-head {
@@ -11585,7 +11648,8 @@ dialog.anime-modal::backdrop {
 .security-queue-list {
   display: flex;
   flex-direction: column;
-  max-height: 540px;
+  flex: 1 1 0%;
+  min-height: 0;
   overflow: auto;
   margin: 0;
   padding: 0;
@@ -11713,6 +11777,24 @@ dialog.anime-modal::backdrop {
   color: var(--cyan);
 }
 
+.security-tag.is-verdict-confirmed_risk,
+.security-verdict-tally .is-verdict-confirmed_risk {
+  border-color: color-mix(in srgb, var(--red) 60%, var(--border));
+  color: var(--red);
+}
+
+.security-tag.is-verdict-likely_false_positive,
+.security-verdict-tally .is-verdict-likely_false_positive {
+  border-color: color-mix(in srgb, var(--green) 55%, var(--border));
+  color: var(--green);
+}
+
+.security-tag.is-verdict-needs_context,
+.security-verdict-tally .is-verdict-needs_context {
+  border-color: color-mix(in srgb, var(--amber) 60%, var(--border));
+  color: var(--amber);
+}
+
 .security-queue-title {
   width: 100%;
   color: var(--text);
@@ -11731,8 +11813,10 @@ dialog.anime-modal::backdrop {
 
 .security-empty-findings {
   display: flex;
+  flex: 1;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   padding: 28px 18px;
   text-align: center;
@@ -11752,6 +11836,7 @@ dialog.anime-modal::backdrop {
   position: relative;
   display: flex;
   flex-direction: column;
+  min-height: 0;
   border-top-color: color-mix(in srgb, var(--cyan) 52%, var(--border));
   background: var(--surface);
 }
@@ -11777,24 +11862,6 @@ dialog.anime-modal::backdrop {
   background: transparent;
   color: var(--muted);
   font: 600 12px/1 var(--mono);
-.security-tag.is-verdict-confirmed_risk,
-.security-verdict-tally .is-verdict-confirmed_risk {
-  border-color: color-mix(in srgb, var(--red) 60%, var(--border));
-  color: var(--red);
-}
-
-.security-tag.is-verdict-likely_false_positive,
-.security-verdict-tally .is-verdict-likely_false_positive {
-  border-color: color-mix(in srgb, var(--green) 55%, var(--border));
-  color: var(--green);
-}
-
-.security-tag.is-verdict-needs_context,
-.security-verdict-tally .is-verdict-needs_context {
-  border-color: color-mix(in srgb, var(--amber) 60%, var(--border));
-  color: var(--amber);
-}
-
   cursor: pointer;
 }
 
@@ -11823,9 +11890,12 @@ dialog.anime-modal::backdrop {
 
 .security-inspector-body {
   display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
   flex-direction: column;
   gap: 14px;
   padding: 16px;
+  overflow-y: auto;
 }
 
 .security-detail-head {
@@ -12199,76 +12269,6 @@ dialog.anime-modal::backdrop {
   gap: 10px;
 }
 
-.security-batch-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  padding: 10px 14px;
-  border: 1px solid color-mix(in srgb, var(--cyan) 55%, var(--border));
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--cyan) 8%, var(--surface));
-}
-
-.security-batch-banner.is-settled {
-  border-color: color-mix(in srgb, var(--emerald, #3dd68c) 55%, var(--border));
-  background: color-mix(in srgb, var(--emerald, #3dd68c) 8%, var(--surface));
-}
-
-.security-batch-banner-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.security-batch-banner-code {
-  color: var(--cyan);
-  font: 600 10px/1.2 var(--mono);
-  letter-spacing: 0.08em;
-}
-
-.security-batch-banner.is-settled .security-batch-banner-code {
-  color: var(--emerald, #3dd68c);
-}
-
-.security-batch-banner-copy p {
-  margin: 0;
-  color: var(--text);
-  font: 12px/1.4 var(--mono);
-}
-
-.security-batch-banner-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.security-batch-dismiss {
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--border);
-  border-radius: 2px;
-  background: transparent;
-  color: var(--muted);
-  font: 600 14px/1 var(--mono);
-  cursor: pointer;
-}
-
-.security-batch-dismiss:hover {
-  border-color: var(--text);
-  color: var(--text);
-}
-
-.security-remediate-modal {
-  width: min(680px, calc(100vw - 32px));
-}
-
-.security-remediate-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
 .security-verdict-tally {
   display: flex;
   flex-wrap: wrap;
@@ -12367,6 +12367,76 @@ dialog.anime-modal::backdrop {
   gap: 8px;
 }
 
+.security-batch-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--cyan) 55%, var(--border));
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--cyan) 8%, var(--surface));
+}
+
+.security-batch-banner.is-settled {
+  border-color: color-mix(in srgb, var(--emerald, #3dd68c) 55%, var(--border));
+  background: color-mix(in srgb, var(--emerald, #3dd68c) 8%, var(--surface));
+}
+
+.security-batch-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.security-batch-banner-code {
+  color: var(--cyan);
+  font: 600 10px/1.2 var(--mono);
+  letter-spacing: 0.08em;
+}
+
+.security-batch-banner.is-settled .security-batch-banner-code {
+  color: var(--emerald, #3dd68c);
+}
+
+.security-batch-banner-copy p {
+  margin: 0;
+  color: var(--text);
+  font: 12px/1.4 var(--mono);
+}
+
+.security-batch-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.security-batch-dismiss {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 14px/1 var(--mono);
+  cursor: pointer;
+}
+
+.security-batch-dismiss:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.security-remediate-modal {
+  width: min(680px, calc(100vw - 32px));
+}
+
+.security-remediate-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   padding: 14px 16px;
   max-height: min(68vh, 540px);
   overflow-y: auto;
@@ -12550,6 +12620,16 @@ dialog.anime-modal::backdrop {
   }
   .security-split-workbench {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    flex: none;
+  }
+  .security-queue-list {
+    flex: none;
+    max-height: 540px;
+  }
+  .security-inspector-body {
+    flex: none;
+    overflow: visible;
   }
 }
 

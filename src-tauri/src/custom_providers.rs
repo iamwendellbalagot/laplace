@@ -37,6 +37,11 @@ pub struct CustomProviderConfig {
     pub auth_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_ref: Option<String>,
+    /// Write-only: a raw key for auth.json. Never returned to the UI.
+    #[serde(default, skip_serializing)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub has_stored_key: bool,
     #[serde(default)]
     pub models: Vec<CustomProviderModel>,
 }
@@ -70,7 +75,7 @@ pub(crate) async fn list_custom_providers() -> Result<CustomProvidersSnapshot, I
     let path = models_path();
     let doc = read_models_doc(&path)
         .map_err(|message| terminal_error("invalid_models_config", &message, &operation_id))?;
-    Ok(snapshot_from_doc(&path, &doc))
+    Ok(snapshot_from_doc(&path, &doc, &stored_key_ids()))
 }
 
 #[tauri::command]
@@ -88,6 +93,9 @@ pub(crate) async fn upsert_custom_provider(
     normalize_provider(&mut provider);
     validate_provider(&provider)
         .map_err(|message| terminal_error("invalid_provider", &message, &request.operation_id))?;
+    if let Some(key) = provider.api_key.as_deref() {
+        store_api_key(&request.operation_id, &provider.id, key)?;
+    }
     mutate_models_file(&request.operation_id, |doc| {
         upsert_provider_doc(doc, &provider)?;
         Ok(true)
@@ -113,9 +121,11 @@ pub(crate) async fn remove_custom_provider(
             &request.operation_id,
         ));
     }
-    mutate_models_file(&request.operation_id, |doc| {
+    let snapshot = mutate_models_file(&request.operation_id, |doc| {
         Ok(remove_provider_doc(doc, &id))
-    })
+    })?;
+    remove_stored_key(&request.operation_id, &id)?;
+    Ok(snapshot)
 }
 
 fn request_is_valid(schema_version: u16, operation_id: &str) -> bool {
@@ -163,16 +173,113 @@ fn mutate_models_file(
         bytes.push(b'\n');
         atomic_write(&path, &bytes, true).map_err(fail)?;
     }
-    Ok(snapshot_from_doc(&path, &doc))
+    Ok(snapshot_from_doc(&path, &doc, &stored_key_ids()))
 }
 
-fn snapshot_from_doc(path: &Path, doc: &serde_json::Value) -> CustomProvidersSnapshot {
+fn auth_path() -> PathBuf {
+    pi_agent_dir().join("auth.json")
+}
+
+fn read_auth_doc(path: &Path) -> Result<serde_json::Value, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => {
+            let doc: serde_json::Value =
+                serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+                    .map_err(|_| format!("{} is not valid JSON; fix it first.", path.display()))?;
+            if !doc.is_object() {
+                return Err(format!("{} must contain a JSON object.", path.display()));
+            }
+            Ok(doc)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(_) => Err(format!("Could not read {}.", path.display())),
+    }
+}
+
+fn stored_key_ids() -> HashSet<String> {
+    let doc = read_auth_doc(&auth_path()).unwrap_or_else(|_| serde_json::json!({}));
+    doc.as_object()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|(_, value)| {
+                    value.get("type").and_then(serde_json::Value::as_str) == Some("api_key")
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn upsert_auth_doc(doc: &mut serde_json::Value, id: &str, key: &str) -> Result<(), String> {
+    doc.as_object_mut()
+        .ok_or("auth.json must contain a JSON object.")?
+        .insert(
+            id.to_owned(),
+            serde_json::json!({ "type": "api_key", "key": key }),
+        );
+    Ok(())
+}
+
+fn remove_auth_doc(doc: &mut serde_json::Value, id: &str) -> bool {
+    let Some(entries) = doc.as_object_mut() else {
+        return false;
+    };
+    let is_api_key = entries
+        .get(id)
+        .and_then(|value| value.get("type"))
+        .and_then(serde_json::Value::as_str)
+        == Some("api_key");
+    is_api_key && entries.remove(id).is_some()
+}
+
+fn store_api_key(operation_id: &str, provider_id: &str, key: &str) -> Result<(), IpcError> {
+    let fail = |message: String| terminal_error("invalid_auth_store", &message, operation_id);
+    let path = auth_path();
+    if is_symlink(&path) {
+        return Err(fail(
+            "Refusing to edit a symbolic-linked auth.json.".to_owned(),
+        ));
+    }
+    let mut doc = read_auth_doc(&path).map_err(fail)?;
+    upsert_auth_doc(&mut doc, provider_id, key).map_err(fail)?;
+    let mut bytes = serde_json::to_vec_pretty(&doc)
+        .map_err(|_| fail("Could not serialize auth.json.".to_owned()))?;
+    bytes.push(b'\n');
+    atomic_write(&path, &bytes, true).map_err(fail)
+}
+
+fn remove_stored_key(operation_id: &str, provider_id: &str) -> Result<(), IpcError> {
+    let fail = |message: String| terminal_error("invalid_auth_store", &message, operation_id);
+    let path = auth_path();
+    if is_symlink(&path) || !path.exists() {
+        return Ok(());
+    }
+    let mut doc = read_auth_doc(&path).map_err(fail)?;
+    if !remove_auth_doc(&mut doc, provider_id) {
+        return Ok(());
+    }
+    let mut bytes = serde_json::to_vec_pretty(&doc)
+        .map_err(|_| fail("Could not serialize auth.json.".to_owned()))?;
+    bytes.push(b'\n');
+    atomic_write(&path, &bytes, true).map_err(fail)
+}
+
+fn snapshot_from_doc(
+    path: &Path,
+    doc: &serde_json::Value,
+    stored: &HashSet<String>,
+) -> CustomProvidersSnapshot {
     let providers: Vec<CustomProviderConfig> = doc
         .get("providers")
         .and_then(serde_json::Value::as_object)
         .map(|map| {
             map.iter()
-                .map(|(id, value)| provider_from_json(id, value))
+                .map(|(id, value)| {
+                    let mut provider = provider_from_json(id, value);
+                    provider.has_stored_key = stored.contains(id);
+                    provider
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -208,6 +315,8 @@ fn provider_from_json(id: &str, value: &serde_json::Value) -> CustomProviderConf
         api: text("api").unwrap_or_default(),
         auth_mode: auth_mode.to_owned(),
         api_key_ref,
+        api_key: None,
+        has_stored_key: false,
         models,
     }
 }
@@ -237,6 +346,11 @@ fn normalize_provider(provider: &mut CustomProviderConfig) {
     provider.api = provider.api.trim().to_owned();
     provider.api_key_ref = provider
         .api_key_ref
+        .take()
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty());
+    provider.api_key = provider
+        .api_key
         .take()
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty());
@@ -301,6 +415,17 @@ fn validate_provider(provider: &CustomProviderConfig) -> Result<(), String> {
         }
         "command" => return Err("Command auth needs a !command reference.".to_owned()),
         _ => return Err("Unsupported authentication mode.".to_owned()),
+    }
+    if let Some(key) = provider.api_key.as_deref() {
+        if provider.auth_mode != "stored" {
+            return Err("An API key can only be saved with stored auth.".to_owned());
+        }
+        if key.len() > 4096 || key.starts_with('$') || key.starts_with('!') {
+            return Err(
+                "API key must be the raw key (no leading $ or !, 4096 characters or fewer)."
+                    .to_owned(),
+            );
+        }
     }
     if provider.models.is_empty() {
         return Err("Add at least one model.".to_owned());
@@ -411,6 +536,8 @@ mod custom_providers_tests {
             api: "openai-completions".to_owned(),
             auth_mode: auth_mode.to_owned(),
             api_key_ref: api_key_ref.map(str::to_owned),
+            api_key: None,
+            has_stored_key: false,
             models: vec![CustomProviderModel {
                 id: "gpt-6-sol".to_owned(),
                 name: None,
@@ -488,8 +615,55 @@ mod custom_providers_tests {
         let doc = serde_json::json!({
             "providers": { "legacy": { "apiKey": "sk-secret", "baseUrl": "https://x.example.com", "api": "openai-completions" } }
         });
-        let snapshot = snapshot_from_doc(Path::new("models.json"), &doc);
+        let snapshot = snapshot_from_doc(Path::new("models.json"), &doc, &HashSet::new());
         assert_eq!(snapshot.providers[0].auth_mode, "literal");
         assert_eq!(snapshot.providers[0].api_key_ref, None);
+    }
+
+    #[test]
+    fn api_key_is_stored_in_auth_doc_and_never_in_models() {
+        let mut auth = serde_json::json!({
+            "openai": { "type": "oauth", "access": "token" }
+        });
+        upsert_auth_doc(&mut auth, "RONE_Models", "sk-typed").unwrap();
+        assert_eq!(auth["RONE_Models"]["type"], "api_key");
+        assert_eq!(auth["RONE_Models"]["key"], "sk-typed");
+        assert_eq!(auth["openai"]["type"], "oauth");
+
+        let mut models = serde_json::json!({ "providers": {} });
+        upsert_provider_doc(&mut models, &sample_provider("stored", None)).unwrap();
+        assert!(models["providers"]["RONE_Models"].get("apiKey").is_none());
+
+        let stored = HashSet::from(["RONE_Models".to_owned()]);
+        let snapshot = snapshot_from_doc(Path::new("models.json"), &models, &stored);
+        assert!(snapshot.providers[0].has_stored_key);
+        assert!(snapshot.providers[0].api_key.is_none());
+    }
+
+    #[test]
+    fn remove_auth_doc_only_drops_api_key_entries_for_the_target() {
+        let mut auth = serde_json::json!({
+            "RONE_Models": { "type": "api_key", "key": "sk-typed" },
+            "openai": { "type": "oauth", "access": "token" }
+        });
+        assert!(!remove_auth_doc(&mut auth, "openai"));
+        assert!(auth.get("openai").is_some());
+        assert!(remove_auth_doc(&mut auth, "RONE_Models"));
+        assert!(auth.get("RONE_Models").is_none());
+    }
+
+    #[test]
+    fn validation_rejects_keys_outside_stored_auth_or_with_reference_prefixes() {
+        let mut keyed = sample_provider("stored", None);
+        keyed.api_key = Some("sk-typed".to_owned());
+        assert!(validate_provider(&keyed).is_ok());
+
+        let mut env_keyed = sample_provider("env", Some("$RDSEC_API_KEY"));
+        env_keyed.api_key = Some("sk-typed".to_owned());
+        assert!(validate_provider(&env_keyed).is_err());
+
+        let mut reference = sample_provider("stored", None);
+        reference.api_key = Some("$RDSEC_API_KEY".to_owned());
+        assert!(validate_provider(&reference).is_err());
     }
 }
