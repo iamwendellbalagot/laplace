@@ -1,9 +1,31 @@
 # Status
 
+- Completed: Rook dock stays responsive while streaming (`src/App.tsx`, `src/features/rook/RookMarkdown.tsx`, `src/features/rook/RookPanel.tsx`):
+  - Streamed `text_delta` events are buffered and applied once per animation frame, so the store updates once per frame instead of once per token. Other events flush the buffer first, so turn order is unchanged.
+  - Markdown blocks no longer re-parse on every token. `RookMarkdown` is memoized, and the file-open and patch-preview callbacks are stable.
+  - The conversation no longer has `aria-live="polite"`, which announced every token. A visually hidden `role="status"` announces only when a run starts. Auto-scroll is coalesced into `requestAnimationFrame`.
+  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and `npx vitest run src/features/rook/rook-markdown.test.ts` (8 passed). Manual streaming check in a running window pending.
+
 - Completed: Rook dock supports `/compact` and `/undo` with command autocomplete (`src/features/rook/RookPanel.tsx`, `src/state/rook-store.ts`, `src/services/app-service.ts`, `src/services/app-service.test.ts`, `src-tauri/src/rook_service.rs`, `src/styles.css`; Rook side in `../rook` commit `3aa8522`):
   - Commands are typed in the dock only. `/compact [instructions]` summarizes older session context and shows the token change. `/undo` previews Rook's last file edit, and `/undo confirm` restores it. Commands are not sent to the model and are rejected while a run is active.
   - Typing `/` opens a command menu. Arrow keys move, Tab or Enter accepts, and Escape dismisses.
   - Verified with `npx tsc --noEmit`, `npx vitest run src/services/app-service.test.ts -t Rook` (10 passed), and Rook's `npx vitest run tests/protocol/stdio.test.ts -t session/undo` (1 passed). Manual check in a running window pending.
+
+- Completed: Delta prompts for a Git identity when a commit is blocked (`src-tauri/src/review.rs`, `src-tauri/src/lib.rs`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`, `src/features/review/review.css`, `src/services/app-service.ts`, `src/services/contracts.ts`):
+  - Before writing any review state, the commit path runs `git var GIT_COMMITTER_IDENT`. If Git has no usable name or email, it returns `git_identity_missing`.
+  - The identity panel pre-fills name and email from the active `gh` account (`gh api user`, with the `<id>+<login>@users.noreply.github.com` fallback when the email is private). **Save & commit** writes `user.name` and `user.email` with `git config --local` (This repo only) or `--global` (All repos), then retries the commit.
+  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and `cargo test --lib review_tests` (11 passed, including the identity save and validation test). Manual check in a running window pending.
+
+- Completed: Delta commit-selected-files keeps errors visible, keeps an empty selection, and commits staged renames whole (`src-tauri/src/review.rs`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`):
+  - Commit failures and the disabled reason now show inside the commit dock instead of the top of Delta. A refresh no longer clears the failure.
+  - An explicitly empty file selection survives refresh instead of reselecting every file. Delta reloads when it becomes active again.
+  - A staged rename includes its old path, so the deletion is committed with the rename. Untracked files added for a commit are unstaged again if the commit fails.
+  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and `cargo test --lib review_tests::workspace_review` (3 passed). Manual commit check in a running window pending.
+
+- Completed: Rook chat no longer stalls while streaming (`src/features/editor/WorkspaceScreen.tsx`; Rook side in `../rook` commit `c8a394c`):
+  - Rook rewrote its full replay tail to disk on every streamed token, which blocked Rook's event loop. Writes are now batched on a 300ms timer (`../rook/src/protocol/event-journal.ts`).
+  - The workspace no longer re-renders on every token. It subscribes only to the recent touched-file list, so the file tree stops rebuilding while text streams.
+  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and Rook's `tests/protocol/event-journal.test.ts`. Manual check in a running window pending.
 
 - Completed: MCP servers run in Rook chat with live status and sign-in (`src/features/tools/McpBusPanel.tsx`, `src/features/tools/ToolsScreen.tsx`, `src/features/tools/tools-helpers.ts`, `src/features/rook/RookPermissionCard.tsx`, `src/services/app-service.ts`, `src/services/contracts.ts`, `src-tauri/src/capabilities.rs`, `src-tauri/src/rook_service.rs`, `src-tauri/src/lib.rs`; Rook side in `../rook` commit `2aa4bdf`):
   - Rook's Ask and Build chats keep MCP tools. Deep Review runs with `--isolated-review`, so it never gets MCP.

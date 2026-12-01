@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   parseRookInlineSegments,
   parseRookMarkdown,
@@ -100,7 +100,7 @@ function CodeBlock({
   );
 }
 
-export function RookMarkdown({
+function RookMarkdownBody({
   text,
   projectPath,
   onOpenFileRef,
@@ -177,3 +177,5 @@ export function RookMarkdown({
     </div>
   );
 }
+
+export const RookMarkdown = memo(RookMarkdownBody);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import type { AppService } from "../../services/app-service";
 import type {
@@ -176,6 +176,19 @@ export function RookPanel({
   const rookStartupError = useRookStore((s) => s.startupError);
   const conversationError = useRookStore((s) => s.error);
   const messages = useRookStore((s) => s.messages);
+  const jumpToLocationRef = useRef(onJumpToLocation);
+  const previewRookPatchRef = useRef(onPreviewRookPatch);
+  jumpToLocationRef.current = onJumpToLocation;
+  previewRookPatchRef.current = onPreviewRookPatch;
+  const openRookFileRef = useCallback(
+    (relPath: string, line?: number, column?: number) =>
+      jumpToLocationRef.current?.(relPath, line ?? 1, column),
+    [],
+  );
+  const previewRookPatchStable = useCallback(
+    (code: string) => previewRookPatchRef.current?.(code),
+    [],
+  );
   const sessions = useRookStore((s) => s.sessions);
   const activeSessionId = useRookStore((s) => s.activeSessionId);
   const sessionStorage = useRookStore((s) => s.sessionStorage);
@@ -450,8 +463,12 @@ export function RookPanel({
 
   useEffect(() => {
     if (!shouldAutoScrollRef.current) return;
-    const element = conversationRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
+    const frame = window.requestAnimationFrame(() => {
+      const element = conversationRef.current;
+      if (element && shouldAutoScrollRef.current)
+        element.scrollTop = element.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [messages, runId]);
 
   function scrollToLatest() {
@@ -1179,9 +1196,11 @@ export function RookPanel({
           </div>
         )}
 
+        <span className="sr-only" role="status">
+          {runId ? "Rook is responding" : ""}
+        </span>
         <div
           className="rook-conversation"
-          aria-live="polite"
           ref={conversationRef}
           onScroll={handleConversationScroll}
         >
@@ -1363,10 +1382,12 @@ export function RookPanel({
                               key={`text-${segIndex}`}
                               text={segment.text}
                               projectPath={activeProject.path}
-                              onOpenFileRef={(relPath, line, column) =>
-                                onJumpToLocation?.(relPath, line ?? 1, column)
+                              onOpenFileRef={openRookFileRef}
+                              onPreviewPatch={
+                                onPreviewRookPatch
+                                  ? previewRookPatchStable
+                                  : undefined
                               }
-                              onPreviewPatch={onPreviewRookPatch}
                             />
                           ),
                         )}

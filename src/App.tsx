@@ -1932,6 +1932,35 @@ export function App({ service, browserPreview = false }: AppProps) {
       });
     };
 
+    let pendingTextDelta: { runId: string | undefined; text: string } | null =
+      null;
+    let textDeltaFrame: number | undefined;
+    const flushTextDelta = () => {
+      if (textDeltaFrame !== undefined) {
+        window.cancelAnimationFrame(textDeltaFrame);
+        textDeltaFrame = undefined;
+      }
+      const delta = pendingTextDelta;
+      pendingTextDelta = null;
+      if (!delta) return;
+      updateAssistant(delta.runId, (message) => {
+        const currentText = message.text ?? "";
+        const start = message.activeTextStart ?? currentText.length;
+        return {
+          ...message,
+          text:
+            currentText.length === start
+              ? joinRookTurnText(currentText, delta.text)
+              : currentText + delta.text,
+          segments: appendSegmentTextDelta(
+            message.segments,
+            delta.text,
+            message.activeSegmentTextStart,
+          ),
+        };
+      });
+    };
+
     void service
       .listenRook((event) => {
         if (event.sessionId !== rookSession) return;
@@ -1943,6 +1972,21 @@ export function App({ service, browserPreview = false }: AppProps) {
         const runId =
           typeof params?.runId === "string" ? params.runId : undefined;
         if (runId) store.setRunId(runId);
+
+        if (
+          agentEvent?.type === "text_delta" &&
+          typeof agentEvent.text === "string"
+        ) {
+          if (pendingTextDelta && pendingTextDelta.runId !== runId)
+            flushTextDelta();
+          pendingTextDelta = {
+            runId,
+            text: (pendingTextDelta?.text ?? "") + agentEvent.text,
+          };
+          textDeltaFrame ??= window.requestAnimationFrame(flushTextDelta);
+          return;
+        }
+        flushTextDelta();
 
         if (agentEvent?.type === "model_request_started") {
           store.setError(undefined);
@@ -2071,26 +2115,6 @@ export function App({ service, browserPreview = false }: AppProps) {
           ) {
             void syncWorkspaceFromDisk(rookProjectId.current);
           }
-        } else if (
-          agentEvent?.type === "text_delta" &&
-          typeof agentEvent.text === "string"
-        ) {
-          updateAssistant(runId, (message) => {
-            const currentText = message.text ?? "";
-            const start = message.activeTextStart ?? currentText.length;
-            return {
-              ...message,
-              text:
-                currentText.length === start
-                  ? joinRookTurnText(currentText, agentEvent.text as string)
-                  : currentText + (agentEvent.text as string),
-              segments: appendSegmentTextDelta(
-                message.segments,
-                agentEvent.text as string,
-                message.activeSegmentTextStart,
-              ),
-            };
-          });
         } else if (
           agentEvent?.type === "message_complete" &&
           typeof agentEvent.text === "string"
@@ -2258,6 +2282,9 @@ export function App({ service, browserPreview = false }: AppProps) {
       });
     return () => {
       disposed = true;
+      if (textDeltaFrame !== undefined)
+        window.cancelAnimationFrame(textDeltaFrame);
+      pendingTextDelta = null;
       unlisten?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
