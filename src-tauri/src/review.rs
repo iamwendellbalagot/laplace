@@ -3168,6 +3168,41 @@ pub(crate) async fn revert_workspace_hunk_with_pool(
     get_workspace_review_with_pool(pool, root, operation_id).await
 }
 
+fn staged_rename_sources(
+    root: &Path,
+    operation_id: &str,
+) -> Result<HashMap<String, String>, IpcError> {
+    let output = git_read_raw(
+        root,
+        &["diff", "--cached", "--name-status", "-z", "-M"],
+        operation_id,
+    )?;
+    if !output.status.success() {
+        return Err(terminal_error(
+            "git_failed",
+            "Git could not inspect staged renames.",
+            operation_id,
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut fields = text.split('\0').filter(|field| !field.is_empty());
+    let mut sources = HashMap::new();
+    while let Some(status) = fields.next() {
+        if status.starts_with('R') {
+            let (Some(old_path), Some(new_path)) = (fields.next(), fields.next()) else {
+                break;
+            };
+            sources.insert(new_path.to_owned(), old_path.to_owned());
+        } else if status.starts_with('C') {
+            fields.next();
+            fields.next();
+        } else {
+            fields.next();
+        }
+    }
+    Ok(sources)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn commit_workspace_review_with_pool(
     pool: &SqlitePool,
@@ -3261,6 +3296,14 @@ pub(crate) async fn commit_workspace_review_with_pool(
             }
         }
     }
+    let rename_sources = staged_rename_sources(root, operation_id)?;
+    for path in normalized_paths.clone() {
+        if let Some(source) = rename_sources.get(&path) {
+            if !normalized_paths.contains(source) {
+                normalized_paths.push(source.clone());
+            }
+        }
+    }
     normalized_paths.sort();
 
     let now = now_ms();
@@ -3345,6 +3388,11 @@ pub(crate) async fn commit_workspace_review_with_pool(
         .bind(&attempt_id)
         .execute(pool)
         .await;
+        if !untracked_selected.is_empty() {
+            let mut reset_args = vec!["reset".to_owned(), "-q".to_owned(), "--".to_owned()];
+            reset_args.extend(untracked_selected.iter().cloned());
+            let _ = git_write_raw(root, &reset_args, operation_id);
+        }
         return Err(terminal_error(
             "git_commit_failed",
             if detail.is_empty() {
@@ -4714,6 +4762,45 @@ mod review_tests {
             .unwrap();
         assert_eq!(after.changed_files.len(), 1);
         assert_eq!(after.changed_files[0].path, "other.ts");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn workspace_review_commit_includes_staged_rename_source() {
+        let (base, root, pool, _) = setup_fixture().await;
+        let processes = RookProcesses::default();
+        Command::new("git")
+            .args(["mv", "app.ts", "renamed.ts"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+
+        let snap = get_workspace_review_with_pool(&pool, &root, "op-rn-1")
+            .await
+            .unwrap();
+        let committed = commit_workspace_review_with_pool(
+            &pool,
+            &processes,
+            &root,
+            &["renamed.ts".to_owned()],
+            "Rename app",
+            &snap.source_digest,
+            true,
+            "op-rn-2",
+        )
+        .await
+        .unwrap();
+        assert_eq!(committed.status, "succeeded");
+
+        let tree = Command::new("git")
+            .args(["ls-tree", "--name-only", "HEAD"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let names = String::from_utf8_lossy(&tree.stdout).to_string();
+        assert!(names.contains("renamed.ts"));
+        assert!(!names.contains("app.ts"));
 
         let _ = fs::remove_dir_all(&base);
     }

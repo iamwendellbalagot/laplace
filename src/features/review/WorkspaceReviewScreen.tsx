@@ -212,6 +212,7 @@ export function WorkspaceReviewScreen({
   const [commitMessage, setCommitMessage] = useState("");
   const [allowUnverified, setAllowUnverified] = useState(false);
   const [actionPending, setActionPending] = useState(false);
+  const [commitError, setCommitError] = useState<string>();
   const [pendingCheckpointDelete, setPendingCheckpointDelete] = useState(false);
   const [pendingRevert, setPendingRevert] = useState<
     | {
@@ -299,6 +300,7 @@ export function WorkspaceReviewScreen({
       try {
         const next = await service.getWorkspaceReview(project.id, checkpointId);
         if (request !== reviewRequestRef.current) return;
+        const firstLoad = !hasLoadedRef.current;
         hasLoadedRef.current = true;
         setSnapshot(next);
         setSelectedCheckpointId(next.selectedCheckpointId ?? undefined);
@@ -307,7 +309,8 @@ export function WorkspaceReviewScreen({
             ? next.changedSinceCheckpoint
             : next.changedFiles.map((file) => file.path);
         setSelectedPaths((current) => {
-          if (current.length === 0) return changedList;
+          if (firstLoad) return changedList;
+          if (current.length === 0) return current;
           const stillPresent = current.filter((path) =>
             changedList.includes(path),
           );
@@ -398,6 +401,12 @@ export function WorkspaceReviewScreen({
     service,
     syncVersion,
   ]);
+
+  const wasActiveRef = useRef(isActive);
+  useEffect(() => {
+    if (isActive && !wasActiveRef.current) void loadReview();
+    wasActiveRef.current = isActive;
+  }, [isActive, loadReview]);
 
   const enterCommitCompare = useCallback(
     async (range: ReviewCompareRange) => {
@@ -1404,7 +1413,7 @@ export function WorkspaceReviewScreen({
       return;
     }
     setActionPending(true);
-    setError(undefined);
+    setCommitError(undefined);
     setStatusMessage(undefined);
     try {
       const completed = await service.commitWorkspaceReview(
@@ -1422,7 +1431,7 @@ export function WorkspaceReviewScreen({
       await onWorkspaceMutated();
       await Promise.all([loadReview(), loadCommits()]);
     } catch (failure) {
-      setError(
+      setCommitError(
         errorText(failure, "Git commit failed; your files were preserved."),
       );
       await loadReview();
@@ -2599,6 +2608,7 @@ export function WorkspaceReviewScreen({
           onCommitMessageChange={setCommitMessage}
           onAllowUnverifiedChange={setAllowUnverified}
           onCommit={handleCommit}
+          commitError={commitError}
           onRunQuickRecipe={onRunQuickRecipe}
           onRunQuickCheck={onRunQuickCheck}
           comparisons={comparisons}

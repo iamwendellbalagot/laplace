@@ -26,6 +26,20 @@ import { formatRelativeAge, lookupBlameForLine } from "./review-domain";
 
 export type ReviewInspectorTab = "lens" | "notes" | "verify";
 
+function commitBlockedReason(
+  snapshot: WorkspaceReviewSnapshot,
+  selectedCount: number,
+  commitMessage: string,
+  allowUnverified: boolean,
+): string | undefined {
+  if (selectedCount === 0) return "Select at least one file to commit.";
+  if (!commitMessage.trim()) return "Add a commit message.";
+  if (!snapshot.hasFreshPassingCheck && !allowUnverified) {
+    return "Run verification or allow unverified changes to commit.";
+  }
+  return undefined;
+}
+
 export function ReviewInspectorDock({
   tab,
   onTabChange,
@@ -76,6 +90,7 @@ export function ReviewInspectorDock({
   onCommitMessageChange,
   onAllowUnverifiedChange,
   onCommit,
+  commitError,
   onRunQuickRecipe,
   onRunQuickCheck,
   comparisons,
@@ -132,6 +147,7 @@ export function ReviewInspectorDock({
   onCommitMessageChange: (v: string) => void;
   onAllowUnverifiedChange: (v: boolean) => void;
   onCommit: () => Promise<void>;
+  commitError?: string;
   onRunQuickRecipe?: (name: string) => Promise<void>;
   onRunQuickCheck?: (program: string, args: string[]) => Promise<void>;
   comparisons: BehaviorComparisonRecord[];
@@ -140,6 +156,14 @@ export function ReviewInspectorDock({
   onError: (msg: string) => void;
 }) {
   const [notesFilter, setNotesFilter] = useState<"all" | "open">("all");
+  const blockedReason = snapshot
+    ? commitBlockedReason(
+        snapshot,
+        selectedPaths.length,
+        commitMessage,
+        allowUnverified,
+      )
+    : undefined;
 
   const activeBlameCommit = useMemo(
     () => lookupBlameForLine(blame, cursorLine),
@@ -972,15 +996,21 @@ export function ReviewInspectorDock({
                   </label>
                 )}
               </div>
+              {commitError && (
+                <p className="inline-error" role="alert">
+                  {commitError}
+                </p>
+              )}
+              {blockedReason && (
+                <p className="rev-muted-copy">{blockedReason}</p>
+              )}
               <button
                 type="button"
                 className="button button-primary anime-cta-chamfer rev-commit-btn"
                 disabled={
                   actionPending ||
                   snapshot.gitOperationInProgress ||
-                  selectedPaths.length === 0 ||
-                  !commitMessage.trim() ||
-                  (!snapshot.hasFreshPassingCheck && !allowUnverified)
+                  Boolean(blockedReason)
                 }
                 onClick={() => void onCommit()}
               >

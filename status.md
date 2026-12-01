@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Delta commit-selected-files keeps errors visible, keeps an empty selection, and commits staged renames whole (`src-tauri/src/review.rs`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`):
+  - Commit failures and the disabled reason now show inside the commit dock instead of the top of Delta. A refresh no longer clears the failure.
+  - An explicitly empty file selection survives refresh instead of reselecting every file. Delta reloads when it becomes active again.
+  - A staged rename includes its old path, so the deletion is committed with the rename. Untracked files added for a commit are unstaged again if the commit fails.
+  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and `cargo test --lib review_tests::workspace_review` (3 passed). Manual commit check in a running window pending.
+
 - Completed: Rook chat no longer stalls while streaming (`src/features/editor/WorkspaceScreen.tsx`; Rook side in `../rook` commit `c8a394c`):
   - Rook rewrote its full replay tail to disk on every streamed token, which blocked Rook's event loop. Writes are now batched on a 300ms timer (`../rook/src/protocol/event-journal.ts`).
   - The workspace no longer re-renders on every token. It subscribes only to the recent touched-file list, so the file tree stops rebuilding while text streams.
