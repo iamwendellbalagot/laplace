@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Delta prompts for a Git identity when a commit is blocked (`src-tauri/src/review.rs`, `src-tauri/src/lib.rs`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`, `src/features/review/review.css`, `src/services/app-service.ts`, `src/services/contracts.ts`):
+  - Before writing any review state, the commit path runs `git var GIT_COMMITTER_IDENT`. If Git has no usable name or email, it returns `git_identity_missing`.
+  - The identity panel pre-fills name and email from the active `gh` account (`gh api user`, with the `<id>+<login>@users.noreply.github.com` fallback when the email is private). **Save & commit** writes `user.name` and `user.email` with `git config --local` (This repo only) or `--global` (All repos), then retries the commit.
+  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and `cargo test --lib review_tests` (11 passed, including the identity save and validation test). Manual check in a running window pending.
+
 - Completed: Delta commit-selected-files keeps errors visible, keeps an empty selection, and commits staged renames whole (`src-tauri/src/review.rs`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`):
   - Commit failures and the disabled reason now show inside the commit dock instead of the top of Delta. A refresh no longer clears the failure.
   - An explicitly empty file selection survives refresh instead of reselecting every file. Delta reloads when it becomes active again.

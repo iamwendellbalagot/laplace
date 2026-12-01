@@ -26,6 +26,13 @@ import { formatRelativeAge, lookupBlameForLine } from "./review-domain";
 
 export type ReviewInspectorTab = "lens" | "notes" | "verify";
 
+export interface GitIdentityDraft {
+  name: string;
+  email: string;
+  global: boolean;
+  source?: string;
+}
+
 function commitBlockedReason(
   snapshot: WorkspaceReviewSnapshot,
   selectedCount: number,
@@ -91,6 +98,10 @@ export function ReviewInspectorDock({
   onAllowUnverifiedChange,
   onCommit,
   commitError,
+  identityDraft,
+  onIdentityDraftChange,
+  onSaveIdentity,
+  onCancelIdentity,
   onRunQuickRecipe,
   onRunQuickCheck,
   comparisons,
@@ -148,6 +159,10 @@ export function ReviewInspectorDock({
   onAllowUnverifiedChange: (v: boolean) => void;
   onCommit: () => Promise<void>;
   commitError?: string;
+  identityDraft?: GitIdentityDraft;
+  onIdentityDraftChange: (patch: Partial<GitIdentityDraft>) => void;
+  onSaveIdentity: () => Promise<void>;
+  onCancelIdentity: () => void;
   onRunQuickRecipe?: (name: string) => Promise<void>;
   onRunQuickCheck?: (program: string, args: string[]) => Promise<void>;
   comparisons: BehaviorComparisonRecord[];
@@ -996,7 +1011,85 @@ export function ReviewInspectorDock({
                   </label>
                 )}
               </div>
-              {commitError && (
+              {identityDraft && (
+                <div
+                  className="rev-identity-setup"
+                  role="group"
+                  aria-label="Git identity setup"
+                >
+                  <span className="rev-kicker">GIT IDENTITY REQUIRED</span>
+                  <p className="rev-muted-copy">
+                    {identityDraft.source
+                      ? `Pre-filled from GitHub CLI (${identityDraft.source}). Check it, then save and commit.`
+                      : "Git needs a name and email on every commit. Enter them once and Laplace will save them."}
+                  </p>
+                  <label className="rev-identity-field">
+                    <span>Name</span>
+                    <input
+                      type="text"
+                      autoComplete="name"
+                      value={identityDraft.name}
+                      onChange={(event) =>
+                        onIdentityDraftChange({ name: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="rev-identity-field">
+                    <span>Email</span>
+                    <input
+                      type="email"
+                      autoComplete="email"
+                      placeholder="you@example.com"
+                      value={identityDraft.email}
+                      onChange={(event) =>
+                        onIdentityDraftChange({ email: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="rev-identity-field">
+                    <span>Save to</span>
+                    <select
+                      value={identityDraft.global ? "global" : "repo"}
+                      onChange={(event) =>
+                        onIdentityDraftChange({
+                          global: event.target.value === "global",
+                        })
+                      }
+                    >
+                      <option value="repo">This repo only</option>
+                      <option value="global">All repos (global)</option>
+                    </select>
+                  </label>
+                  {commitError && (
+                    <p className="inline-error" role="alert">
+                      {commitError}
+                    </p>
+                  )}
+                  <div className="rev-identity-actions">
+                    <button
+                      type="button"
+                      className="button button-quiet rev-compact-btn"
+                      disabled={actionPending}
+                      onClick={onCancelIdentity}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-primary anime-cta-chamfer rev-compact-btn"
+                      disabled={
+                        actionPending ||
+                        !identityDraft.name.trim() ||
+                        !identityDraft.email.trim()
+                      }
+                      onClick={() => void onSaveIdentity()}
+                    >
+                      {actionPending ? "Saving…" : "Save & commit"}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {commitError && !identityDraft && (
                 <p className="inline-error" role="alert">
                   {commitError}
                 </p>

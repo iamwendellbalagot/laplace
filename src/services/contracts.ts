@@ -399,6 +399,16 @@ export interface IntegrationAttempt {
   updatedAt: number;
 }
 
+export interface GitIdentity {
+  name: string | null;
+  email: string | null;
+  suggestion: {
+    login: string;
+    name: string;
+    email: string;
+  } | null;
+}
+
 export interface GitDiffPair {
   path: string;
   status: string;

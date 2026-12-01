@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import "./review.css";
-import type { AppService } from "../../services/app-service";
+import { AppServiceError, type AppService } from "../../services/app-service";
 import type {
   BehaviorComparisonRecord,
   ExecutionRecord,
@@ -52,6 +52,7 @@ import {
 } from "./ReviewHeaderBar";
 import {
   ReviewInspectorDock,
+  type GitIdentityDraft,
   type ReviewInspectorTab,
 } from "./ReviewInspectorDock";
 import {
@@ -213,6 +214,7 @@ export function WorkspaceReviewScreen({
   const [allowUnverified, setAllowUnverified] = useState(false);
   const [actionPending, setActionPending] = useState(false);
   const [commitError, setCommitError] = useState<string>();
+  const [identityDraft, setIdentityDraft] = useState<GitIdentityDraft>();
   const [pendingCheckpointDelete, setPendingCheckpointDelete] = useState(false);
   const [pendingRevert, setPendingRevert] = useState<
     | {
@@ -1431,13 +1433,48 @@ export function WorkspaceReviewScreen({
       await onWorkspaceMutated();
       await Promise.all([loadReview(), loadCommits()]);
     } catch (failure) {
-      setCommitError(
-        errorText(failure, "Git commit failed; your files were preserved."),
-      );
+      if (
+        failure instanceof AppServiceError &&
+        failure.code === "git_identity_missing"
+      ) {
+        const identity = await service
+          .getGitIdentity(project.id)
+          .catch(() => undefined);
+        setIdentityDraft({
+          name: identity?.suggestion?.name ?? identity?.name ?? "",
+          email: identity?.suggestion?.email ?? identity?.email ?? "",
+          global: false,
+          source: identity?.suggestion?.login,
+        });
+      } else {
+        setCommitError(
+          errorText(failure, "Git commit failed; your files were preserved."),
+        );
+      }
       await loadReview();
     } finally {
       setActionPending(false);
     }
+  }
+
+  async function handleSaveGitIdentity() {
+    if (!identityDraft) return;
+    setActionPending(true);
+    setCommitError(undefined);
+    try {
+      await service.setGitIdentity(project.id, {
+        name: identityDraft.name,
+        email: identityDraft.email,
+        global: identityDraft.global,
+      });
+    } catch (failure) {
+      setCommitError(errorText(failure, "Git identity could not be saved."));
+      setActionPending(false);
+      return;
+    }
+    setIdentityDraft(undefined);
+    setActionPending(false);
+    await handleCommit();
   }
 
   function handleCopyBundle() {
@@ -2609,6 +2646,17 @@ export function WorkspaceReviewScreen({
           onAllowUnverifiedChange={setAllowUnverified}
           onCommit={handleCommit}
           commitError={commitError}
+          identityDraft={identityDraft}
+          onIdentityDraftChange={(patch) =>
+            setIdentityDraft((draft) =>
+              draft ? { ...draft, ...patch } : draft,
+            )
+          }
+          onSaveIdentity={handleSaveGitIdentity}
+          onCancelIdentity={() => {
+            setIdentityDraft(undefined);
+            setCommitError(undefined);
+          }}
           onRunQuickRecipe={onRunQuickRecipe}
           onRunQuickCheck={onRunQuickCheck}
           comparisons={comparisons}

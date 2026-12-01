@@ -3306,6 +3306,15 @@ pub(crate) async fn commit_workspace_review_with_pool(
     }
     normalized_paths.sort();
 
+    let identity = git_read_raw(root, &["var", "GIT_COMMITTER_IDENT"], operation_id)?;
+    if !identity.status.success() {
+        return Err(terminal_error(
+            "git_identity_missing",
+            "Git needs your name and email before it can commit.",
+            operation_id,
+        ));
+    }
+
     let now = now_ms();
     let attempt_id = format!(
         "int-{}-{}",
@@ -3692,6 +3701,186 @@ pub(crate) async fn revert_workspace_hunk(
         &request.operation_id,
     )
     .await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitIdentityRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetGitIdentityRequest {
+    schema_version: u16,
+    operation_id: String,
+    project_id: String,
+    name: String,
+    email: String,
+    global: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitIdentitySuggestion {
+    login: String,
+    name: String,
+    email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitIdentity {
+    name: Option<String>,
+    email: Option<String>,
+    suggestion: Option<GitIdentitySuggestion>,
+}
+
+fn git_config_value(
+    root: &Path,
+    key: &str,
+    operation_id: &str,
+) -> Result<Option<String>, IpcError> {
+    let output = git_read_raw(root, &["config", "--get", key], operation_id)?;
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((output.status.success() && !value.is_empty()).then_some(value))
+}
+
+fn github_identity_suggestion(root: &Path) -> Option<GitIdentitySuggestion> {
+    let output = Command::new("gh")
+        .args(["api", "user", "--jq", "{login, id, name, email}"])
+        .current_dir(root)
+        .env("GH_PROMPT_DISABLED", "1")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let login = value["login"].as_str()?.to_owned();
+    let email = match value["email"].as_str() {
+        Some(email) if !email.is_empty() => email.to_owned(),
+        _ => format!("{}+{login}@users.noreply.github.com", value["id"].as_u64()?),
+    };
+    let name = value["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&login)
+        .to_owned();
+    Some(GitIdentitySuggestion { login, name, email })
+}
+
+fn read_git_identity(root: &Path, operation_id: &str) -> Result<GitIdentity, IpcError> {
+    Ok(GitIdentity {
+        name: git_config_value(root, "user.name", operation_id)?,
+        email: git_config_value(root, "user.email", operation_id)?,
+        suggestion: github_identity_suggestion(root),
+    })
+}
+
+fn set_git_identity_at(
+    root: &Path,
+    name: &str,
+    email: &str,
+    global: bool,
+    operation_id: &str,
+) -> Result<(), IpcError> {
+    let name = name.trim();
+    let email = email.trim();
+    let name_ok = !name.is_empty()
+        && name.len() <= 200
+        && !name
+            .chars()
+            .any(|c| matches!(c, '<' | '>') || c.is_control());
+    let email_ok = email.len() <= 254
+        && !email
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '<' | '>') || c.is_control())
+        && email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+        });
+    if !name_ok || !email_ok {
+        return Err(terminal_error(
+            "invalid_git_identity",
+            "Enter a Git name and a valid email address.",
+            operation_id,
+        ));
+    }
+    let scope = if global { "--global" } else { "--local" };
+    for (key, value) in [("user.name", name), ("user.email", email)] {
+        let args = vec![
+            "config".to_owned(),
+            scope.to_owned(),
+            key.to_owned(),
+            value.to_owned(),
+        ];
+        let output = git_write_raw(root, &args, operation_id)?;
+        if !output.status.success() {
+            return Err(terminal_error(
+                "git_identity_failed",
+                "Git identity could not be saved.",
+                operation_id,
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn get_git_identity(request: GitIdentityRequest) -> Result<GitIdentity, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_git_identity_request",
+            "The Git identity request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let root = canonical_git_root(&request.project_id, &request.operation_id)?;
+    let operation_id = request.operation_id.clone();
+    tokio::task::spawn_blocking(move || read_git_identity(&root, &operation_id))
+        .await
+        .map_err(|_| {
+            terminal_error(
+                "git_identity_failed",
+                "Git identity could not be loaded.",
+                &request.operation_id,
+            )
+        })?
+}
+
+#[tauri::command]
+pub(crate) async fn set_git_identity(
+    request: SetGitIdentityRequest,
+) -> Result<GitIdentity, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_git_identity_request",
+            "The Git identity request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let root = canonical_git_root(&request.project_id, &request.operation_id)?;
+    let operation_id = request.operation_id.clone();
+    let (name, email, global) = (request.name.clone(), request.email.clone(), request.global);
+    tokio::task::spawn_blocking(move || {
+        set_git_identity_at(&root, &name, &email, global, &operation_id)?;
+        read_git_identity(&root, &operation_id)
+    })
+    .await
+    .map_err(|_| {
+        terminal_error(
+            "git_identity_failed",
+            "Git identity could not be saved.",
+            &request.operation_id,
+        )
+    })?
 }
 
 #[tauri::command]
@@ -4763,6 +4952,29 @@ mod review_tests {
         assert_eq!(after.changed_files.len(), 1);
         assert_eq!(after.changed_files[0].path, "other.ts");
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn git_identity_saves_repo_config_and_rejects_invalid_input() {
+        let (base, root, _pool, _) = setup_fixture().await;
+        set_git_identity_at(&root, "  Jane Dev ", "jane@example.com", false, "op-id-1").unwrap();
+        assert_eq!(
+            git_config_value(&root, "user.name", "op-id-1")
+                .unwrap()
+                .as_deref(),
+            Some("Jane Dev")
+        );
+        assert_eq!(
+            git_config_value(&root, "user.email", "op-id-1")
+                .unwrap()
+                .as_deref(),
+            Some("jane@example.com")
+        );
+        assert!(
+            set_git_identity_at(&root, "Bad<Name>", "jane@example.com", false, "op-id-2").is_err()
+        );
+        assert!(set_git_identity_at(&root, "Jane", "not-an-email", false, "op-id-3").is_err());
         let _ = fs::remove_dir_all(&base);
     }
 

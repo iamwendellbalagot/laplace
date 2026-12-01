@@ -631,6 +631,16 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
       warnings: [],
       recommendedChecks: [],
     })),
+    getGitIdentity: vi.fn(async () => ({
+      name: null,
+      email: null,
+      suggestion: null,
+    })),
+    setGitIdentity: vi.fn(async () => ({
+      name: null,
+      email: null,
+      suggestion: null,
+    })),
     commitWorkspaceReview: vi.fn(
       async (
         _projectId: string,

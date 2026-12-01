@@ -52,6 +52,7 @@ import {
   type ReviewCommitsSnapshot,
   type ReviewDiffBaseline,
   type IntegrationAttempt,
+  type GitIdentity,
   type RunConfigsResponse,
   type RunEvent,
   type RunInstance,
@@ -364,6 +365,11 @@ export interface AppService {
     expectedSourceDigest: string,
     allowUnverified: boolean,
   ): Promise<IntegrationAttempt>;
+  getGitIdentity(projectId: string): Promise<GitIdentity>;
+  setGitIdentity(
+    projectId: string,
+    identity: { name: string; email: string; global: boolean },
+  ): Promise<GitIdentity>;
   readGitFileDiffPair(
     projectId: string,
     relativePath: string,
@@ -1290,6 +1296,27 @@ export class TauriAppService implements AppService {
       return await invoke<IntegrationAttempt>("commit_workspace_review", {
         request,
       });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async getGitIdentity(projectId: string): Promise<GitIdentity> {
+    const request = this.workspaceRequest(projectId);
+    try {
+      return await invoke<GitIdentity>("get_git_identity", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async setGitIdentity(
+    projectId: string,
+    identity: { name: string; email: string; global: boolean },
+  ): Promise<GitIdentity> {
+    const request = { ...this.workspaceRequest(projectId), ...identity };
+    try {
+      return await invoke<GitIdentity>("set_git_identity", { request });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }

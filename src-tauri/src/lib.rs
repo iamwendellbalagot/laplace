@@ -1843,6 +1843,8 @@ pub fn run() {
             review::revert_workspace_file,
             review::revert_workspace_hunk,
             review::commit_workspace_review,
+            review::get_git_identity,
+            review::set_git_identity,
             review::approve_change_review,
             review::request_change_revision,
             review::prepare_change_integration,

@@ -2109,6 +2109,48 @@
   font: 600 11px var(--mono);
 }
 
+.rev-identity-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--brass);
+  background: var(--canvas);
+}
+
+.rev-identity-field {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.rev-identity-field input,
+.rev-identity-field select {
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--text);
+  font: 11.5px/1.4 var(--sans);
+}
+
+.rev-identity-field input:focus-visible,
+.rev-identity-field select:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 1px;
+}
+
+.rev-identity-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 /* Review Comments, Impact & Status Helpers */
 .review-status-note {
   margin: 0;
