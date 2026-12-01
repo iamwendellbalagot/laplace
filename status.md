@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Rook chat no longer stalls while streaming (`src/features/editor/WorkspaceScreen.tsx`; Rook side in `../rook` commit `c8a394c`):
+  - Rook rewrote its full replay tail to disk on every streamed token, which blocked Rook's event loop. Writes are now batched on a 300ms timer (`../rook/src/protocol/event-journal.ts`).
+  - The workspace no longer re-renders on every token. It subscribes only to the recent touched-file list, so the file tree stops rebuilding while text streams.
+  - Verified with `npx tsc --noEmit`, `npx prettier --check`, and Rook's `tests/protocol/event-journal.test.ts`. Manual check in a running window pending.
+  - Not addressed yet: the per-token `setMessages` in `src/App.tsx`, the full markdown re-parse of the streaming message, and `aria-live` on the conversation.
+
 - Completed: MCP servers run in Rook chat with live status and sign-in (`src/features/tools/McpBusPanel.tsx`, `src/features/tools/ToolsScreen.tsx`, `src/features/tools/tools-helpers.ts`, `src/features/rook/RookPermissionCard.tsx`, `src/services/app-service.ts`, `src/services/contracts.ts`, `src-tauri/src/capabilities.rs`, `src-tauri/src/rook_service.rs`, `src-tauri/src/lib.rs`; Rook side in `../rook` commit `2aa4bdf`):
   - Rook's Ask and Build chats keep MCP tools. Deep Review runs with `--isolated-review`, so it never gets MCP.
   - The MCP Bus shows live connection state from the open Rook session for the workspace. **Sign in ↗**, **Sign out**, and **Reconnect** run Pi's `/mcp` commands through Rook. Browser sign-in URLs come from Pi's own OAuth flow.

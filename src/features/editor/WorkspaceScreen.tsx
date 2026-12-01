@@ -886,16 +886,18 @@ export function WorkspaceScreen({
   const bottomDrawerTab = useAppStore((s) => s.bottomDrawerTab);
   const setBottomDrawerTab = useAppStore((s) => s.setBottomDrawerTab);
   const rookRunId = useRookStore((s) => s.runId);
-  const rookMessages = useRookStore((s) => s.messages);
   const rookMode = useRookStore((s) => s.mode);
-  const rookTouchedPaths = useMemo(() => {
+  const rookTouchedKey = useRookStore((s) => {
     const paths = new Set<string>();
-    const recent = rookMessages.slice(-4);
-    for (const msg of recent) {
+    for (const msg of s.messages.slice(-4)) {
       for (const file of msg.touchedFiles ?? []) paths.add(file);
     }
-    return [...paths];
-  }, [rookMessages]);
+    return [...paths].join("\n");
+  });
+  const rookTouchedPaths = useMemo(
+    () => (rookTouchedKey ? rookTouchedKey.split("\n") : []),
+    [rookTouchedKey],
+  );
 
   const explorerCollapsed = Boolean(preferences.explorerCollapsed);
   const bottomDrawerCollapsed = Boolean(preferences.bottomDrawerCollapsed);
