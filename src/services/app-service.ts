@@ -536,6 +536,10 @@ export interface AppService {
     sessionId: string,
     customInstructions?: string,
   ): Promise<Record<string, unknown>>;
+  undoRookFileChange?(
+    sessionId: string,
+    confirm: boolean,
+  ): Promise<{ message?: string }>;
   setRookThinkingLevel?(
     sessionId: string,
     level?: string,
@@ -1874,6 +1878,21 @@ export class TauriAppService implements AppService {
         sessionId,
         method: "session/compact",
         params: customInstructions ? { customInstructions } : {},
+      },
+    });
+  }
+
+  async undoRookFileChange(
+    sessionId: string,
+    confirm: boolean,
+  ): Promise<{ message?: string }> {
+    return invoke("rook_provider_request", {
+      request: {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        operationId: crypto.randomUUID(),
+        sessionId,
+        method: "session/undo",
+        params: confirm ? { confirm: true } : {},
       },
     });
   }

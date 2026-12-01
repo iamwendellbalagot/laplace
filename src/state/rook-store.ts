@@ -22,7 +22,7 @@ export type RookChatSegment =
   | { kind: "tools"; tools: RookChatTool[] };
 
 export type RookChatMessage = {
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "notice";
   text: string;
   runId?: string;
   mode?: RookMode;

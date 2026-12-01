@@ -1665,6 +1665,7 @@ pub(crate) async fn rook_provider_request(
                 | "session/load"
                 | "session/history"
                 | "session/compact"
+                | "session/undo"
                 | "permissions/list"
                 | "permissions/set_auto_approve"
         )

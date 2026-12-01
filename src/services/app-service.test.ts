@@ -1556,6 +1556,39 @@ describe("TauriAppService", () => {
     );
   });
 
+  it("sends Rook undo previews and confirmed restores as session/undo", async () => {
+    const service = new TauriAppService();
+    mocks.invoke
+      .mockResolvedValueOnce({ message: "preview" })
+      .mockResolvedValueOnce({ message: "restored" });
+
+    await expect(service.undoRookFileChange("s-1", false)).resolves.toEqual({
+      message: "preview",
+    });
+    await expect(service.undoRookFileChange("s-1", true)).resolves.toEqual({
+      message: "restored",
+    });
+
+    expect(mocks.invoke).toHaveBeenNthCalledWith(1, "rook_provider_request", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        sessionId: "s-1",
+        method: "session/undo",
+        params: {},
+      },
+    });
+    expect(mocks.invoke).toHaveBeenNthCalledWith(2, "rook_provider_request", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        sessionId: "s-1",
+        method: "session/undo",
+        params: { confirm: true },
+      },
+    });
+  });
+
   it("handles Rook auto-approve persistence, session compaction, thinking level, and prompt steering", async () => {
     const service = new TauriAppService();
     mocks.invoke

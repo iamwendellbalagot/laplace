@@ -78,6 +78,34 @@ function sandboxSummary(sandbox: RookSandboxStatus | null): string {
   return "OS sandbox active · network off";
 }
 
+const ROOK_COMMANDS = [
+  {
+    command: "/compact",
+    description: "[instructions] Summarize older session context",
+  },
+  { command: "/undo", description: "Preview restoring Rook's last file edit" },
+  {
+    command: "/undo confirm",
+    description: "Restore Rook's last file edit",
+  },
+];
+
+type RookCommand =
+  | { name: "compact"; instructions?: string }
+  | { name: "undo"; confirm: boolean }
+  | { name: "undo-usage" };
+
+function parseRookCommand(text: string): RookCommand | null {
+  const match = /^\/(compact|undo)(?:\s+([\s\S]*))?$/.exec(text);
+  if (!match) return null;
+  const args = (match[2] ?? "").trim();
+  if (match[1] === "compact")
+    return { name: "compact", instructions: args || undefined };
+  if (!args) return { name: "undo", confirm: false };
+  if (args === "confirm") return { name: "undo", confirm: true };
+  return { name: "undo-usage" };
+}
+
 export function RookPanel({
   service,
   variant,
@@ -230,6 +258,8 @@ export function RookPanel({
   }>();
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
+  const [commandIndex, setCommandIndex] = useState(0);
+  const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
 
   const catalogView = buildModelCatalogView(providers, models, {
     search,
@@ -237,6 +267,17 @@ export function RookPanel({
     availabilityFilter,
   });
   const selectedModelAvailable = Boolean(currentModel);
+  const commandMatches =
+    prompt.startsWith("/") && !prompt.includes("\n")
+      ? ROOK_COMMANDS.filter((item) =>
+          item.command.startsWith(prompt.toLowerCase()),
+        )
+      : [];
+  const commandMenuOpen =
+    commandMatches.length > 0 &&
+    !commandMenuDismissed &&
+    !(commandMatches.length === 1 && commandMatches[0].command === prompt);
+  const activeCommandIndex = Math.min(commandIndex, commandMatches.length - 1);
 
   function closeSetupModal() {
     if (activeLogin && session) {
@@ -494,9 +535,82 @@ export function RookPanel({
     });
   }
 
+  async function runRookCommand(command: RookCommand, text: string) {
+    if (!session) return;
+    shouldAutoScrollRef.current = true;
+    setShowJumpToLatest(false);
+    setMessages((items) => [...items, { role: "user", text }]);
+    const addNotice = (notice: string) =>
+      setMessages((items) => [...items, { role: "notice", text: notice }]);
+    try {
+      if (command.name === "compact") {
+        if (!service.compactRookSession)
+          throw new Error("This Rook version can't compact session context.");
+        const result = await service.compactRookSession(
+          session,
+          command.instructions,
+        );
+        const before = result.tokensBefore;
+        const after = result.estimatedTokensAfter;
+        addNotice(
+          typeof before === "number" && typeof after === "number"
+            ? `Compacted session context: ${before} → ~${after} tokens`
+            : "Compacted session context.",
+        );
+      } else if (command.name === "undo") {
+        if (!service.undoRookFileChange)
+          throw new Error("This Rook version can't undo file changes.");
+        const result = await service.undoRookFileChange(
+          session,
+          command.confirm,
+        );
+        addNotice(result.message ?? "Rook has no file edit to undo.");
+      }
+    } catch (failure) {
+      setError(
+        errorMessage(
+          failure,
+          command.name === "compact"
+            ? "Could not compact session context."
+            : "Could not undo Rook's last file edit.",
+        ),
+      );
+    }
+  }
+
+  function acceptRookCommand(command: string) {
+    setPrompt(command);
+    onRookDraftSave(command);
+    setCommandIndex(0);
+    setCommandMenuDismissed(false);
+    promptRef.current?.focus();
+  }
+
   function submitPrompt(steeringMode?: "steer" | "queue") {
     const text = prompt.trim();
     if (!text) return;
+    const command = parseRookCommand(text);
+    if (command) {
+      if (command.name === "undo-usage") {
+        setError("Usage: /undo [confirm]");
+        return;
+      }
+      if (!session) {
+        setError("Connect to Rook before using this command.");
+        return;
+      }
+      if (runId) {
+        setError(
+          "Wait for the current run to finish before using this command.",
+        );
+        return;
+      }
+      setPrompt("");
+      setCommandIndex(0);
+      setError(undefined);
+      void runRookCommand(command, text);
+      return;
+    }
     if (
       currentModel &&
       providers.find((provider) => provider.id === currentModel.provider)
@@ -1136,6 +1250,16 @@ export function RookPanel({
           )}
           {messages.length > 0 &&
             messages.map((message, index) => {
+              if (message.role === "notice")
+                return (
+                  <p
+                    key={`${index}-notice`}
+                    className="rook-command-notice"
+                    role="status"
+                  >
+                    {message.text}
+                  </p>
+                );
               if (
                 message.role === "assistant" &&
                 !message.text &&
@@ -1527,6 +1651,31 @@ export function RookPanel({
               </button>
             )}
 
+            {commandMenuOpen && (
+              <div
+                className="rook-command-menu"
+                role="listbox"
+                aria-label="Rook commands"
+              >
+                {commandMatches.map((item, index) => (
+                  <button
+                    key={item.command}
+                    type="button"
+                    role="option"
+                    aria-selected={index === activeCommandIndex}
+                    className={`rook-command-option${index === activeCommandIndex ? " is-active" : ""}`}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      acceptRookCommand(item.command);
+                    }}
+                  >
+                    <span>{item.command}</span>
+                    <span>{item.description}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div
               className={
                 variant === "docked"
@@ -1548,12 +1697,41 @@ export function RookPanel({
                     ? "Instruct Rook Build for this project"
                     : "Ask about this project"
                 }
+                aria-autocomplete="list"
                 value={prompt}
                 onChange={(event) => {
                   setPrompt(event.target.value);
                   onRookDraftSave(event.target.value);
+                  setCommandIndex(0);
+                  setCommandMenuDismissed(false);
                 }}
                 onKeyDown={(event) => {
+                  if (commandMenuOpen && !event.nativeEvent.isComposing) {
+                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                      event.preventDefault();
+                      const step = event.key === "ArrowDown" ? 1 : -1;
+                      setCommandIndex(
+                        (activeCommandIndex + step + commandMatches.length) %
+                          commandMatches.length,
+                      );
+                      return;
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      setCommandMenuDismissed(true);
+                      return;
+                    }
+                    const highlighted = commandMatches[activeCommandIndex];
+                    const completes =
+                      highlighted.command !== prompt &&
+                      (event.key === "Tab" ||
+                        (event.key === "Enter" && !event.shiftKey));
+                    if (completes) {
+                      event.preventDefault();
+                      acceptRookCommand(highlighted.command);
+                      return;
+                    }
+                  }
                   if (
                     event.key === "Enter" &&
                     !event.shiftKey &&

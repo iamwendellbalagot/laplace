@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Rook dock supports `/compact` and `/undo` with command autocomplete (`src/features/rook/RookPanel.tsx`, `src/state/rook-store.ts`, `src/services/app-service.ts`, `src/services/app-service.test.ts`, `src-tauri/src/rook_service.rs`, `src/styles.css`; Rook side in `../rook` commit `3aa8522`):
+  - Commands are typed in the dock only. `/compact [instructions]` summarizes older session context and shows the token change. `/undo` previews Rook's last file edit, and `/undo confirm` restores it. Commands are not sent to the model and are rejected while a run is active.
+  - Typing `/` opens a command menu. Arrow keys move, Tab or Enter accepts, and Escape dismisses.
+  - Verified with `npx tsc --noEmit`, `npx vitest run src/services/app-service.test.ts -t Rook` (10 passed), and Rook's `npx vitest run tests/protocol/stdio.test.ts -t session/undo` (1 passed). Manual check in a running window pending.
+
 - Completed: Delta prompts for a Git identity when a commit is blocked (`src-tauri/src/review.rs`, `src-tauri/src/lib.rs`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/ReviewInspectorDock.tsx`, `src/features/review/review.css`, `src/services/app-service.ts`, `src/services/contracts.ts`):
   - Before writing any review state, the commit path runs `git var GIT_COMMITTER_IDENT`. If Git has no usable name or email, it returns `git_identity_missing`.
   - The identity panel pre-fills name and email from the active `gh` account (`gh api user`, with the `<id>+<login>@users.noreply.github.com` fallback when the email is private). **Save & commit** writes `user.name` and `user.email` with `git config --local` (This repo only) or `--global` (All repos), then retries the commit.

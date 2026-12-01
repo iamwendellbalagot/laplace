@@ -5329,6 +5329,41 @@ kbd,
   background: color-mix(in srgb, var(--brass) 8%, transparent);
   font-size: 11px;
 }
+.rook-command-menu {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  font: 11px var(--mono);
+  overflow: hidden;
+}
+.rook-command-option {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.rook-command-option.is-active {
+  background: color-mix(in srgb, var(--brass) 14%, transparent);
+  color: var(--text);
+}
+.rook-command-option span:first-child {
+  color: var(--brass);
+}
+.rook-command-notice {
+  margin: 4px 0;
+  padding: 4px 8px;
+  border-left: 2px solid var(--brass);
+  color: var(--muted);
+  font: 11px var(--mono);
+}
 
 /* Plan 13 — Editor Context/History Inspector & Context Lens Screen */
 .inspector-tabs {
