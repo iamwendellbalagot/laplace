@@ -1,10 +1,15 @@
 import { create } from "zustand";
 import type { AppService } from "../../services/app-service";
-import type { RookEvent } from "../../services/contracts";
+import type {
+  ExecutionRecord,
+  RookEvent,
+  RookModel,
+} from "../../services/contracts";
 import { useRookStore } from "../../state/rook-store";
 import { joinRookTurnText } from "../rook/rook-markdown";
 import {
   buildCodeReviewPrompt,
+  formatExecutionChecksSummary,
   parseCodeReviewResponse,
   type CodeReviewChangeset,
   type CodeReviewResult,
@@ -81,8 +86,18 @@ export async function runCodeReview(options: {
   scopeKey: string;
   label: string;
   collect: () => Promise<CodeReviewChangeset>;
+  executions?: readonly ExecutionRecord[];
+  modelOverride?: { provider: string; id: string } | null;
 }): Promise<void> {
-  const { service, projectId, scopeKey, label, collect } = options;
+  const {
+    service,
+    projectId,
+    scopeKey,
+    label,
+    collect,
+    executions,
+    modelOverride,
+  } = options;
   const key = codeReviewKey(projectId, scopeKey);
   if (activeReviews.has(key)) return;
 
@@ -97,11 +112,17 @@ export async function runCodeReview(options: {
 
   patchEntry(key, { status: "collecting", error: null });
   try {
-    const changeset = await collect();
+    const rawChangeset = await collect();
     if (!isCurrent()) return;
-    if (changeset.fileCount === 0) {
+    if (rawChangeset.fileCount === 0) {
       throw new Error("No text changes to review in this scope.");
     }
+    const checksSummary =
+      rawChangeset.checksSummary ??
+      (executions ? formatExecutionChecksSummary(executions) : undefined);
+    const changeset: CodeReviewChangeset = checksSummary
+      ? { ...rawChangeset, checksSummary }
+      : rawChangeset;
 
     const init = await service.startRookAsk(sessionId, projectId, {
       ephemeral: true,
@@ -110,12 +131,35 @@ export async function runCodeReview(options: {
     const rookState = useRookStore.getState();
     const providers =
       rookState.providers.length > 0 ? rookState.providers : init.providers;
-    let model = rookState.currentModel ?? init.currentModel ?? null;
-    if (!model && init.capabilities.modelCatalog === true) {
+    let availableModels = rookState.models;
+    let catalogCurrent: RookModel | null = null;
+    if (
+      (availableModels.length === 0 ||
+        (!rookState.currentModel && !init.currentModel)) &&
+      init.capabilities.modelCatalog === true
+    ) {
       const catalog = await service.listRookModels(sessionId).catch(() => null);
       if (!isCurrent()) return;
-      model = catalog?.currentModel ?? null;
+      availableModels = catalog?.models ?? availableModels;
+      catalogCurrent = catalog?.currentModel ?? null;
     }
+    const overrideMatch = modelOverride
+      ? (availableModels.find(
+          (candidate) =>
+            candidate.provider === modelOverride.provider &&
+            candidate.id === modelOverride.id,
+        ) ?? {
+          provider: modelOverride.provider,
+          id: modelOverride.id,
+          name: `${modelOverride.provider}/${modelOverride.id}`,
+        })
+      : null;
+    const model =
+      overrideMatch ??
+      rookState.currentModel ??
+      init.currentModel ??
+      catalogCurrent ??
+      null;
     const modelError = validateDiffLensModel(model, providers);
     if (modelError) throw new Error(modelError.message);
     if (

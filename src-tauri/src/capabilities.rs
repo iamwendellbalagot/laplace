@@ -111,6 +111,17 @@ pub(crate) struct CapabilitiesSnapshot {
     pub(crate) external_skills: Vec<CapabilityExternalSkillSummary>,
     #[serde(default)]
     pub(crate) steering_files: Vec<CapabilitySteeringFile>,
+    #[serde(default)]
+    pub(crate) subagents: Vec<CapabilitySubagentSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CapabilitySubagentSummary {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) source: String,
+    pub(crate) tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -230,6 +241,105 @@ pub(crate) struct RecordCapabilityActivityRequest {
     decision: String,
     #[serde(default)]
     detail: String,
+}
+
+fn default_subagent_profiles() -> Vec<CapabilitySubagentSummary> {
+    vec![
+        CapabilitySubagentSummary {
+            name: "explorer".to_owned(),
+            description: "Fast read-only repository discovery for files, symbols, and call sites.".to_owned(),
+            source: "builtin".to_owned(),
+            tools: vec![
+                "read".to_owned(),
+                "find".to_owned(),
+                "ls".to_owned(),
+                "rook_search".to_owned(),
+                "rook_map".to_owned(),
+                "rook_code".to_owned(),
+                "rook_inspect".to_owned(),
+            ],
+        },
+        CapabilitySubagentSummary {
+            name: "reviewer".to_owned(),
+            description: "Independent read-only review for bugs, regressions, and contract mismatches.".to_owned(),
+            source: "builtin".to_owned(),
+            tools: vec![
+                "read".to_owned(),
+                "rook_inspect".to_owned(),
+                "rook_search".to_owned(),
+                "rook_code".to_owned(),
+            ],
+        },
+        CapabilitySubagentSummary {
+            name: "verifier".to_owned(),
+            description: "Read-only test & verification planner identifying relevant suites and gaps.".to_owned(),
+            source: "builtin".to_owned(),
+            tools: vec![
+                "read".to_owned(),
+                "find".to_owned(),
+                "rook_search".to_owned(),
+                "rook_code".to_owned(),
+                "rook_inspect".to_owned(),
+            ],
+        },
+    ]
+}
+
+fn load_subagent_summaries(root: &Path) -> Vec<CapabilitySubagentSummary> {
+    let mut include_builtins = true;
+    let mut project_profiles: Vec<CapabilitySubagentSummary> = Vec::new();
+    let agents_path = root.join(".rook").join("agents.json");
+    if let Ok(raw) = fs::read_to_string(&agents_path) {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(flag) = parsed.get("includeBuiltins").and_then(|v| v.as_bool()) {
+                include_builtins = flag;
+            }
+            if let Some(items) = parsed.get("agents").and_then(|v| v.as_array()) {
+                for item in items {
+                    let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let Some(description) = item.get("description").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let tools = item
+                        .get("tools")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|t| t.as_str().map(str::to_owned))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_else(|| {
+                            vec![
+                                "read".to_owned(),
+                                "find".to_owned(),
+                                "ls".to_owned(),
+                                "rook_inspect".to_owned(),
+                                "rook_search".to_owned(),
+                                "rook_map".to_owned(),
+                                "rook_code".to_owned(),
+                            ]
+                        });
+                    project_profiles.push(CapabilitySubagentSummary {
+                        name: name.to_owned(),
+                        description: description.to_owned(),
+                        source: "project".to_owned(),
+                        tools,
+                    });
+                }
+            }
+        }
+    }
+    if !include_builtins {
+        return project_profiles;
+    }
+    for builtin in default_subagent_profiles() {
+        if !project_profiles.iter().any(|p| p.name == builtin.name) {
+            project_profiles.push(builtin);
+        }
+    }
+    project_profiles
 }
 
 fn default_parity_inventory() -> Vec<RookParityItem> {
@@ -1076,6 +1186,7 @@ fn build_disk_snapshot(root: &Path, project_trusted: bool) -> CapabilitiesSnapsh
         recent_activity: Vec::new(),
         external_skills: Vec::new(),
         steering_files: Vec::new(),
+        subagents: load_subagent_summaries(root),
     }
 }
 
@@ -1186,6 +1297,8 @@ fn parse_rook_snapshot_json(
         recent_activity: Vec::new(),
         external_skills: Vec::new(),
         steering_files: Vec::new(),
+        subagents: serde_json::from_value(value["subagents"].clone())
+            .unwrap_or_else(|_| fallback.subagents.clone()),
     }
 }
 

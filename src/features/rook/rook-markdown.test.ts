@@ -11,6 +11,7 @@ import {
   nextSegmentTextStart,
   parseRookInlineSegments,
   parseRookMarkdown,
+  parseTaskReceiptSummary,
   segmentsForMessage,
   upsertSegmentTool,
   type RookTimelineSegment,
@@ -289,5 +290,35 @@ describe("rook-markdown", () => {
       },
       { kind: "text", text: "Old" },
     ]);
+  });
+
+  it("validates structured task receipt summaries and drops malformed payloads", () => {
+    expect(parseTaskReceiptSummary(null)).toBeUndefined();
+    expect(
+      parseTaskReceiptSummary({
+        outcome: "finished",
+        verificationStatus: "unknown",
+      }),
+    ).toBeUndefined();
+    expect(
+      parseTaskReceiptSummary({
+        outcome: "finished",
+        verificationStatus: "verified",
+        editedFiles: ["src/a.ts", 123],
+        unattributedFiles: [],
+        checks: [
+          { label: "pnpm typecheck", status: "passed" },
+          { label: "bogus", status: "nope" },
+        ],
+        partial: false,
+      }),
+    ).toEqual({
+      outcome: "finished",
+      verificationStatus: "verified",
+      editedFiles: ["src/a.ts"],
+      unattributedFiles: [],
+      checks: [{ label: "pnpm typecheck", status: "passed" }],
+      partial: false,
+    });
   });
 });

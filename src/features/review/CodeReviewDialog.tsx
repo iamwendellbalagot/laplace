@@ -1,10 +1,15 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppService } from "../../services/app-service";
-import type {
-  CodeReviewChangeset,
-  CodeReviewDefect,
-  CodeReviewResult,
-  CodeReviewVerdict,
+import type { ExecutionRecord, UiPreferences } from "../../services/contracts";
+import { useRookStore } from "../../state/rook-store";
+import {
+  buildFixDefectsPrompt,
+  buildGuardrailPrompt,
+  type CodeReviewChangeset,
+  type CodeReviewDefect,
+  type CodeReviewResult,
+  type CodeReviewVerdict,
+  type GuardrailTarget,
 } from "./code-review";
 import {
   cancelCodeReview,
@@ -40,11 +45,19 @@ function DefectList({
   title,
   defects,
   onOpenDefect,
+  onFixDefect,
+  onPromoteGuardrail,
 }: {
   title: string;
   defects: CodeReviewDefect[];
   onOpenDefect?: (defect: CodeReviewDefect) => void;
+  onFixDefect?: (defect: CodeReviewDefect) => void;
+  onPromoteGuardrail?: (
+    defect: CodeReviewDefect,
+    target: GuardrailTarget,
+  ) => void;
 }) {
+  const [guardrailIndex, setGuardrailIndex] = useState<number | null>(null);
   if (defects.length === 0) return null;
   return (
     <section className="rev-review-section">
@@ -72,12 +85,59 @@ function DefectList({
                   Open ↗
                 </button>
               )}
+              {onFixDefect && (
+                <button
+                  type="button"
+                  className="button button-quiet rev-compact-btn"
+                  onClick={() => onFixDefect(defect)}
+                >
+                  Fix ↗
+                </button>
+              )}
+              {onPromoteGuardrail && (
+                <button
+                  type="button"
+                  className="button button-quiet rev-compact-btn"
+                  aria-expanded={guardrailIndex === index}
+                  onClick={() =>
+                    setGuardrailIndex((cur) => (cur === index ? null : index))
+                  }
+                >
+                  Guardrail ↗
+                </button>
+              )}
             </div>
             {defect.detail && <p>{defect.detail}</p>}
             {defect.fix && (
               <p className="rev-review-fix">
                 <span>Fix:</span> {defect.fix}
               </p>
+            )}
+            {onPromoteGuardrail && guardrailIndex === index && (
+              <div className="rev-review-guardrail-bar">
+                <span>Promote as code:</span>
+                <button
+                  type="button"
+                  className="button button-quiet rev-compact-btn"
+                  onClick={() => onPromoteGuardrail(defect, "recipe")}
+                >
+                  + Recipe check
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet rev-compact-btn"
+                  onClick={() => onPromoteGuardrail(defect, "permission")}
+                >
+                  + Permission rule
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet rev-compact-btn"
+                  onClick={() => onPromoteGuardrail(defect, "skill")}
+                >
+                  + Rook skill
+                </button>
+              </div>
             )}
           </li>
         ))}
@@ -89,9 +149,16 @@ function DefectList({
 function ReviewVerdict({
   result,
   onOpenDefect,
+  onFixDefect,
+  onPromoteGuardrail,
 }: {
   result: CodeReviewResult;
   onOpenDefect?: (defect: CodeReviewDefect) => void;
+  onFixDefect?: (defect: CodeReviewDefect) => void;
+  onPromoteGuardrail?: (
+    defect: CodeReviewDefect,
+    target: GuardrailTarget,
+  ) => void;
 }) {
   const style = VERDICT_STYLE[result.verdict];
   const mustFix = result.defects.filter((d) => d.severity === "must_fix");
@@ -114,11 +181,15 @@ function ReviewVerdict({
             title="Must fix"
             defects={mustFix}
             onOpenDefect={onOpenDefect}
+            onFixDefect={onFixDefect}
+            onPromoteGuardrail={onPromoteGuardrail}
           />
           <DefectList
             title="Risks"
             defects={risks}
             onOpenDefect={onOpenDefect}
+            onFixDefect={onFixDefect}
+            onPromoteGuardrail={onPromoteGuardrail}
           />
         </>
       )}
@@ -139,7 +210,11 @@ export function CodeReviewDialog({
   scopeKey,
   scopeLabel,
   collect,
+  executions,
+  preferences,
+  onSavePreferences,
   onOpenDefect,
+  onSendToRook,
 }: {
   service: AppService;
   projectId: string;
@@ -148,21 +223,88 @@ export function CodeReviewDialog({
   scopeKey: string;
   scopeLabel: string;
   collect: () => Promise<CodeReviewChangeset>;
+  executions?: readonly ExecutionRecord[];
+  preferences?: UiPreferences;
+  onSavePreferences?: (next: UiPreferences) => Promise<void> | void;
   onOpenDefect?: (defect: CodeReviewDefect) => void;
+  onSendToRook?: (prompt: string) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const entry = useCodeReviewStore(
     (state) => state.entries[codeReviewKey(projectId, scopeKey)],
   );
+  const models = useRookStore((state) => state.models);
+  const providers = useRookStore((state) => state.providers);
+  const currentModel = useRookStore((state) => state.currentModel);
+  const [localOverride, setLocalOverride] = useState<{
+    provider: string;
+    id: string;
+  } | null>(preferences?.reviewModel ?? null);
+
+  useEffect(() => {
+    setLocalOverride(preferences?.reviewModel ?? null);
+  }, [preferences?.reviewModel]);
+
+  const effectiveOverride = preferences
+    ? (preferences.reviewModel ?? null)
+    : localOverride;
+  const selectableModels = useMemo(() => {
+    const configured = new Set(
+      providers.filter((p) => p.configured).map((p) => p.id),
+    );
+    const list =
+      configured.size > 0
+        ? models.filter((m) => configured.has(m.provider))
+        : models;
+    if (
+      effectiveOverride &&
+      !list.some(
+        (m) =>
+          m.provider === effectiveOverride.provider &&
+          m.id === effectiveOverride.id,
+      )
+    ) {
+      return [
+        ...list,
+        {
+          provider: effectiveOverride.provider,
+          id: effectiveOverride.id,
+          name: `${effectiveOverride.provider}/${effectiveOverride.id}`,
+        },
+      ];
+    }
+    return list;
+  }, [effectiveOverride, models, providers]);
+
+  const checkEvidenceCount = useMemo(() => {
+    if (!executions?.length) return 0;
+    const unique = new Set(
+      executions
+        .filter((r) => r.status !== "running")
+        .map((r) => `${r.program} ${r.args.join(" ")}`.trim()),
+    );
+    return unique.size;
+  }, [executions]);
+
   const status = entry?.status ?? "idle";
   const busy = status === "collecting" || status === "running";
   const result = entry?.result ?? null;
+  const mustFixDefects = result
+    ? result.defects.filter((d) => d.severity === "must_fix")
+    : [];
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (open && dialog && !dialog.open) dialog.showModal();
     if (!open && dialog?.open) dialog.close();
   }, [open]);
+
+  const sendDraftToRook = onSendToRook
+    ? (prompt: string) => {
+        onDismiss();
+        onSendToRook(prompt);
+      }
+    : undefined;
 
   return (
     <dialog
@@ -202,6 +344,52 @@ export function CodeReviewDialog({
             Rook reads <code>{scopeLabel}</code>, follows the code it touches,
             and returns a verdict with its reasoning and defects.
           </p>
+          <div className="rev-review-controls">
+            <label className="rev-review-model-field">
+              <span>Reviewer model</span>
+              <select
+                value={
+                  effectiveOverride
+                    ? `${effectiveOverride.provider}\0${effectiveOverride.id}`
+                    : ""
+                }
+                disabled={busy}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  const nextModel = raw
+                    ? (() => {
+                        const [provider, id] = raw.split("\0");
+                        return provider && id ? { provider, id } : undefined;
+                      })()
+                    : undefined;
+                  setLocalOverride(nextModel ?? null);
+                  if (preferences && onSavePreferences) {
+                    void onSavePreferences({
+                      ...preferences,
+                      reviewModel: nextModel,
+                    });
+                  }
+                }}
+              >
+                <option value="">
+                  Same as Rook ({currentModel?.name ?? "default"})
+                </option>
+                {selectableModels.map((model) => (
+                  <option
+                    key={`${model.provider}:${model.id}`}
+                    value={`${model.provider}\0${model.id}`}
+                  >
+                    {model.name} ({model.provider})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="rev-review-evidence-pill">
+              {checkEvidenceCount > 0
+                ? `${checkEvidenceCount} check${checkEvidenceCount === 1 ? "" : "s"} attached`
+                : "No check evidence"}
+            </span>
+          </div>
           {status === "collecting" && (
             <p className="rev-review-status" role="status">
               <span className="tools-draft-pulse" aria-hidden="true" />{" "}
@@ -220,7 +408,24 @@ export function CodeReviewDialog({
             </p>
           )}
           {result && (
-            <ReviewVerdict result={result} onOpenDefect={onOpenDefect} />
+            <ReviewVerdict
+              result={result}
+              onOpenDefect={onOpenDefect}
+              onFixDefect={
+                sendDraftToRook
+                  ? (defect) =>
+                      sendDraftToRook(
+                        buildFixDefectsPrompt(scopeLabel, [defect]),
+                      )
+                  : undefined
+              }
+              onPromoteGuardrail={
+                sendDraftToRook
+                  ? (defect, target) =>
+                      sendDraftToRook(buildGuardrailPrompt(defect, target))
+                  : undefined
+              }
+            />
           )}
           {!result && !busy && !entry?.error && (
             <p className="close-window-desc">
@@ -246,6 +451,19 @@ export function CodeReviewDialog({
           >
             Close
           </button>
+          {mustFixDefects.length > 0 && sendDraftToRook && !busy && (
+            <button
+              type="button"
+              className="button button-quiet"
+              onClick={() =>
+                sendDraftToRook(
+                  buildFixDefectsPrompt(scopeLabel, mustFixDefects),
+                )
+              }
+            >
+              Fix {mustFixDefects.length} Must-Fix in Rook →
+            </button>
+          )}
           <button
             type="button"
             className="button button-primary anime-cta-chamfer"
@@ -257,6 +475,8 @@ export function CodeReviewDialog({
                 scopeKey,
                 label: scopeLabel,
                 collect,
+                executions,
+                modelOverride: effectiveOverride,
               })
             }
           >

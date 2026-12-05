@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppService } from "../../services/app-service";
-import type { PullRequestContext } from "../../services/contracts";
+import type {
+  ExecutionRecord,
+  PullRequestContext,
+  UiPreferences,
+} from "../../services/contracts";
 import { RookMarkdown } from "../rook/RookMarkdown";
 import { CodeReviewDialog } from "./CodeReviewDialog";
 import { changesetFromGitDiff } from "./code-review";
@@ -34,11 +38,19 @@ export function PullRequestComposer({
   service,
   projectId,
   uncommittedCount,
+  executions,
+  preferences,
+  onSavePreferences,
+  onSendToRook,
   onBusyChange,
 }: {
   service: AppService;
   projectId: string;
   uncommittedCount: number;
+  executions?: readonly ExecutionRecord[];
+  preferences?: UiPreferences;
+  onSavePreferences?: (next: UiPreferences) => Promise<void> | void;
+  onSendToRook?: (prompt: string) => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
   const [context, setContext] = useState<PullRequestContext>();
@@ -550,6 +562,10 @@ export function PullRequestComposer({
             scopeKey={`pr:${context.headBranch}..${context.baseBranch}`}
             scopeLabel={`PR ${context.headBranch} → ${context.baseBranch}`}
             collect={async () => changesetFromGitDiff(context.diff)}
+            executions={executions}
+            preferences={preferences}
+            onSavePreferences={onSavePreferences}
+            onSendToRook={onSendToRook}
           />
         </>
       ) : null}

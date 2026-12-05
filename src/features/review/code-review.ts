@@ -1,3 +1,4 @@
+import type { ExecutionRecord } from "../../services/contracts";
 import type { DiffHunk } from "./diff-hunks";
 import { cleanJsonCandidate } from "./diff-lens";
 
@@ -35,6 +36,103 @@ export interface CodeReviewChangeset {
   text: string;
   fileCount: number;
   omittedPaths: string[];
+  checksSummary?: string;
+}
+
+const MAX_CHECK_EVIDENCE = 8;
+const MAX_FAILED_OUTPUT_LINES = 20;
+const MAX_FAILED_OUTPUT_CHARS = 1800;
+
+/** Format latest unique ExecutionRecord check outcomes as bounded prompt evidence. */
+export function formatExecutionChecksSummary(
+  executions: readonly ExecutionRecord[],
+): string | undefined {
+  if (executions.length === 0) return undefined;
+  const seenCommands = new Set<string>();
+  const lines: string[] = [];
+  for (const record of executions) {
+    if (record.status === "running") continue;
+    const command = [record.program, ...record.args].join(" ").trim();
+    if (!command || seenCommands.has(command)) continue;
+    seenCommands.add(command);
+    const exit = record.exitCode !== null ? ` exit=${record.exitCode}` : "";
+    const digest = record.sourceDigest
+      ? ` digest=${record.sourceDigest.slice(0, 8)}`
+      : "";
+    lines.push(`- ${command}: ${record.status}${exit}${digest}`);
+    if (
+      (record.status === "failed" ||
+        record.status === "timed_out" ||
+        record.status === "start_failed") &&
+      record.output.trim()
+    ) {
+      const tail = record.output
+        .trim()
+        .split(/\r?\n/)
+        .slice(-MAX_FAILED_OUTPUT_LINES)
+        .join("\n")
+        .slice(-MAX_FAILED_OUTPUT_CHARS);
+      lines.push(`  output tail:\n  ${tail.replaceAll("\n", "\n  ")}`);
+    }
+    if (lines.length >= MAX_CHECK_EVIDENCE * 2) break;
+  }
+  return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
+export type GuardrailTarget = "recipe" | "permission" | "skill";
+
+export function buildFixDefectsPrompt(
+  scopeLabel: string,
+  defects: readonly CodeReviewDefect[],
+): string {
+  const formatted = defects
+    .map((defect, index) => {
+      const loc = defect.line
+        ? `${defect.filePath}:${defect.line}`
+        : defect.filePath;
+      const lines = [
+        `${index + 1}. [${defect.severity === "must_fix" ? "MUST FIX" : "RISK"}] ${defect.title} (${loc})`,
+      ];
+      if (defect.detail) lines.push(`   Problem: ${defect.detail}`);
+      if (defect.fix) lines.push(`   Suggested fix: ${defect.fix}`);
+      return lines.join("\n");
+    })
+    .join("\n\n");
+  return [
+    `Fix the following review defect${defects.length === 1 ? "" : "s"} identified in "${scopeLabel}":`,
+    "",
+    formatted,
+    "",
+    "Inspect each cited file and its callers, apply the minimal correct fix, and run focused verification checks before finishing.",
+  ].join("\n");
+}
+
+export function buildGuardrailPrompt(
+  defect: CodeReviewDefect,
+  target: GuardrailTarget,
+): string {
+  const loc = defect.line
+    ? `${defect.filePath}:${defect.line}`
+    : defect.filePath;
+  const targetInstruction: Record<GuardrailTarget, string> = {
+    recipe:
+      "Add or tighten a focused deterministic verification command in `.laplace/recipes.toml` (and a matching test or check if needed) so this failure class is caught automatically.",
+    permission:
+      "Add an explicit allow/ask/deny rule in `.rook/permissions.json` to prevent the unsafe or unintended operation pattern cleanly.",
+    skill:
+      "Create or update a concise instruction-only playbook under `.rook/skills/` (with a `SKILL.md`) documenting how to avoid and verify this failure class.",
+  };
+  return [
+    `Promote this review finding into a permanent repository guardrail (${target}):`,
+    `Finding: ${defect.title} (${loc})`,
+    defect.detail ? `Context: ${defect.detail}` : "",
+    defect.fix ? `Expected invariant: ${defect.fix}` : "",
+    "",
+    targetInstruction[target],
+    "Inspect existing configuration first, keep the change minimal, and verify the resulting file.",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 const MAX_CHANGESET_CHARS = 48_000;
@@ -120,6 +218,9 @@ export function buildCodeReviewPrompt(
     "Return ONLY valid JSON, with no markdown outside it:",
     '{"verdict":"good_to_go|ship_with_caution|fix_before_merge","summary":"1-2 sentences","reasoning":["why this verdict, grounded in what you read"],"verified":["what you checked in the codebase"],"gaps":["what you could not verify"],"defects":[{"severity":"must_fix|risk","file":"path","line":1,"title":"short label","detail":"what is wrong and the evidence you read","fix":"concrete fix"}]}',
     `Limit defects to the ${MAX_LIST_ITEMS} most important.`,
+    changeset.checksSummary
+      ? `=== DETERMINISTIC VERIFICATION EVIDENCE ===\nUse these Laplace check records when filling "verified" and "gaps" (note whether checks are passed, failed, or stale):\n${changeset.checksSummary}`
+      : "No deterministic verification checks are recorded for this project yet; note missing verification in gaps if relevant.",
     changeset.omittedPaths.length > 0
       ? `Not included in the diff below. Read these yourself if they matter: ${changeset.omittedPaths.slice(0, 40).join(", ")}`
       : "",

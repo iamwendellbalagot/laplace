@@ -194,6 +194,7 @@ export interface UiPreferences {
   editorRelativeLineNumbers?: boolean;
   /** Sparse overrides keyed by shortcut id. `null` means the shortcut is unbound. */
   keybindings?: Record<string, string | null>;
+  reviewModel?: { provider: string; id: string };
 }
 
 export interface PreferencesRequest {
@@ -901,6 +902,28 @@ export interface RookTodoItem {
   title: string;
   status: "pending" | "in_progress" | "completed";
 }
+export type RookTaskVerificationStatus =
+  | "verified"
+  | "stale"
+  | "failed"
+  | "blocked"
+  | "unverified"
+  | "no_edits";
+
+export interface RookTaskReceiptCheck {
+  label: string;
+  status: "passed" | "stale" | "failed" | "blocked" | "incomplete";
+}
+
+export interface RookTaskReceiptSummary {
+  outcome: "finished" | "failed" | "cancelled";
+  verificationStatus: RookTaskVerificationStatus;
+  editedFiles: string[];
+  unattributedFiles: string[];
+  checks: RookTaskReceiptCheck[];
+  partial: boolean;
+  incompleteNotice?: string;
+}
 export type RookPermissionChoice = "once" | "session" | "always" | "deny";
 
 export type ContextProvenance = "observed" | "inferred" | "developer_confirmed";
@@ -1164,6 +1187,13 @@ export interface CapabilityActivityRecord {
   createdAt: number;
 }
 
+export interface CapabilitySubagentSummary {
+  name: string;
+  description: string;
+  source: "builtin" | "project";
+  tools: string[];
+}
+
 export interface CapabilitiesSnapshot {
   runtimeSource: "rook_stdio" | "disk_fallback" | string;
   arbitraryMcpEnabled: boolean;
@@ -1177,6 +1207,7 @@ export interface CapabilitiesSnapshot {
   mcpServers: CapabilityMcpServerSummary[];
   mcpErrors: string[];
   workspaceProviders: CapabilityWorkspaceProviderSummary[];
+  subagents?: CapabilitySubagentSummary[];
   parityInventory: RookParityItem[];
   recentActivity: CapabilityActivityRecord[];
   externalSkills?: CapabilityExternalSkillSummary[];
@@ -1443,6 +1474,14 @@ export interface WorktreeExperimentSnapshot {
 export interface WorktreeApplyResult {
   appliedFiles: string[];
   removedWorktree: boolean;
+}
+
+export interface CandidateWorktreeSummary {
+  changeId: string;
+  path: string;
+  branch: string;
+  changedFiles: number;
+  conflictCount: number;
 }
 
 export type WalkthroughChapterId =

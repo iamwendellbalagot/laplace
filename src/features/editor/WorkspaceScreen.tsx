@@ -1139,6 +1139,7 @@ export function WorkspaceScreen({
           onRookBuildTargetChange={onRookBuildTargetChange}
           onApplyWorktree={onApplyWorktree}
           onDiscardWorktree={onDiscardWorktree}
+          onRefreshWorkspace={onRefreshWorkspace}
         />
       </section>
     );
@@ -2218,6 +2219,7 @@ export function WorkspaceScreen({
             onRookBuildTargetChange={onRookBuildTargetChange}
             onApplyWorktree={onApplyWorktree}
             onDiscardWorktree={onDiscardWorktree}
+            onRefreshWorkspace={onRefreshWorkspace}
           />
         </div>
       </div>

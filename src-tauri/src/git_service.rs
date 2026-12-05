@@ -98,6 +98,16 @@ pub(crate) struct WorktreeApplyResult {
     pub(crate) removed_worktree: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CandidateWorktreeSummary {
+    pub(crate) change_id: String,
+    pub(crate) path: String,
+    pub(crate) branch: String,
+    pub(crate) changed_files: usize,
+    pub(crate) conflict_count: usize,
+}
+
 #[tauri::command]
 pub(crate) async fn git_status(request: GitRequest) -> Result<GitStatusResponse, IpcError> {
     run_git(
@@ -890,6 +900,94 @@ pub(crate) async fn discard_worktree_experiment(
     })?
 }
 
+pub(crate) fn list_candidate_worktrees_at(
+    root: &Path,
+    parent: &Path,
+    operation_id: &str,
+) -> Vec<CandidateWorktreeSummary> {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    for entry in entries.flatten() {
+        let wt_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&wt_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let change_id = entry.file_name().to_string_lossy().into_owned();
+        if !validate_operation_id(&change_id) {
+            continue;
+        }
+        let Ok(snap) = inspect_worktree_experiment_at(root, &wt_path, operation_id) else {
+            continue;
+        };
+        results.push(CandidateWorktreeSummary {
+            branch: snap
+                .branch
+                .unwrap_or_else(|| format!("laplace/{change_id}")),
+            change_id,
+            path: snap.worktree_path,
+            changed_files: snap.files.len(),
+            conflict_count: snap.conflict_count,
+        });
+    }
+    results.sort_by(|a, b| a.change_id.cmp(&b.change_id));
+    results
+}
+
+#[tauri::command]
+pub(crate) async fn list_candidate_worktrees(
+    app: tauri::AppHandle,
+    request: GitRequest,
+) -> Result<Vec<CandidateWorktreeSummary>, IpcError> {
+    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
+    {
+        return Err(terminal_error(
+            "invalid_worktree_request",
+            "The candidate worktree list request is invalid.",
+            &request.operation_id,
+        ));
+    }
+    let root = fs::canonicalize(&request.project_id).map_err(|_| {
+        terminal_error(
+            "workspace_unavailable",
+            "The Git workspace is no longer available.",
+            &request.operation_id,
+        )
+    })?;
+    if !root.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let parent = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| {
+            terminal_error(
+                "worktree_path_unavailable",
+                "Laplace could not locate its candidate storage directory.",
+                &request.operation_id,
+            )
+        })?
+        .join("worktrees")
+        .join(format!(
+            "{:x}",
+            Sha256::digest(root.to_string_lossy().as_bytes())
+        ));
+    let op = request.operation_id.clone();
+    tokio::task::spawn_blocking(move || list_candidate_worktrees_at(&root, &parent, &op))
+        .await
+        .map_err(|_| {
+            terminal_error(
+                "worktree_inspect_failed",
+                "Candidate worktree reconciliation was interrupted.",
+                &request.operation_id,
+            )
+        })
+}
+
 #[cfg(test)]
 mod worktree_experiment_tests {
     use super::*;
@@ -970,6 +1068,23 @@ mod worktree_experiment_tests {
         );
         assert!(root.join("src/new_helper.rs").exists());
         assert!(!wt_path.exists());
+
+        let wt2 = create_candidate_worktree_at(
+            &WorktreeRequest {
+                schema_version: IPC_SCHEMA_VERSION,
+                operation_id: "op-wt-6".to_owned(),
+                project_id: root.to_string_lossy().into_owned(),
+                change_id: "exp-2".to_owned(),
+            },
+            &wt_parent,
+        )
+        .unwrap();
+        fs::write(Path::new(&wt2.path).join("src/lib.rs"), "pub fn value() -> i32 { 7 }\n")
+            .unwrap();
+        let listed = list_candidate_worktrees_at(&root, &wt_parent, "op-wt-7");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].change_id, "exp-2");
+        assert_eq!(listed[0].changed_files, 1);
 
         let _ = fs::remove_dir_all(&wt_parent);
         let _ = fs::remove_dir_all(&root);

@@ -6,6 +6,7 @@ import type {
   RookProvider,
   RookSandboxStatus,
   RookSessionSummary,
+  RookTaskReceiptSummary,
   RookTodoItem,
   WorktreeExperimentSnapshot,
   WorktreeRecord,
@@ -16,6 +17,7 @@ export type RookChatTool = {
   name: string;
   summary: string;
   status: "running" | "ok" | "error";
+  isSubagent?: boolean;
   detail?: string;
   diff?: string;
   addedLines?: number;
@@ -62,6 +64,7 @@ export type RookChatMessage = {
   planOriginalPrompt?: string;
   planOriginalContext?: string;
   stats?: RookResponseStats;
+  receipt?: RookTaskReceiptSummary;
 };
 
 export type PendingPlanTurn = {

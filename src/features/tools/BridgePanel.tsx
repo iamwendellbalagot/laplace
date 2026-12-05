@@ -129,6 +129,41 @@ export function BridgePanel({
       </section>
 
       <section className="tools-panel">
+        <span className="tools-deck-tag">BRIDGE // READ-ONLY SUBAGENTS</span>
+        <p className="tools-deck-desc">
+          Bounded research profiles invoked via <code>rook_agent</code> (max 3
+          concurrent, 12 requests, 2m timeout). Customize in{" "}
+          <code>.rook/agents.json</code>.
+        </p>
+        {(snapshot?.subagents?.length ?? 0) > 0 ? (
+          <ul className="tools-plain-list">
+            {snapshot!.subagents!.map((agent) => (
+              <li key={agent.name}>
+                <div>
+                  <strong>{agent.name}</strong>
+                  <p>
+                    {agent.description} · tools:{" "}
+                    <code>{agent.tools.join(", ")}</code>
+                  </p>
+                </div>
+                <div className="tools-row-right">
+                  <span
+                    className={`verify-status-pill verify-status-${agent.source === "project" ? "passed" : "stale"}`}
+                  >
+                    {agent.source}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="tools-empty">
+            No read-only subagent profiles active for this workspace.
+          </p>
+        )}
+      </section>
+
+      <section className="tools-panel">
         <span className="tools-deck-tag">AUDIT // ROOK PARITY</span>
         <ul className="tools-plain-list">
           {(snapshot?.parityInventory ?? []).map((item) => (

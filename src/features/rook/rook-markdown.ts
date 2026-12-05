@@ -1,4 +1,9 @@
 import type { RookResponseStats } from "../../state/rook-store";
+import type {
+  RookTaskReceiptCheck,
+  RookTaskReceiptSummary,
+  RookTaskVerificationStatus,
+} from "../../services/contracts";
 
 export type RookMarkdownBlock =
   | { kind: "heading"; level: 1 | 2 | 3; text: string }
@@ -298,6 +303,7 @@ export type RookSegmentTool = {
   name: string;
   summary: string;
   status: "running" | "ok" | "error";
+  isSubagent?: boolean;
   detail?: string;
   diff?: string;
   addedLines?: number;
@@ -469,6 +475,76 @@ export function formatToolDuration(durationMs: number): string {
   return durationMs < 1000
     ? `${Math.round(durationMs)}ms`
     : `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+const VALID_RECEIPT_STATUSES = new Set<RookTaskVerificationStatus>([
+  "verified",
+  "stale",
+  "failed",
+  "blocked",
+  "unverified",
+  "no_edits",
+]);
+
+const VALID_CHECK_STATUSES = new Set<RookTaskReceiptCheck["status"]>([
+  "passed",
+  "stale",
+  "failed",
+  "blocked",
+  "incomplete",
+]);
+
+/** Validate and normalize an optional `task_receipt.summary` payload from Rook stdio. */
+export function parseTaskReceiptSummary(
+  raw: unknown,
+): RookTaskReceiptSummary | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const verificationStatus = obj.verificationStatus;
+  const outcome = obj.outcome;
+  if (
+    typeof verificationStatus !== "string" ||
+    !VALID_RECEIPT_STATUSES.has(
+      verificationStatus as RookTaskVerificationStatus,
+    ) ||
+    (outcome !== "finished" && outcome !== "failed" && outcome !== "cancelled")
+  ) {
+    return undefined;
+  }
+  const stringArray = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [];
+  const checks: RookTaskReceiptCheck[] = Array.isArray(obj.checks)
+    ? obj.checks
+        .filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item) && typeof item === "object" && !Array.isArray(item),
+        )
+        .filter(
+          (item) =>
+            typeof item.label === "string" &&
+            typeof item.status === "string" &&
+            VALID_CHECK_STATUSES.has(
+              item.status as RookTaskReceiptCheck["status"],
+            ),
+        )
+        .map((item) => ({
+          label: item.label as string,
+          status: item.status as RookTaskReceiptCheck["status"],
+        }))
+    : [];
+  return {
+    outcome,
+    verificationStatus: verificationStatus as RookTaskVerificationStatus,
+    editedFiles: stringArray(obj.editedFiles),
+    unattributedFiles: stringArray(obj.unattributedFiles),
+    checks,
+    partial: obj.partial === true,
+    ...(typeof obj.incompleteNotice === "string"
+      ? { incompleteNotice: obj.incompleteNotice }
+      : {}),
+  };
 }
 
 export function segmentsForMessage(message: {

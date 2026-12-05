@@ -657,6 +657,54 @@
   color: var(--green);
 }
 
+.rev-review-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  font: 11px/1.4 var(--mono);
+}
+
+.rev-review-model-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-muted);
+}
+
+.rev-review-model-field select {
+  max-width: 260px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: 11px/1.4 var(--mono);
+}
+
+.rev-review-evidence-pill {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  color: var(--cyan);
+  font: 10.5px/1.4 var(--mono);
+}
+
+.rev-review-guardrail-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-soft);
+  color: var(--text-muted);
+  font: 10.5px/1.4 var(--mono);
+}
+
 .rev-review-clear,
 .rev-review-meta {
   margin: 0;

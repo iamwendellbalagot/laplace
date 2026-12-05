@@ -277,6 +277,13 @@ pub enum DensityPreference {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct ReviewModelPreference {
+    pub provider: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct UiPreferences {
     pub theme: ThemePreference,
     pub density: DensityPreference,
@@ -299,6 +306,8 @@ pub struct UiPreferences {
     pub editor_relative_line_numbers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keybindings: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_model: Option<ReviewModelPreference>,
 }
 
 impl Default for UiPreferences {
@@ -317,6 +326,7 @@ impl Default for UiPreferences {
             editor_vim_mode: None,
             editor_relative_line_numbers: None,
             keybindings: None,
+            review_model: None,
         }
     }
 }
@@ -576,6 +586,12 @@ fn validate_preferences(preferences: &UiPreferences) -> bool {
                             .as_ref()
                             .is_none_or(|value| !value.is_empty() && value.len() <= 64)
                 })
+        })
+        && preferences.review_model.as_ref().is_none_or(|model| {
+            !model.provider.trim().is_empty()
+                && model.provider.len() <= 128
+                && !model.id.trim().is_empty()
+                && model.id.len() <= 128
         })
 }
 
@@ -1881,6 +1897,7 @@ pub fn run() {
             git_branches::switch_local_branch,
             git_service::git_diff,
             git_service::create_candidate_worktree,
+            git_service::list_candidate_worktrees,
             git_service::inspect_worktree_experiment,
             git_service::apply_worktree_experiment,
             git_service::discard_worktree_experiment,
@@ -2445,8 +2462,10 @@ mod rook_start_tests {
                 ephemeral_session_dir: None,
                 isolated_review_dir: None,
                 isolated_review: false,
+                is_worktree: false,
                 mode: RookMode::Build,
                 active_run: Arc::clone(&active_run),
+                prompt_requests: Arc::new(Mutex::new(HashMap::new())),
                 stderr_buffer: Arc::new(Mutex::new(Vec::new())),
             })),
         );
@@ -2455,6 +2474,49 @@ mod rook_start_tests {
         active_run.store(false, Ordering::SeqCst);
         assert!(!processes.has_active_build(&workspace));
         processes.stop("build-1", "op-stop").unwrap();
+    }
+
+    #[test]
+    fn rook_worktree_build_count_tracks_concurrent_workers() {
+        let processes = RookProcesses::default();
+        for idx in 0..rook_service::MAX_WORKTREE_BUILD_WORKERS {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "sleep 5"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let stdin = child.stdin.take().unwrap();
+            processes.0.lock().unwrap().insert(
+                format!("wt-{idx}"),
+                Arc::new(Mutex::new(RookProcess {
+                    child,
+                    stdin: Arc::new(Mutex::new(stdin)),
+                    pending: Arc::new(Mutex::new(HashMap::new())),
+                    next_request: Arc::new(AtomicU64::new(1)),
+                    pending_auth_logins: HashSet::new(),
+                    workspace_path: PathBuf::from(format!("/tmp/laplace-wt-{idx}")),
+                    session_storage: false,
+                    ephemeral_session_dir: None,
+                    isolated_review_dir: None,
+                    isolated_review: false,
+                    is_worktree: true,
+                    mode: RookMode::Build,
+                    active_run: Arc::new(AtomicBool::new(false)),
+                    prompt_requests: Arc::new(Mutex::new(HashMap::new())),
+                    stderr_buffer: Arc::new(Mutex::new(Vec::new())),
+                })),
+            );
+        }
+        assert_eq!(
+            processes.worktree_build_count(),
+            rook_service::MAX_WORKTREE_BUILD_WORKERS
+        );
+        for idx in 0..rook_service::MAX_WORKTREE_BUILD_WORKERS {
+            processes.stop(&format!("wt-{idx}"), "op-stop").unwrap();
+        }
+        assert_eq!(processes.worktree_build_count(), 0);
     }
 }
 
@@ -2723,6 +2785,10 @@ mod tests {
             editor_vim_mode: Some(true),
             editor_relative_line_numbers: Some(true),
             keybindings: Some(bindings),
+            review_model: Some(ReviewModelPreference {
+                provider: "anthropic".to_string(),
+                id: "claude-sonnet-4".to_string(),
+            }),
             ..UiPreferences::default()
         };
         assert!(validate_preferences(&preferences));

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildCodeReviewPrompt,
+  buildFixDefectsPrompt,
+  buildGuardrailPrompt,
   changesetFromGitDiff,
   changesetFromHunks,
+  formatExecutionChecksSummary,
   parseCodeReviewResponse,
 } from "./code-review";
 import { computeDiffHunks } from "./diff-hunks";
@@ -70,5 +74,69 @@ describe("changeset packing", () => {
     const changeset = changesetFromGitDiff(`${small}\n${huge}`);
     expect(changeset.fileCount).toBe(1);
     expect(changeset.omittedPaths).toEqual(["src/big.ts"]);
+  });
+
+  it("formats deterministic check evidence and builds fix/guardrail prompts", () => {
+    const summary = formatExecutionChecksSummary([
+      {
+        id: "e1",
+        projectId: "/repo",
+        changeId: null,
+        program: "pnpm",
+        args: ["typecheck"],
+        sourceDigest: "abcdef123456",
+        files: [],
+        status: "passed",
+        exitCode: 0,
+        output: "",
+        startedAt: 20,
+        finishedAt: 21,
+      },
+      {
+        id: "e2",
+        projectId: "/repo",
+        changeId: null,
+        program: "pnpm",
+        args: ["test"],
+        sourceDigest: "abcdef123456",
+        files: [],
+        status: "failed",
+        exitCode: 1,
+        output: "FAIL src/a.test.ts\nAssertionError: expected 1 to be 2",
+        startedAt: 10,
+        finishedAt: 11,
+      },
+    ]);
+    expect(summary).toContain("pnpm typecheck: passed exit=0 digest=abcdef12");
+    expect(summary).toContain("pnpm test: failed exit=1 digest=abcdef12");
+    expect(summary).toContain("AssertionError");
+
+    const prompt = buildCodeReviewPrompt("Working tree", {
+      text: "diff",
+      fileCount: 1,
+      omittedPaths: [],
+      checksSummary: summary,
+    });
+    expect(prompt).toContain("=== DETERMINISTIC VERIFICATION EVIDENCE ===");
+    expect(prompt).toContain("pnpm typecheck: passed");
+
+    const defect = {
+      severity: "must_fix" as const,
+      filePath: "src/a.ts",
+      line: 12,
+      title: "Missing null check",
+      detail: "Crashes when empty",
+      fix: "Return early",
+    };
+    expect(buildFixDefectsPrompt("Working tree", [defect])).toContain(
+      "[MUST FIX] Missing null check (src/a.ts:12)",
+    );
+    expect(buildGuardrailPrompt(defect, "recipe")).toContain(
+      ".laplace/recipes.toml",
+    );
+    expect(buildGuardrailPrompt(defect, "permission")).toContain(
+      ".rook/permissions.json",
+    );
+    expect(buildGuardrailPrompt(defect, "skill")).toContain(".rook/skills/");
   });
 });

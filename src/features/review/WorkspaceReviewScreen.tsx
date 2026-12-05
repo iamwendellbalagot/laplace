@@ -119,6 +119,7 @@ export function WorkspaceReviewScreen({
   latestQualityStale,
   onRunQuickRecipe,
   onRunQuickCheck,
+  onSavePreferences,
   onSendNotesToRook,
   onAskRookWithContext,
   onWorkspaceMutated,
@@ -143,6 +144,7 @@ export function WorkspaceReviewScreen({
   latestQualityStale?: boolean;
   onRunQuickRecipe?: (recipeName: string) => Promise<void>;
   onRunQuickCheck?: (program: string, args: string[]) => Promise<void>;
+  onSavePreferences?: (next: UiPreferences) => Promise<void> | void;
   onSendNotesToRook: (prompt: string) => void;
   onAskRookWithContext?: (
     chip: RookContextChip,
@@ -1716,9 +1718,16 @@ export function WorkspaceReviewScreen({
               : "Working tree vs HEAD"
         }
         collect={collectReviewChangeset}
+        executions={executions}
+        preferences={preferences}
+        onSavePreferences={onSavePreferences}
         onOpenDefect={(defect) => {
           setCodeReviewOpen(false);
           openReviewDefect(defect.filePath, defect.line);
+        }}
+        onSendToRook={(prompt) => {
+          setCodeReviewOpen(false);
+          onSendNotesToRook(prompt);
         }}
       />
 
@@ -1727,6 +1736,10 @@ export function WorkspaceReviewScreen({
           key={`${project.id}:${branchVersion}:${snapshot?.branch ?? "detached"}`}
           service={service}
           projectId={project.id}
+          executions={executions}
+          preferences={preferences}
+          onSavePreferences={onSavePreferences}
+          onSendToRook={onSendNotesToRook}
           onBusyChange={setPrBusy}
           uncommittedCount={
             (snapshot?.changedFiles.length ?? 0) +

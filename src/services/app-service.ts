@@ -35,6 +35,7 @@ import {
   type WorktreeRecord,
   type WorktreeExperimentSnapshot,
   type WorktreeApplyResult,
+  type CandidateWorktreeSummary,
   type ProjectSymbolEntry,
   type ExecutionRecord,
   type BehaviorComparisonRecord,
@@ -465,6 +466,9 @@ export interface AppService {
     worktreePath: string,
     changeId: string,
   ): Promise<boolean>;
+  listCandidateWorktrees?(
+    projectId: string,
+  ): Promise<CandidateWorktreeSummary[]>;
   runCheck(
     projectId: string,
     program: string,
@@ -1628,6 +1632,24 @@ export class TauriAppService implements AppService {
     };
     try {
       return await invoke<boolean>("discard_worktree_experiment", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async listCandidateWorktrees(
+    projectId: string,
+  ): Promise<CandidateWorktreeSummary[]> {
+    const request = {
+      schemaVersion: IPC_SCHEMA_VERSION,
+      operationId: crypto.randomUUID(),
+      projectId,
+    };
+    try {
+      return await invoke<CandidateWorktreeSummary[]>(
+        "list_candidate_worktrees",
+        { request },
+      );
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }

@@ -37,6 +37,7 @@ import {
   type PageId,
 } from "./state/app-store";
 import { useRookStore } from "./state/rook-store";
+import { applyRookEventToWorker, useWorkerStore } from "./state/worker-store";
 import {
   useWorkspaceStore,
   type EditorDocument,
@@ -111,6 +112,7 @@ import {
   finishSegmentTool,
   joinRookTurnText,
   nextSegmentTextStart,
+  parseTaskReceiptSummary,
   pickRookToolDetails,
   upsertSegmentTool,
 } from "./features/rook/rook-markdown";
@@ -1162,6 +1164,47 @@ export function App({ service, browserPreview = false }: AppProps) {
         ].slice(0, 12),
       );
       void service.startWorkspaceWatcher(project.id).catch(() => undefined);
+      if (
+        project.isGitRepository &&
+        !browserPreview &&
+        service.listCandidateWorktrees
+      ) {
+        void service
+          .listCandidateWorktrees(project.id)
+          .then((list) => {
+            if (list.length === 0) return;
+            useWorkerStore.getState().hydrateRecoveredWorkers(
+              project.id,
+              list.map((item, idx) => ({
+                id: item.changeId,
+                projectId: project.id,
+                label: `W${idx + 1}`,
+                branch: item.branch,
+                worktreePath: item.path,
+                model: useRookStore.getState().currentModel,
+                status: "settled",
+                messages: [],
+                draft: "",
+                promptPending: false,
+                todos: [],
+                receipt: null,
+                snapshot: {
+                  worktreePath: item.path,
+                  branch: item.branch,
+                  files: Array.from({ length: item.changedFiles }, (_, i) => ({
+                    path: `file-${i + 1}`,
+                    status: "M",
+                    conflictsWithMain: false,
+                    diff: "",
+                  })),
+                  conflictCount: item.conflictCount,
+                },
+                startedAt: Date.now(),
+              })),
+            );
+          })
+          .catch(() => undefined);
+      }
       void refreshWorkspacePulse(project.id);
 
       let restoredPage: PageId = "editor";
@@ -1995,7 +2038,11 @@ export function App({ service, browserPreview = false }: AppProps) {
         const agentEvent = params?.event as Record<string, unknown> | undefined;
         const runId =
           typeof params?.runId === "string" ? params.runId : undefined;
-        if (runId) {
+        if (
+          runId &&
+          agentEvent?.type !== "run_settled" &&
+          agentEvent?.type !== "task_receipt"
+        ) {
           store.setRunId(runId);
           store.setPromptPending(false);
         }
@@ -2352,6 +2399,72 @@ export function App({ service, browserPreview = false }: AppProps) {
               .then((list) => useRookStore.getState().setSessions(list))
               .catch(() => undefined);
           }
+        } else if (
+          agentEvent?.type === "subagent_started" &&
+          typeof agentEvent.id === "string" &&
+          typeof agentEvent.name === "string"
+        ) {
+          const taskText =
+            typeof agentEvent.task === "string" ? agentEvent.task : "";
+          const subagentRow = {
+            id: agentEvent.id,
+            name: agentEvent.name,
+            summary: taskText,
+            status: "running" as const,
+            isSubagent: true,
+            detail: taskText,
+          };
+          updateAssistant(runId, (message) => ({
+            ...message,
+            tools: [
+              ...(message.tools ?? []).filter((t) => t.id !== agentEvent.id),
+              subagentRow,
+            ],
+            segments: upsertSegmentTool(message.segments, subagentRow),
+          }));
+        } else if (
+          agentEvent?.type === "subagent_finished" &&
+          typeof agentEvent.id === "string"
+        ) {
+          const nextStatus: "ok" | "error" =
+            agentEvent.status === "ok" ? "ok" : "error";
+          const finishDetails = {
+            ...(typeof agentEvent.durationMs === "number"
+              ? { durationMs: agentEvent.durationMs }
+              : {}),
+            ...(typeof agentEvent.summary === "string"
+              ? { output: agentEvent.summary }
+              : {}),
+            ...(typeof agentEvent.error === "string"
+              ? { error: agentEvent.error }
+              : agentEvent.status === "cancelled"
+                ? { error: "Subagent cancelled." }
+                : {}),
+          };
+          updateAssistant(runId, (message) => ({
+            ...message,
+            tools: (message.tools ?? []).map((t) =>
+              t.id === agentEvent.id
+                ? { ...t, ...finishDetails, status: nextStatus }
+                : t,
+            ),
+            segments: finishSegmentTool(
+              message.segments,
+              agentEvent.id as string,
+              nextStatus,
+              finishDetails,
+            ),
+          }));
+        } else if (agentEvent?.type === "task_receipt") {
+          const receiptSummary = parseTaskReceiptSummary(agentEvent.summary);
+          if (receiptSummary) {
+            updateAssistant(runId, (message) => ({
+              ...message,
+              receipt: receiptSummary,
+              incomplete:
+                message.incomplete || Boolean(receiptSummary.incompleteNotice),
+            }));
+          }
         }
       })
       .then((stop) => {
@@ -2367,6 +2480,44 @@ export function App({ service, browserPreview = false }: AppProps) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserPreview, rookSession, rookSessionStorage, service]);
+
+  useEffect(() => {
+    if (browserPreview) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void service
+      .listenRook((event) => {
+        const worker = useWorkerStore
+          .getState()
+          .workers.find((item) => item.sessionId === event.sessionId);
+        if (!worker) return;
+        let settledInfo: { aborted: boolean } | undefined;
+        useWorkerStore.getState().updateWorker(worker.id, (current) => {
+          const outcome = applyRookEventToWorker(current, event);
+          settledInfo = outcome.settled;
+          return outcome.worker;
+        });
+        if (settledInfo) {
+          void service
+            .inspectWorktreeExperiment(worker.projectId, worker.worktreePath)
+            .then((snap) => {
+              useWorkerStore.getState().updateWorker(worker.id, (current) => ({
+                ...current,
+                snapshot: snap,
+              }));
+            })
+            .catch(() => undefined);
+        }
+      })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [browserPreview, service]);
 
   async function openProjectDirectory(relativePath: string) {
     if (browserPreview || !activeProject) return;
@@ -3849,6 +4000,7 @@ export function App({ service, browserPreview = false }: AppProps) {
             void switchRookMode("build");
           }
         }}
+        onSavePreferences={savePreferences}
         onAskRookWithContext={(chip, promptText, mode = "ask") => {
           useRookStore.getState().addContextChip(chip);
           useRookStore.getState().setDraft(promptText);
@@ -4365,6 +4517,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       }}
       onRefreshWorkspace={() => {
         if (!activeProject) return;
+        void syncWorkspaceFromDisk(activeProject.id);
         bumpSyncVersion();
         void service
           .gitStatus(activeProject.id)
