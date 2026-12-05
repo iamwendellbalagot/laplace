@@ -86,8 +86,6 @@ pub(crate) fn cleanup_ephemeral_rook_session_dir(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
-pub(crate) const MAX_WORKTREE_BUILD_WORKERS: usize = 4;
-
 pub(crate) struct RookProcess {
     pub(crate) child: std::process::Child,
     pub(crate) stdin: Arc<Mutex<std::process::ChildStdin>>,
@@ -99,7 +97,6 @@ pub(crate) struct RookProcess {
     pub(crate) ephemeral_session_dir: Option<PathBuf>,
     pub(crate) isolated_review_dir: Option<PathBuf>,
     pub(crate) isolated_review: bool,
-    pub(crate) is_worktree: bool,
     pub(crate) mode: RookMode,
     pub(crate) active_run: Arc<AtomicBool>,
     /// Prompt request IDs awaiting a response; `true` marks steer/follow-up.
@@ -193,21 +190,6 @@ impl RookProcesses {
                 })
                 .unwrap_or(false)
         })
-    }
-
-    pub(crate) fn worktree_build_count(&self) -> usize {
-        let Ok(processes) = self.0.lock() else {
-            return 0;
-        };
-        processes
-            .values()
-            .filter(|entry| {
-                entry
-                    .lock()
-                    .map(|process| process.mode == RookMode::Build && process.is_worktree)
-                    .unwrap_or(false)
-            })
-            .count()
     }
 }
 
@@ -753,7 +735,6 @@ pub(crate) async fn start_rook_session(
         }
     }
     let mut ephemeral_cleanup = EphemeralDirCleanup(None, None);
-    let mut is_worktree = false;
     let effective_root = if request.isolated_review {
         let isolated_dir = isolated_rook_review_dir(&request.session_id);
         fs::create_dir_all(&isolated_dir).map_err(|_| {
@@ -781,24 +762,12 @@ pub(crate) async fn start_rook_session(
         isolated_dir
     } else {
         match request.worktree_path.as_deref() {
-            Some(wt) if !wt.trim().is_empty() => {
-                is_worktree = true;
-                if mode == RookMode::Build
-                    && processes.worktree_build_count() >= MAX_WORKTREE_BUILD_WORKERS
-                {
-                    return Err(terminal_error(
-                        "worker_limit_reached",
-                        "At most 4 concurrent worktree Build workers may run.",
-                        &request.operation_id,
-                    ));
-                }
-                git_service::resolve_candidate_worktree_path(
-                    &app,
-                    &root,
-                    wt,
-                    &request.operation_id,
-                )?
-            }
+            Some(wt) if !wt.trim().is_empty() => git_service::resolve_candidate_worktree_path(
+                &app,
+                &root,
+                wt,
+                &request.operation_id,
+            )?,
             _ => root.clone(),
         }
     };
@@ -1199,7 +1168,6 @@ pub(crate) async fn start_rook_session(
                 ephemeral_session_dir,
                 isolated_review_dir,
                 isolated_review: request.isolated_review,
-                is_worktree,
                 mode,
                 active_run,
                 prompt_requests,

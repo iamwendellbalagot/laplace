@@ -37,7 +37,6 @@ import {
   type PageId,
 } from "./state/app-store";
 import { useRookStore } from "./state/rook-store";
-import { applyRookEventToWorker, useWorkerStore } from "./state/worker-store";
 import {
   useWorkspaceStore,
   type EditorDocument,
@@ -1164,47 +1163,6 @@ export function App({ service, browserPreview = false }: AppProps) {
         ].slice(0, 12),
       );
       void service.startWorkspaceWatcher(project.id).catch(() => undefined);
-      if (
-        project.isGitRepository &&
-        !browserPreview &&
-        service.listCandidateWorktrees
-      ) {
-        void service
-          .listCandidateWorktrees(project.id)
-          .then((list) => {
-            if (list.length === 0) return;
-            useWorkerStore.getState().hydrateRecoveredWorkers(
-              project.id,
-              list.map((item, idx) => ({
-                id: item.changeId,
-                projectId: project.id,
-                label: `W${idx + 1}`,
-                branch: item.branch,
-                worktreePath: item.path,
-                model: useRookStore.getState().currentModel,
-                status: "settled",
-                messages: [],
-                draft: "",
-                promptPending: false,
-                todos: [],
-                receipt: null,
-                snapshot: {
-                  worktreePath: item.path,
-                  branch: item.branch,
-                  files: Array.from({ length: item.changedFiles }, (_, i) => ({
-                    path: `file-${i + 1}`,
-                    status: "M",
-                    conflictsWithMain: false,
-                    diff: "",
-                  })),
-                  conflictCount: item.conflictCount,
-                },
-                startedAt: Date.now(),
-              })),
-            );
-          })
-          .catch(() => undefined);
-      }
       void refreshWorkspacePulse(project.id);
 
       let restoredPage: PageId = "editor";
@@ -2480,44 +2438,6 @@ export function App({ service, browserPreview = false }: AppProps) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserPreview, rookSession, rookSessionStorage, service]);
-
-  useEffect(() => {
-    if (browserPreview) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void service
-      .listenRook((event) => {
-        const worker = useWorkerStore
-          .getState()
-          .workers.find((item) => item.sessionId === event.sessionId);
-        if (!worker) return;
-        let settledInfo: { aborted: boolean } | undefined;
-        useWorkerStore.getState().updateWorker(worker.id, (current) => {
-          const outcome = applyRookEventToWorker(current, event);
-          settledInfo = outcome.settled;
-          return outcome.worker;
-        });
-        if (settledInfo) {
-          void service
-            .inspectWorktreeExperiment(worker.projectId, worker.worktreePath)
-            .then((snap) => {
-              useWorkerStore.getState().updateWorker(worker.id, (current) => ({
-                ...current,
-                snapshot: snap,
-              }));
-            })
-            .catch(() => undefined);
-        }
-      })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [browserPreview, service]);
 
   async function openProjectDirectory(relativePath: string) {
     if (browserPreview || !activeProject) return;

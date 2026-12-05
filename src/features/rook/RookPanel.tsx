@@ -10,12 +10,7 @@ import type {
   RookSessionSummary,
 } from "../../services/contracts";
 import { useRookStore, type RookChatTool } from "../../state/rook-store";
-import {
-  useWorkerStore,
-  type WorktreeWorkerSlot,
-} from "../../state/worker-store";
 import { useWorkspaceStore } from "../../state/workspace-store";
-import { WorkerStrip } from "./WorkerStrip";
 import {
   formatFailureContextExcerpt,
   serializeRookContextChips,
@@ -237,10 +232,9 @@ export function RookPanel({
   onOpenReview,
   onOpenVerify: _onOpenVerify,
   onToggleExpand,
-  onRookBuildTargetChange: _onRookBuildTargetChange,
+  onRookBuildTargetChange,
   onApplyWorktree,
   onDiscardWorktree,
-  onRefreshWorkspace,
 }: {
   service: AppService;
   variant: "docked" | "expanded";
@@ -268,7 +262,6 @@ export function RookPanel({
   ) => Promise<void> | void;
   onApplyWorktree?: () => Promise<void>;
   onDiscardWorktree?: () => Promise<void>;
-  onRefreshWorkspace?: () => void;
 }) {
   const activeProject = useWorkspaceStore((s) => s.activeProject);
   const documents = useWorkspaceStore((s) => s.documents);
@@ -276,18 +269,6 @@ export function RookPanel({
   const editorGitStatus = useWorkspaceStore((s) => s.editorGitStatus);
   const projectRecipes = useWorkspaceStore((s) => s.projectRecipes);
   const setExecutions = useWorkspaceStore((s) => s.setExecutions);
-
-  const allWorkers = useWorkerStore((s) => s.workers);
-  const activeWorkerId = useWorkerStore((s) => s.activeWorkerId);
-  const setActiveWorkerId = useWorkerStore((s) => s.setActiveWorkerId);
-  const workers = activeProject
-    ? allWorkers.filter((item) => item.projectId === activeProject.id)
-    : [];
-  const activeWorker =
-    activeWorkerId !== null
-      ? (workers.find((item) => item.id === activeWorkerId) ?? null)
-      : null;
-  const [workerSpawning, setWorkerSpawning] = useState(false);
 
   const session = useRookStore((s) => s.session);
   const rookMode = useRookStore((s) => s.mode);
@@ -796,10 +777,6 @@ export function RookPanel({
       void runRookCommand(command, text);
       return;
     }
-    if (activeWorker) {
-      void sendWorkerPrompt(activeWorker, text, steer);
-      return;
-    }
     if (
       currentModel &&
       providers.find((provider) => provider.id === currentModel.provider)
@@ -877,191 +854,20 @@ export function RookPanel({
     });
   }
 
-  async function ensureWorkerSession(
-    worker: WorktreeWorkerSlot,
-  ): Promise<string> {
-    if (worker.sessionId) return worker.sessionId;
-    if (!activeProject) throw new Error("No active project.");
-    const workerSessionId = crypto.randomUUID().replaceAll("-", "");
-    useWorkerStore.getState().updateWorker(worker.id, (cur) => ({
-      ...cur,
-      status: "preparing",
-      error: undefined,
-    }));
-    const init = await service.startRookBuild(
-      workerSessionId,
-      activeProject.path,
-      worker.worktreePath,
-    );
-    const desiredModel = currentModel ?? init.currentModel ?? null;
-    if (
-      desiredModel &&
-      (init.currentModel?.provider !== desiredModel.provider ||
-        init.currentModel?.id !== desiredModel.id)
-    ) {
-      await service
-        .selectRookModel(workerSessionId, desiredModel)
-        .catch(() => undefined);
-    }
-    useWorkerStore.getState().updateWorker(worker.id, (cur) => ({
-      ...cur,
-      sessionId: workerSessionId,
-      model: desiredModel,
-      status: "settled",
-    }));
-    return workerSessionId;
-  }
-
-  async function spawnWorktreeWorker(initialPrompt?: string) {
-    if (!activeProject || !activeProject.isGitRepository || !workspaceTrusted) {
-      return;
-    }
-    setWorkerSpawning(true);
-    setError(undefined);
-    const changeId = `w-${crypto.randomUUID().slice(0, 8)}`;
-    const nextNum =
-      workers.reduce((max, item) => {
-        const match = /^W(\d+)$/.exec(item.label);
-        return match ? Math.max(max, Number(match[1])) : max;
-      }, 0) + 1;
-    try {
-      const wt = await service.createCandidateWorktree(
-        activeProject.id,
-        changeId,
-      );
-      const slot: WorktreeWorkerSlot = {
-        id: wt.changeId,
-        projectId: activeProject.id,
-        label: `W${nextNum}`,
-        branch: wt.branch,
-        worktreePath: wt.path,
-        model: currentModel,
-        status: "preparing",
-        messages: [],
-        draft: "",
-        promptPending: false,
-        todos: [],
-        receipt: null,
-        snapshot: null,
-        startedAt: Date.now(),
-      };
-      const added = useWorkerStore.getState().addWorker(slot);
-      if (!added) {
-        await service
-          .discardWorktreeExperiment(activeProject.id, wt.path, wt.changeId)
-          .catch(() => undefined);
-        return;
-      }
-      const workerSessionId = await ensureWorkerSession(slot);
-      if (initialPrompt) {
-        const updated = useWorkerStore
-          .getState()
-          .workers.find((item) => item.id === slot.id);
-        if (updated) {
-          await sendWorkerPrompt(
-            { ...updated, sessionId: workerSessionId },
-            initialPrompt,
-            false,
-          );
-        }
-      }
-    } catch (failure) {
-      setError(errorMessage(failure, "Worktree worker could not be started."));
-    } finally {
-      setWorkerSpawning(false);
-    }
-  }
-
-  async function sendWorkerPrompt(
-    worker: WorktreeWorkerSlot,
-    text: string,
-    steer: boolean,
-  ) {
-    if (!activeProject) return;
-    useWorkerStore.getState().updateWorker(worker.id, (cur) => ({
-      ...cur,
-      draft: "",
-      error: undefined,
-      promptPending: !steer,
-      status: "running",
-      messages: [
-        ...cur.messages,
-        { role: "user", text, ...(steer ? { steered: true } : {}) },
-      ],
-    }));
-    try {
-      const workerSessionId = await ensureWorkerSession(worker);
-      await service.promptRookAsk(
-        workerSessionId,
-        text,
-        undefined,
-        steer ? "steer" : undefined,
-      );
-    } catch (failure) {
-      useWorkerStore.getState().updateWorker(worker.id, (cur) => ({
-        ...cur,
-        promptPending: false,
-        status: "failed",
-        draft: cur.draft || text,
-        error: errorMessage(failure, "Worker prompt could not be sent."),
-      }));
-    }
-  }
-
-  async function applyWorkerSlot(worker: WorktreeWorkerSlot) {
-    if (!activeProject || worker.runId) return;
-    await service.applyWorktreeExperiment(
-      activeProject.id,
-      worker.worktreePath,
-      worker.id,
-      true,
-    );
-    if (worker.sessionId) {
-      await service.stopRookAsk(worker.sessionId).catch(() => undefined);
-    }
-    useWorkerStore.getState().removeWorker(worker.id);
-    onRefreshWorkspace?.();
-  }
-
-  async function discardWorkerSlot(worker: WorktreeWorkerSlot) {
-    if (!activeProject || worker.runId) return;
-    if (worker.sessionId) {
-      await service.stopRookAsk(worker.sessionId).catch(() => undefined);
-    }
-    await service.discardWorktreeExperiment(
-      activeProject.id,
-      worker.worktreePath,
-      worker.id,
-    );
-    useWorkerStore.getState().removeWorker(worker.id);
-  }
-
   async function runTurnVerifyCheck(_turnIndex: number) {
     if (!activeProject || !workspaceTrusted) return;
     const recipe = projectRecipes[0];
     setError(undefined);
-    const targetChangeId = activeWorker?.id ?? activeWorktree?.changeId;
-    const targetWorktreePath =
-      activeWorker?.worktreePath ?? activeWorktree?.path;
     try {
       const execution = recipe
         ? await service.runProjectRecipe(
             activeProject.id,
             recipe.name,
-            targetChangeId,
-            targetWorktreePath,
+            activeWorktree?.changeId,
+            activeWorktree?.path,
           )
         : await service.runCheck(activeProject.id, "pnpm", ["test"]);
       setExecutions((items) => [execution, ...items]);
-      if (activeWorker) {
-        useWorkerStore.getState().updateWorker(activeWorker.id, (cur) => ({
-          ...cur,
-          verification: {
-            status: execution.status,
-            label: `${recipe?.name ?? "test"} · ${execution.status}`,
-          },
-        }));
-      }
     } catch (failure) {
       setError(errorMessage(failure, "Verification check could not start."));
     }
@@ -1260,43 +1066,6 @@ export function RookPanel({
     );
   }
 
-  const displayMessages = activeWorker ? activeWorker.messages : messages;
-  const displayRunId = activeWorker ? activeWorker.runId : runId;
-  const displaySession = activeWorker ? activeWorker.sessionId : session;
-  const displayTodos = activeWorker ? activeWorker.todos : todos;
-  const displayRemainingTodos = displayTodos.filter(
-    (todo) => todo.status !== "completed",
-  );
-  const displayPermission = activeWorker
-    ? activeWorker.pendingPermission
-    : permission;
-  const displayPrompt = activeWorker ? activeWorker.draft : prompt;
-  const displayError = activeWorker ? (activeWorker.error ?? error) : error;
-  const displayBusy = activeWorker
-    ? Boolean(
-        activeWorker.runId ||
-          activeWorker.promptPending ||
-          activeWorker.status === "preparing",
-      )
-    : rookBusy;
-  const displayWorktree = activeWorker
-    ? {
-        branch: activeWorker.branch,
-        path: activeWorker.worktreePath,
-        changeId: activeWorker.id,
-        snapshot: activeWorker.snapshot,
-        isWorker: true as const,
-      }
-    : activeWorktree
-      ? {
-          branch: activeWorktree.branch,
-          path: activeWorktree.path,
-          changeId: activeWorktree.changeId,
-          snapshot: worktreeSnapshot,
-          isWorker: false as const,
-        }
-      : null;
-
   return (
     <section
       className={`rook-panel rook-panel-${variant}`}
@@ -1378,12 +1147,6 @@ export function RookPanel({
                     : `${activeProject.name} · Read-only · won’t edit files`}
                 </p>
               </>
-            ) : activeWorker ? (
-              <div className="rook-docked-controls">
-                <span className="rook-worker-mode-pill">
-                  {activeWorker.label} · {activeWorker.branch}
-                </span>
-              </div>
             ) : (
               <div className="rook-docked-controls">
                 {sessionStorage && (
@@ -1429,17 +1192,13 @@ export function RookPanel({
           </div>
 
           <div className="rook-docked-topbar-right">
-            {variant === "docked" && (activeWorker || rookMode === "build") && (
+            {variant === "docked" && rookMode === "build" && (
               <span
                 className="rook-build-badge"
-                title={
-                  activeWorker
-                    ? `Isolated worktree (${activeWorker.branch})`
-                    : sandboxSummary(rookSandbox)
-                }
+                title={sandboxSummary(rookSandbox)}
               >
                 <span className="rook-build-badge-dot" aria-hidden="true" />
-                {activeWorker ? "Worktree" : "Build"}
+                Build
               </span>
             )}
             {onToggleExpand && (
@@ -1464,25 +1223,12 @@ export function RookPanel({
           </div>
         </header>
 
-        {activeProject.isGitRepository &&
-          !browserPreview &&
-          (rookMode === "build" || workers.length > 0) && (
-            <WorkerStrip
-              workers={workers}
-              activeWorkerId={activeWorker?.id ?? null}
-              canSpawn={workspaceTrusted}
-              spawning={workerSpawning}
-              onSelectWorker={setActiveWorkerId}
-              onSpawnWorker={spawnWorktreeWorker}
-            />
-          )}
-
-        {!activeWorker && rookPending && !session && (
+        {rookPending && !session && (
           <p className="rook-status-note" role="status">
             Connecting to Rook… your draft is safe here.
           </p>
         )}
-        {!activeWorker && rookStartupError && !session && (
+        {rookStartupError && !session && (
           <div className="rook-startup-error" role="alert">
             <p>{rookStartupError}</p>
             <button
@@ -1495,7 +1241,7 @@ export function RookPanel({
             </button>
           </div>
         )}
-        {displayWorktree && (
+        {activeWorktree && (
           <div
             className="rook-worktree-banner"
             role="region"
@@ -1503,27 +1249,18 @@ export function RookPanel({
           >
             <div className="rook-worktree-banner-info">
               <span className="status-pill">
-                {activeWorker ? `${activeWorker.label} · ` : "Worktree · "}
-                {displayWorktree.branch}
+                Worktree · {activeWorktree.branch}
               </span>
               <span className="rook-worktree-count">
-                {displayWorktree.snapshot
-                  ? `${displayWorktree.snapshot.files.length} changed`
+                {worktreeSnapshot
+                  ? `${worktreeSnapshot.files.length} changed`
                   : "Isolated sandbox"}
               </span>
-              {activeWorker?.verification && (
-                <span
-                  className={`verify-status-pill verify-status-${activeWorker.verification.status}`}
-                >
-                  {activeWorker.verification.label}
+              {worktreeSnapshot && worktreeSnapshot.conflictCount > 0 && (
+                <span className="verify-status-pill verify-status-failed">
+                  {worktreeSnapshot.conflictCount} conflict
                 </span>
               )}
-              {displayWorktree.snapshot &&
-                displayWorktree.snapshot.conflictCount > 0 && (
-                  <span className="verify-status-pill verify-status-failed">
-                    {displayWorktree.snapshot.conflictCount} conflict
-                  </span>
-                )}
             </div>
             <div className="rook-worktree-banner-actions">
               <button
@@ -1535,18 +1272,9 @@ export function RookPanel({
                   try {
                     const snap = await service.inspectWorktreeExperiment(
                       activeProject.id,
-                      displayWorktree.path,
+                      activeWorktree.path,
                     );
-                    if (activeWorker) {
-                      useWorkerStore
-                        .getState()
-                        .updateWorker(activeWorker.id, (cur) => ({
-                          ...cur,
-                          snapshot: snap,
-                        }));
-                    } else {
-                      setWorktreeSnapshot(snap);
-                    }
+                    setWorktreeSnapshot(snap);
                     setSelectedComparePath(snap.files[0]?.path);
                     setWorktreeCompareOpen(true);
                   } catch (failure) {
@@ -1567,34 +1295,28 @@ export function RookPanel({
                 <button
                   type="button"
                   className="button button-quiet"
-                  disabled={worktreeBusy || Boolean(displayRunId)}
-                  onClick={() =>
-                    void runTurnVerifyCheck(displayMessages.length)
-                  }
+                  disabled={worktreeBusy || Boolean(runId)}
+                  onClick={() => void runTurnVerifyCheck(messages.length)}
                 >
                   Verify
                 </button>
               )}
-              {(activeWorker || onApplyWorktree) && (
+              {onApplyWorktree && (
                 <button
                   type="button"
                   className="button button-primary"
                   disabled={
                     worktreeBusy ||
-                    Boolean(displayRunId) ||
-                    (displayWorktree.snapshot !== null &&
-                      displayWorktree.snapshot.files.length === 0) ||
-                    (displayWorktree.snapshot !== null &&
-                      displayWorktree.snapshot.conflictCount > 0)
+                    Boolean(runId) ||
+                    (worktreeSnapshot !== null &&
+                      worktreeSnapshot.files.length === 0) ||
+                    (worktreeSnapshot !== null &&
+                      worktreeSnapshot.conflictCount > 0)
                   }
                   onClick={async () => {
                     setWorktreeBusy(true);
                     try {
-                      if (activeWorker) {
-                        await applyWorkerSlot(activeWorker);
-                      } else if (onApplyWorktree) {
-                        await onApplyWorktree();
-                      }
+                      await onApplyWorktree();
                       setWorktreeCompareOpen(false);
                     } catch (failure) {
                       setError(
@@ -1611,19 +1333,15 @@ export function RookPanel({
                   Apply
                 </button>
               )}
-              {(activeWorker || onDiscardWorktree) && (
+              {onDiscardWorktree && (
                 <button
                   type="button"
                   className="button button-quiet"
-                  disabled={worktreeBusy || Boolean(displayRunId)}
+                  disabled={worktreeBusy || Boolean(runId)}
                   onClick={async () => {
                     setWorktreeBusy(true);
                     try {
-                      if (activeWorker) {
-                        await discardWorkerSlot(activeWorker);
-                      } else if (onDiscardWorktree) {
-                        await onDiscardWorktree();
-                      }
+                      await onDiscardWorktree();
                       setWorktreeCompareOpen(false);
                     } catch (failure) {
                       setError(
@@ -1645,14 +1363,14 @@ export function RookPanel({
         )}
 
         <span className="sr-only" role="status">
-          {displayRunId ? "Rook is responding" : ""}
+          {runId ? "Rook is responding" : ""}
         </span>
         <div
           className="rook-conversation"
           ref={conversationRef}
           onScroll={handleConversationScroll}
         >
-          {displayMessages.length === 0 && (
+          {messages.length === 0 && (
             <div className="rook-welcome">
               {variant === "docked" ? (
                 <div className="rook-cli-welcome-head">
@@ -1660,9 +1378,7 @@ export function RookPanel({
                     ◆
                   </span>
                   <span className="rook-cli-welcome-title">
-                    {activeWorker
-                      ? `ROOK WORKER ${activeWorker.label} · build`
-                      : `ROOK CLI · ${rookMode}`}
+                    ROOK CLI · {rookMode}
                   </span>
                   <span className="rook-cli-welcome-project">
                     {activeProject.name}
@@ -1674,24 +1390,22 @@ export function RookPanel({
                     ✳
                   </span>
                   <h3>
-                    {activeWorker || rookMode === "build"
+                    {rookMode === "build"
                       ? "What would you like to build?"
                       : "What would you like to know?"}
                   </h3>
                 </>
               )}
               <p>
-                {activeWorker
-                  ? `Isolated worktree (${activeWorker.branch}) — safe parallel Build.`
-                  : rookMode === "build"
-                    ? "Edits files directly with instant pre-turn undo."
-                    : "Read-only exploration with cited files and line links."}
+                {rookMode === "build"
+                  ? "Edits files directly with instant pre-turn undo."
+                  : "Read-only exploration with cited files and line links."}
               </p>
               <div
                 className="rook-welcome-starters"
                 aria-label="Suggested prompts"
               >
-                {(activeWorker || rookMode === "build"
+                {(rookMode === "build"
                   ? [
                       "Fix diagnostics in the active file",
                       "Add focused unit tests",
@@ -1708,17 +1422,8 @@ export function RookPanel({
                     type="button"
                     className="rook-starter-chip"
                     onClick={() => {
-                      if (activeWorker) {
-                        useWorkerStore
-                          .getState()
-                          .updateWorker(activeWorker.id, (cur) => ({
-                            ...cur,
-                            draft: starter,
-                          }));
-                      } else {
-                        setPrompt(starter);
-                        onRookDraftSave(starter);
-                      }
+                      setPrompt(starter);
+                      onRookDraftSave(starter);
                       promptRef.current?.focus();
                     }}
                   >
@@ -1728,8 +1433,8 @@ export function RookPanel({
               </div>
             </div>
           )}
-          {displayMessages.length > 0 &&
-            displayMessages.map((message, index) => {
+          {messages.length > 0 &&
+            messages.map((message, index) => {
               if (message.role === "notice")
                 return (
                   <p
@@ -1744,11 +1449,11 @@ export function RookPanel({
                 message.role === "assistant" &&
                 !message.text &&
                 !message.tools?.length &&
-                message.runId !== displayRunId
+                message.runId !== runId
               )
                 return null;
               const isSettledAssistant =
-                message.role === "assistant" && message.runId !== displayRunId;
+                message.role === "assistant" && message.runId !== runId;
               const touchedFiles = message.touchedFiles ?? [];
               const hasFlags = Boolean(message.steered || message.cancelled);
 
@@ -1822,7 +1527,7 @@ export function RookPanel({
                           ),
                         )}
                         {message.role === "assistant" &&
-                          message.runId === displayRunId &&
+                          message.runId === runId &&
                           !trailingIsText && (
                             <p className="rook-thinking">
                               {rookCancelling ? "Stopping…" : "Thinking…"}
@@ -2104,7 +1809,7 @@ export function RookPanel({
             })}
         </div>
 
-        {showJumpToLatest && displayMessages.length > 0 && (
+        {showJumpToLatest && messages.length > 0 && (
           <button
             className="rook-scroll-latest"
             type="button"
@@ -2114,42 +1819,25 @@ export function RookPanel({
           </button>
         )}
 
-        {displaySession && displayPermission && (
+        {session && permission && (
           <RookPermissionCard
-            request={displayPermission.request}
+            request={permission.request}
             onRespond={(choice) =>
               void service
-                .respondRookPermission(
-                  displaySession,
-                  displayPermission.permissionId,
-                  choice,
-                )
-                .then(() => {
-                  if (activeWorker) {
-                    useWorkerStore
-                      .getState()
-                      .updateWorker(activeWorker.id, (cur) => ({
-                        ...cur,
-                        pendingPermission: undefined,
-                        status: "running",
-                      }));
-                  } else {
-                    setPermission(undefined);
-                  }
-                })
+                .respondRookPermission(session, permission.permissionId, choice)
+                .then(() => setPermission(undefined))
                 .catch((failure) => setError(String(failure)))
             }
           />
         )}
 
-        {displayTodos.length > 0 && (
+        {todos.length > 0 && (
           <section className="rook-todos" aria-label="Task phases">
             <strong className="rook-todos-count">
-              [PHASES // {displayTodos.length - displayRemainingTodos.length}/
-              {displayTodos.length}]
+              [PHASES // {todos.length - remainingTodos.length}/{todos.length}]
             </strong>
             <ol className="rook-todos-list">
-              {displayTodos.map((todo) => (
+              {todos.map((todo) => (
                 <li key={todo.id} className={`rook-todo is-${todo.status}`}>
                   {todo.status === "completed"
                     ? "[x]"
@@ -2164,18 +1852,18 @@ export function RookPanel({
         )}
 
         <div className="rook-composer-dock-wrap">
-          {!providerControlsAvailable && displaySession && (
+          {!providerControlsAvailable && session && (
             <p className="rook-version-note" role="status">
               This Rook version doesn’t provide a model picker. Ask will use its
               current Rook model.
             </p>
           )}
-          {displayError && (
+          {error && (
             <p className="inline-error" role="alert">
-              {displayError}
+              {error}
             </p>
           )}
-          {!activeWorker && rookStartupError && session && (
+          {rookStartupError && session && (
             <p className="inline-error" role="alert">
               {rookStartupError}
             </p>
@@ -2226,13 +1914,13 @@ export function RookPanel({
               </div>
             )}
 
-            {!activeWorker && rookCancelling && (
+            {rookCancelling && (
               <div className="rook-steering-status" role="status">
                 <span>Cancelling current run…</span>
               </div>
             )}
 
-            {!activeWorker && compacting && (
+            {compacting && (
               <div
                 className="rook-steering-status rook-compacting"
                 role="status"
@@ -2245,7 +1933,7 @@ export function RookPanel({
               </div>
             )}
 
-            {!activeWorker && queuedPrompts.length > 0 && (
+            {queuedPrompts.length > 0 && (
               <div className="rook-queue-tray" aria-label="Queued prompts">
                 <div className="rook-queue-head">
                   <span>
@@ -2347,27 +2035,15 @@ export function RookPanel({
                 id="rook-prompt"
                 rows={2}
                 aria-label={
-                  activeWorker
-                    ? `Instruct worker ${activeWorker.label}`
-                    : rookMode === "build"
-                      ? "Instruct Rook Build for this project"
-                      : "Ask about this project"
+                  rookMode === "build"
+                    ? "Instruct Rook Build for this project"
+                    : "Ask about this project"
                 }
                 aria-autocomplete="list"
-                value={displayPrompt}
+                value={prompt}
                 onChange={(event) => {
-                  const val = event.target.value;
-                  if (activeWorker) {
-                    useWorkerStore
-                      .getState()
-                      .updateWorker(activeWorker.id, (cur) => ({
-                        ...cur,
-                        draft: val,
-                      }));
-                  } else {
-                    setPrompt(val);
-                    onRookDraftSave(val);
-                  }
+                  setPrompt(event.target.value);
+                  onRookDraftSave(event.target.value);
                   setCommandIndex(0);
                   setCommandMenuDismissed(false);
                 }}
@@ -2409,130 +2085,151 @@ export function RookPanel({
                 }}
                 maxLength={64000}
                 placeholder={
-                  activeWorker
-                    ? `Describe changes for ${activeWorker.label} (${activeWorker.branch})…`
-                    : rookBusy
-                      ? "Queue next prompt… (Enter)"
-                      : rookMode === "build"
-                        ? "Describe changes to build… (⌘L)"
-                        : "Ask about this codebase… (⌘L)"
+                  rookBusy
+                    ? "Queue next prompt… (Enter)"
+                    : rookMode === "build"
+                      ? "Describe changes to build… (⌘L)"
+                      : "Ask about this codebase… (⌘L)"
                 }
               />
             </div>
 
-            {!activeWorker &&
-              (rookMode === "build" || Boolean(thinkingLevel)) && (
-                <div
-                  className="rook-composer-options"
-                  role="toolbar"
-                  aria-label="Session execution options"
-                >
-                  {rookMode === "build" && (
-                    <button
-                      type="button"
-                      aria-pressed={planFirst}
-                      className={`rook-option-chip${planFirst ? " is-active" : ""}`}
-                      title="Inspect and present a plan before editing files"
-                      disabled={Boolean(runId)}
-                      onClick={() => setPlanFirst(!planFirst)}
-                    >
-                      <span className="rook-option-dot" aria-hidden="true" />
-                      <span>Plan first</span>
-                    </button>
-                  )}
+            {(rookMode === "build" || Boolean(thinkingLevel)) && (
+              <div
+                className="rook-composer-options"
+                role="toolbar"
+                aria-label="Session execution options"
+              >
+                {rookMode === "build" && (
+                  <button
+                    type="button"
+                    aria-pressed={planFirst}
+                    className={`rook-option-chip${planFirst ? " is-active" : ""}`}
+                    title="Inspect and present a plan before editing files"
+                    disabled={Boolean(runId)}
+                    onClick={() => setPlanFirst(!planFirst)}
+                  >
+                    <span className="rook-option-dot" aria-hidden="true" />
+                    <span>Plan first</span>
+                  </button>
+                )}
 
-                  {rookMode === "build" && workspaceTrusted && (
-                    <button
-                      type="button"
-                      aria-pressed={autoApprove}
-                      className={`rook-option-chip is-trust${autoApprove ? " is-active" : ""}`}
-                      title={
-                        autoApprove
-                          ? "Auto-approve active for non-destructive commands. Destructive actions and sensitive files remain protected."
-                          : "Enable auto-approve for non-destructive build commands"
-                      }
-                      disabled={Boolean(runId)}
-                      onClick={handleToggleAutoApprove}
-                    >
-                      <span className="rook-option-dot" aria-hidden="true" />
-                      <span>Auto-approve</span>
-                    </button>
-                  )}
+                {rookMode === "build" && workspaceTrusted && (
+                  <button
+                    type="button"
+                    aria-pressed={autoApprove}
+                    className={`rook-option-chip is-trust${autoApprove ? " is-active" : ""}`}
+                    title={
+                      autoApprove
+                        ? "Auto-approve active for non-destructive commands. Destructive actions and sensitive files remain protected."
+                        : "Enable auto-approve for non-destructive build commands"
+                    }
+                    disabled={Boolean(runId)}
+                    onClick={handleToggleAutoApprove}
+                  >
+                    <span className="rook-option-dot" aria-hidden="true" />
+                    <span>Auto-approve</span>
+                  </button>
+                )}
 
-                  {(availableThinkingLevels.length === 0 ||
-                    availableThinkingLevels.length > 1 ||
-                    (thinkingLevel && thinkingLevel !== "off")) && (
-                    <button
-                      type="button"
-                      aria-pressed={thinkingLevel !== "off"}
-                      className={`rook-option-chip is-think${thinkingLevel !== "off" ? " is-active" : ""}`}
-                      title={
-                        availableThinkingLevels.length > 1
-                          ? `Thinking depth: ${thinkingLevel}. Click to cycle (${availableThinkingLevels.join(" → ")}).`
-                          : availableThinkingLevels.length === 1 &&
-                              availableThinkingLevels[0] !== "off"
-                            ? `Thinking depth: ${thinkingLevel} (fixed by model)`
-                            : `Thinking depth: ${thinkingLevel}. Click to cycle.`
-                      }
-                      disabled={
-                        Boolean(runId) ||
-                        (availableThinkingLevels.length === 1 &&
-                          availableThinkingLevels[0] !== "off")
-                      }
-                      onClick={cycleThinkingLevel}
+                {(availableThinkingLevels.length === 0 ||
+                  availableThinkingLevels.length > 1 ||
+                  (thinkingLevel && thinkingLevel !== "off")) && (
+                  <button
+                    type="button"
+                    aria-pressed={thinkingLevel !== "off"}
+                    className={`rook-option-chip is-think${thinkingLevel !== "off" ? " is-active" : ""}`}
+                    title={
+                      availableThinkingLevels.length > 1
+                        ? `Thinking depth: ${thinkingLevel}. Click to cycle (${availableThinkingLevels.join(" → ")}).`
+                        : availableThinkingLevels.length === 1 &&
+                            availableThinkingLevels[0] !== "off"
+                          ? `Thinking depth: ${thinkingLevel} (fixed by model)`
+                          : `Thinking depth: ${thinkingLevel}. Click to cycle.`
+                    }
+                    disabled={
+                      Boolean(runId) ||
+                      (availableThinkingLevels.length === 1 &&
+                        availableThinkingLevels[0] !== "off")
+                    }
+                    onClick={cycleThinkingLevel}
+                  >
+                    <span className="rook-option-dot" aria-hidden="true" />
+                    <span>Think:</span>
+                    <span className="rook-option-value">
+                      {thinkingLevel === "medium"
+                        ? "Med"
+                        : thinkingLevel === "xhigh"
+                          ? "X-High"
+                          : thinkingLevel.charAt(0).toUpperCase() +
+                            thinkingLevel.slice(1)}
+                    </span>
+                  </button>
+                )}
+
+                {rookMode === "build" &&
+                  activeProject.isGitRepository &&
+                  onRookBuildTargetChange && (
+                    <div
+                      className="rook-target-toggle"
+                      role="group"
+                      aria-label="Build target"
                     >
-                      <span className="rook-option-dot" aria-hidden="true" />
-                      <span>Think:</span>
-                      <span className="rook-option-value">
-                        {thinkingLevel === "medium"
-                          ? "Med"
-                          : thinkingLevel === "xhigh"
-                            ? "X-High"
-                            : thinkingLevel.charAt(0).toUpperCase() +
-                              thinkingLevel.slice(1)}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        aria-pressed={buildTarget === "direct"}
+                        className={buildTarget === "direct" ? "is-active" : ""}
+                        disabled={rookPending || Boolean(runId) || worktreeBusy}
+                        title="Edit files directly in main workspace"
+                        onClick={() => void onRookBuildTargetChange("direct")}
+                      >
+                        Direct
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={buildTarget === "worktree"}
+                        className={
+                          buildTarget === "worktree" ? "is-active" : ""
+                        }
+                        disabled={rookPending || Boolean(runId) || worktreeBusy}
+                        title="Experiment in an isolated candidate Git worktree"
+                        onClick={() => void onRookBuildTargetChange("worktree")}
+                      >
+                        Worktree
+                      </button>
+                    </div>
                   )}
-                </div>
-              )}
+              </div>
+            )}
 
             <div className="rook-composer-toolbar">
               <div className="rook-composer-controls">
-                {activeWorker ? (
-                  <span className="rook-worker-mode-pill">
-                    Isolated Build ·{" "}
-                    {activeWorker.model?.name ??
-                      currentModel?.name ??
-                      "default model"}
-                  </span>
-                ) : (
-                  <div
-                    className="rook-mode-toggle"
-                    role="group"
-                    aria-label="Rook mode"
+                <div
+                  className="rook-mode-toggle"
+                  role="group"
+                  aria-label="Rook mode"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={rookMode === "ask"}
+                    className={rookMode === "ask" ? "is-active" : ""}
+                    disabled={rookPending || Boolean(runId)}
+                    onClick={() => onRookModeChange("ask")}
                   >
-                    <button
-                      type="button"
-                      aria-pressed={rookMode === "ask"}
-                      className={rookMode === "ask" ? "is-active" : ""}
-                      disabled={rookPending || Boolean(runId)}
-                      onClick={() => onRookModeChange("ask")}
-                    >
-                      Ask
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={rookMode === "build"}
-                      className={rookMode === "build" ? "is-active" : ""}
-                      disabled={rookPending || Boolean(runId)}
-                      onClick={() => onRookModeChange("build")}
-                    >
-                      Build
-                    </button>
-                  </div>
-                )}
+                    Ask
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={rookMode === "build"}
+                    className={rookMode === "build" ? "is-active" : ""}
+                    disabled={rookPending || Boolean(runId)}
+                    onClick={() => onRookModeChange("build")}
+                  >
+                    Build
+                  </button>
+                </div>
 
-                {!activeWorker && providerControlsAvailable && (
+                {providerControlsAvailable && (
                   <>
                     <button
                       className="rook-model-trigger"
@@ -3377,20 +3074,18 @@ export function RookPanel({
               </div>
 
               <div className="rook-composer-actions">
-                {displaySession && displayRunId ? (
+                {session && runId ? (
                   <div className="rook-composer-run-actions">
-                    {displayPrompt.trim() && (
+                    {prompt.trim() && (
                       <>
-                        {!activeWorker && (
-                          <button
-                            type="button"
-                            className="button button-quiet"
-                            title="Send after the current run settles (Enter)"
-                            onClick={() => submitPrompt()}
-                          >
-                            Queue
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          title="Send after the current run settles (Enter)"
+                          onClick={() => submitPrompt()}
+                        >
+                          Queue
+                        </button>
                         <button
                           type="button"
                           className="button button-primary"
@@ -3406,14 +3101,12 @@ export function RookPanel({
                       type="button"
                       aria-label="Stop Rook"
                       title={rookCancelling ? "Cancelling…" : "Stop"}
-                      disabled={!activeWorker && rookCancelling}
+                      disabled={rookCancelling}
                       onClick={() => {
-                        if (!activeWorker) setCancelling(true);
-                        void service
-                          .cancelRookAsk(displaySession, displayRunId)
-                          .catch(() => {
-                            if (!activeWorker) setCancelling(false);
-                          });
+                        setCancelling(true);
+                        void service.cancelRookAsk(session, runId).catch(() => {
+                          setCancelling(false);
+                        });
                       }}
                     >
                       <svg
@@ -3432,19 +3125,16 @@ export function RookPanel({
                     className="rook-send-button"
                     type="submit"
                     aria-label={
-                      activeWorker
-                        ? `Send to Worker ${activeWorker.label}`
-                        : rookMode === "build"
-                          ? "Send to Rook Build"
-                          : "Send to Rook Ask"
+                      rookMode === "build"
+                        ? "Send to Rook Build"
+                        : "Send to Rook Ask"
                     }
-                    title={displayBusy ? "Queue (Enter)" : "Send (Enter)"}
+                    title={rookBusy ? "Queue (Enter)" : "Send (Enter)"}
                     disabled={
-                      (!activeWorker &&
-                        (!session ||
-                          (!currentModel && providerControlsAvailable) ||
-                          !selectedModelAvailable)) ||
-                      !displayPrompt.trim()
+                      !session ||
+                      (!currentModel && providerControlsAvailable) ||
+                      !selectedModelAvailable ||
+                      !prompt.trim()
                     }
                   >
                     <svg
@@ -3472,22 +3162,17 @@ export function RookPanel({
               <span
                 className="rook-sandbox-meta"
                 title={
-                  activeWorker
-                    ? `Isolated Git worktree (${activeWorker.worktreePath})`
-                    : rookMode === "build"
-                      ? sandboxSummary(rookSandbox)
-                      : "Read-only Ask mode"
+                  rookMode === "build"
+                    ? sandboxSummary(rookSandbox)
+                    : "Read-only Ask mode"
                 }
               >
-                {activeWorker
-                  ? "Isolated worktree · applies cleanly to main"
-                  : rookMode === "build"
-                    ? sandboxSummary(rookSandbox)
-                    : "Read-only · cites workspace"}
+                {rookMode === "build"
+                  ? sandboxSummary(rookSandbox)
+                  : "Read-only · cites workspace"}
               </span>
 
-              {!activeWorker &&
-                typeof contextUsage?.percent === "number" &&
+              {typeof contextUsage?.percent === "number" &&
                 Number.isFinite(contextUsage.percent) && (
                   <span
                     className="rook-context-gauge"
@@ -3518,7 +3203,7 @@ export function RookPanel({
         </div>
       </div>
 
-      {displayWorktree && (
+      {activeWorktree && (
         <Dialog.Root
           open={worktreeCompareOpen}
           onOpenChange={(open) => {
@@ -3552,7 +3237,7 @@ export function RookPanel({
                   </span>
                   <Dialog.Title>Review worktree changes</Dialog.Title>
                   <Dialog.Description>
-                    Uncommitted candidate changes · {displayWorktree.branch}
+                    Uncommitted candidate changes · {activeWorktree.branch}
                   </Dialog.Description>
                 </div>
                 <Dialog.Close asChild>
@@ -3568,12 +3253,12 @@ export function RookPanel({
 
               <div className="rook-worktree-compare-summary" aria-live="polite">
                 <span>
-                  <strong>{displayWorktree.snapshot?.files.length ?? 0}</strong>{" "}
-                  files changed
+                  <strong>{worktreeSnapshot?.files.length ?? 0}</strong> files
+                  changed
                 </span>
                 <span className="is-added">
                   +
-                  {displayWorktree.snapshot?.files.reduce(
+                  {worktreeSnapshot?.files.reduce(
                     (total, file) =>
                       total + (file.diff.match(/^\+(?!\+\+)/gm)?.length ?? 0),
                     0,
@@ -3581,26 +3266,19 @@ export function RookPanel({
                 </span>
                 <span className="is-removed">
                   −
-                  {displayWorktree.snapshot?.files.reduce(
+                  {worktreeSnapshot?.files.reduce(
                     (total, file) =>
                       total + (file.diff.match(/^-(?!--)/gm)?.length ?? 0),
                     0,
                   ) ?? 0}
                 </span>
-                {displayWorktree.snapshot &&
-                  displayWorktree.snapshot.conflictCount > 0 && (
-                    <span
-                      className="rook-worktree-overlap-warning"
-                      role="status"
-                    >
-                      {displayWorktree.snapshot.conflictCount} overlapping
-                      workspace{" "}
-                      {displayWorktree.snapshot.conflictCount === 1
-                        ? "file"
-                        : "files"}{" "}
-                      · cannot apply
-                    </span>
-                  )}
+                {worktreeSnapshot && worktreeSnapshot.conflictCount > 0 && (
+                  <span className="rook-worktree-overlap-warning" role="status">
+                    {worktreeSnapshot.conflictCount} overlapping workspace{" "}
+                    {worktreeSnapshot.conflictCount === 1 ? "file" : "files"} ·
+                    cannot apply
+                  </span>
+                )}
               </div>
 
               <div className="rook-worktree-compare-body">
@@ -3609,19 +3287,17 @@ export function RookPanel({
                   role="listbox"
                   aria-label="Worktree changed files"
                 >
-                  {!displayWorktree.snapshot ||
-                  displayWorktree.snapshot.files.length === 0 ? (
+                  {!worktreeSnapshot || worktreeSnapshot.files.length === 0 ? (
                     <div className="rook-worktree-empty">
                       <span aria-hidden="true">⌖</span>
                       <strong>No uncommitted changes</strong>
                       <small>Candidate worktree is clean.</small>
                     </div>
                   ) : (
-                    displayWorktree.snapshot.files.map((file) => {
+                    worktreeSnapshot.files.map((file) => {
                       const active =
                         (selectedComparePath ??
-                          displayWorktree.snapshot?.files[0]?.path) ===
-                        file.path;
+                          worktreeSnapshot.files[0]?.path) === file.path;
                       return (
                         <button
                           key={file.path}
@@ -3657,11 +3333,11 @@ export function RookPanel({
 
                 <div className="rook-worktree-compare-diff">
                   {(() => {
-                    const activeFile = displayWorktree.snapshot?.files.find(
+                    const activeFile = worktreeSnapshot?.files.find(
                       (item) =>
                         item.path ===
                         (selectedComparePath ??
-                          displayWorktree.snapshot?.files[0]?.path),
+                          worktreeSnapshot.files[0]?.path),
                     );
                     if (!activeFile) {
                       return (
@@ -3741,15 +3417,11 @@ export function RookPanel({
                     className="button anime-btn-danger anime-cta-chamfer"
                     disabled={worktreeBusy}
                     onClick={async () => {
-                      if (!activeWorker && !onDiscardWorktree) return;
+                      if (!onDiscardWorktree) return;
                       setWorktreeBusy(true);
                       setWorktreeCompareError(undefined);
                       try {
-                        if (activeWorker) {
-                          await discardWorkerSlot(activeWorker);
-                        } else if (onDiscardWorktree) {
-                          await onDiscardWorktree();
-                        }
+                        await onDiscardWorktree();
                         setWorktreeCompareOpen(false);
                       } catch (failure) {
                         setWorktreeCompareError(
@@ -3771,9 +3443,7 @@ export function RookPanel({
                   <button
                     type="button"
                     className="button button-quiet"
-                    disabled={
-                      worktreeBusy || (!activeWorker && !onDiscardWorktree)
-                    }
+                    disabled={worktreeBusy || !onDiscardWorktree}
                     onClick={() => setDiscardWorktreeConfirm(true)}
                   >
                     Discard candidate
@@ -3783,10 +3453,8 @@ export function RookPanel({
                       <button
                         type="button"
                         className="button button-quiet"
-                        disabled={worktreeBusy || Boolean(displayRunId)}
-                        onClick={() =>
-                          void runTurnVerifyCheck(displayMessages.length)
-                        }
+                        disabled={worktreeBusy || Boolean(runId)}
+                        onClick={() => void runTurnVerifyCheck(messages.length)}
                       >
                         Verify
                       </button>
@@ -3796,21 +3464,17 @@ export function RookPanel({
                       className="button button-primary anime-cta-chamfer"
                       disabled={
                         worktreeBusy ||
-                        Boolean(displayRunId) ||
-                        !displayWorktree.snapshot?.files.length ||
-                        displayWorktree.snapshot.conflictCount > 0 ||
-                        (!activeWorker && !onApplyWorktree)
+                        Boolean(runId) ||
+                        !worktreeSnapshot?.files.length ||
+                        worktreeSnapshot.conflictCount > 0 ||
+                        !onApplyWorktree
                       }
                       onClick={async () => {
-                        if (!activeWorker && !onApplyWorktree) return;
+                        if (!onApplyWorktree) return;
                         setWorktreeBusy(true);
                         setWorktreeCompareError(undefined);
                         try {
-                          if (activeWorker) {
-                            await applyWorkerSlot(activeWorker);
-                          } else if (onApplyWorktree) {
-                            await onApplyWorktree();
-                          }
+                          await onApplyWorktree();
                           setWorktreeCompareOpen(false);
                         } catch (failure) {
                           setWorktreeCompareError(

@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Removed `W1..W4` parallel worktree tabs and restored clean single-session Rook Dock UX (`src/features/rook/RookPanel.tsx`, `src/App.tsx`, `src/features/editor/WorkspaceScreen.tsx`, `src/features/editor/WorkspaceRightPanel.tsx`, `src/services/app-service.ts`, `src/services/contracts.ts`, `src/styles.css`, `src-tauri/src/git_service.rs`, `src-tauri/src/rook_service.rs`, `src-tauri/src/lib.rs`; removed `src/features/rook/WorkerStrip.tsx`, `src/state/worker-store.ts`, `src/state/worker-store.test.ts`):
+  - Removed the `MAIN | W1..W4 | + Worktree` strip, multi-worker store, and Rust worker-cap/reconciliation plumbing to keep the side dock focused on a single session with the existing `Direct | Worktree` Build toggle.
+  - Preserved Phase 1 (structured verification receipts + Dock verification strip), Phase 2 (evidence-backed cross-model AI review + Fix/Guardrail actions), and Phase 3 (built-in `explorer`/`reviewer`/`verifier` subagents + live `[AGENT // name]` rows + Bridge subagents list).
+  - Verified with Prettier, `pnpm build`, `vitest run src/features/rook/rook-markdown.test.ts src/features/review/code-review.test.ts src/features/tools`, `cargo test --locked --lib worktree`, `cargo check --locked`, and `git diff --check`.
+
 - Completed: Unified Rook Dock worktree UX (`src/features/rook/WorkerStrip.tsx`, `src/features/rook/RookPanel.tsx`, `src/styles.css`):
   - Removed the duplicate `Direct | Worktree` toggle from the bottom composer bar so isolated worktrees live strictly in the top strip (`MAIN` + `W1..W4` + `+ Worktree (n/4)`).
   - Kept the strip hidden in Ask mode unless worktrees exist, labeled clean 0-change worktrees as `CLEAN`, and hid `MAIN`-only options (`Ask|Build`, `Plan first`, `Auto-approve`, `Think`, model picker, session dropdown) when a worktree tab is selected so every visible control acts on the active target.

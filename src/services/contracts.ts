@@ -1476,14 +1476,6 @@ export interface WorktreeApplyResult {
   removedWorktree: boolean;
 }
 
-export interface CandidateWorktreeSummary {
-  changeId: string;
-  path: string;
-  branch: string;
-  changedFiles: number;
-  conflictCount: number;
-}
-
 export type WalkthroughChapterId =
   | "foundation"
   | "core"

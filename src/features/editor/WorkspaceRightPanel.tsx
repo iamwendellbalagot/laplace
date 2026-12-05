@@ -51,7 +51,6 @@ export function WorkspaceRightPanel({
   onRookBuildTargetChange,
   onApplyWorktree,
   onDiscardWorktree,
-  onRefreshWorkspace,
 }: {
   service: AppService;
   browserPreview: boolean;
@@ -96,7 +95,6 @@ export function WorkspaceRightPanel({
   ) => Promise<void> | void;
   onApplyWorktree?: () => Promise<void>;
   onDiscardWorktree?: () => Promise<void>;
-  onRefreshWorkspace?: () => void;
 }) {
   return (
     <aside
@@ -172,7 +170,6 @@ export function WorkspaceRightPanel({
           onRookBuildTargetChange={onRookBuildTargetChange}
           onApplyWorktree={onApplyWorktree}
           onDiscardWorktree={onDiscardWorktree}
-          onRefreshWorkspace={onRefreshWorkspace}
         />
       </div>
       <div

@@ -1897,7 +1897,6 @@ pub fn run() {
             git_branches::switch_local_branch,
             git_service::git_diff,
             git_service::create_candidate_worktree,
-            git_service::list_candidate_worktrees,
             git_service::inspect_worktree_experiment,
             git_service::apply_worktree_experiment,
             git_service::discard_worktree_experiment,
@@ -2462,7 +2461,6 @@ mod rook_start_tests {
                 ephemeral_session_dir: None,
                 isolated_review_dir: None,
                 isolated_review: false,
-                is_worktree: false,
                 mode: RookMode::Build,
                 active_run: Arc::clone(&active_run),
                 prompt_requests: Arc::new(Mutex::new(HashMap::new())),
@@ -2474,49 +2472,6 @@ mod rook_start_tests {
         active_run.store(false, Ordering::SeqCst);
         assert!(!processes.has_active_build(&workspace));
         processes.stop("build-1", "op-stop").unwrap();
-    }
-
-    #[test]
-    fn rook_worktree_build_count_tracks_concurrent_workers() {
-        let processes = RookProcesses::default();
-        for idx in 0..rook_service::MAX_WORKTREE_BUILD_WORKERS {
-            let mut child = Command::new("/bin/sh")
-                .args(["-c", "sleep 5"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let stdin = child.stdin.take().unwrap();
-            processes.0.lock().unwrap().insert(
-                format!("wt-{idx}"),
-                Arc::new(Mutex::new(RookProcess {
-                    child,
-                    stdin: Arc::new(Mutex::new(stdin)),
-                    pending: Arc::new(Mutex::new(HashMap::new())),
-                    next_request: Arc::new(AtomicU64::new(1)),
-                    pending_auth_logins: HashSet::new(),
-                    workspace_path: PathBuf::from(format!("/tmp/laplace-wt-{idx}")),
-                    session_storage: false,
-                    ephemeral_session_dir: None,
-                    isolated_review_dir: None,
-                    isolated_review: false,
-                    is_worktree: true,
-                    mode: RookMode::Build,
-                    active_run: Arc::new(AtomicBool::new(false)),
-                    prompt_requests: Arc::new(Mutex::new(HashMap::new())),
-                    stderr_buffer: Arc::new(Mutex::new(Vec::new())),
-                })),
-            );
-        }
-        assert_eq!(
-            processes.worktree_build_count(),
-            rook_service::MAX_WORKTREE_BUILD_WORKERS
-        );
-        for idx in 0..rook_service::MAX_WORKTREE_BUILD_WORKERS {
-            processes.stop(&format!("wt-{idx}"), "op-stop").unwrap();
-        }
-        assert_eq!(processes.worktree_build_count(), 0);
     }
 }
 
