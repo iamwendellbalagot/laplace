@@ -41,6 +41,7 @@ export interface CodeReviewChangeset {
   fileCount: number;
   omittedPaths: string[];
   checksSummary?: string;
+  resolvedLabel?: string;
 }
 
 const MAX_CHECK_EVIDENCE = 8;

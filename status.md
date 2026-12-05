@@ -1,5 +1,12 @@
 # Status
 
+- Completed: Added `/interrogate` fallback to `HEAD` commit plus `/interrogate commit` (`current`) and `/interrogate branch` (`pr`) scopes in Rook Dock (`src/features/review/post-build-interrogation.ts`, `src/features/review/post-build-interrogation.test.ts`, `src/features/review/code-review.ts`, `src/features/review/code-review-runner.ts`, `src/state/rook-store.ts`, `src/features/rook/RookPanel.tsx`, `src/styles.css`):
+  - `/interrogate` interrogates uncommitted working-tree or worktree edits first; when Direct mode has a clean working tree, it automatically falls back to the latest `HEAD` commit.
+  - `/interrogate commit` (alias `current`) targets the latest `HEAD` commit via `listReviewCommits` + `computeCommitCompareRefs` + `listGitRefDiffFiles` / `readGitFileDiffPair`.
+  - `/interrogate branch` (alias `pr`) interrogates all commits on the active branch ahead of `baseBranch` via `getPullRequestContext` + `changesetFromGitDiff`.
+  - Added neutral `[INTERROGATE // NO CHANGES]` status styling (`status: "empty"`) and explicit scope tags (`scopeLabel`) on inline Dock cards; `Re-run ↗` preserves the originating `commit` / `branch` / `working` scope.
+  - Verified with Prettier, `pnpm build` (`tsc --noEmit && vite build`), `pnpm exec vitest run src/features/review/post-build-interrogation.test.ts src/features/review/code-review.test.ts src/features/rook/rook-markdown.test.ts` (23 passed), and `git diff --check`.
+
 - Completed: Polished Rook Dock inline interrogation card layout and removed duplicate `/interrogate` chrome ([RookPanel.tsx](src/features/rook/RookPanel.tsx), [styles.css](src/styles.css)):
   - Stacked `.rook-auto-review-strip` vertically (`.rook-auto-review-toggle` header row with right-aligned `▸ N finding(s)` chevron, full-width `.rook-auto-review-summary` paragraph, and separated `.rook-auto-review-actions` footer) so summaries no longer squeeze into a narrow column next to a vertically centered badge.
   - Removed the redundant `Adversarial interrogation · …` text and duplicate `Open Review ↗` button on `/interrogate` turns (`!message.autoReview`).

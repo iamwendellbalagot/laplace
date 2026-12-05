@@ -183,7 +183,10 @@ export async function runCodeReview(options: {
       if (!isCurrent()) return null;
     }
 
-    const prompt = buildCodeReviewPrompt(label, changeset);
+    const prompt = buildCodeReviewPrompt(
+      changeset.resolvedLabel ?? label,
+      changeset,
+    );
     update({ status: "running" });
     const reply = await new Promise<string>((resolve, reject) => {
       let buffer = "";

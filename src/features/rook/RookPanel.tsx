@@ -220,7 +220,15 @@ const ROOK_COMMANDS = [
   },
   {
     command: "/interrogate",
-    description: "Run adversarial evidence-only interrogation now",
+    description: "Interrogate uncommitted changes (or HEAD if clean)",
+  },
+  {
+    command: "/interrogate commit",
+    description: "Interrogate latest HEAD commit",
+  },
+  {
+    command: "/interrogate branch",
+    description: "Interrogate all commits ahead of base branch",
   },
   {
     command: "/compact",
@@ -243,7 +251,8 @@ type RookCommand =
   | { name: "compact"; instructions?: string }
   | { name: "undo"; confirm: boolean }
   | { name: "undo-usage" }
-  | { name: "interrogate" }
+  | { name: "interrogate"; target: "working" | "commit" | "branch" }
+  | { name: "interrogate-usage" }
   | { name: "playbook"; playbook: string; task: string; usage?: string };
 
 function parseRookCommand(text: string): RookCommand | null {
@@ -256,7 +265,17 @@ function parseRookCommand(text: string): RookCommand | null {
   const args = (match[2] ?? "").trim();
   if (cmd === "compact")
     return { name: "compact", instructions: args || undefined };
-  if (cmd === "interrogate") return { name: "interrogate" };
+  if (cmd === "interrogate") {
+    const normalized = args.toLowerCase();
+    if (!normalized) return { name: "interrogate", target: "working" };
+    if (normalized === "commit" || normalized === "current") {
+      return { name: "interrogate", target: "commit" };
+    }
+    if (normalized === "branch" || normalized === "pr") {
+      return { name: "interrogate", target: "branch" };
+    }
+    return { name: "interrogate-usage" };
+  }
   if (cmd === "bug" || cmd === "feature" || cmd === "refactor") {
     return {
       name: "playbook",
@@ -816,8 +835,14 @@ export function RookPanel({
         setError("Choose an available model before running interrogation.");
         return;
       }
-      const manualKey = `manual-interrogate-${Date.now()}`;
       const worktree = buildTarget === "worktree" ? activeWorktree : null;
+      if (worktree && command.target !== "working") {
+        setError(
+          "Switch build target to Direct to interrogate commits or branches; use /interrogate for worktree edits.",
+        );
+        return;
+      }
+      const manualKey = `manual-interrogate-${Date.now()}`;
       shouldAutoScrollRef.current = true;
       setShowJumpToLatest(false);
       setMessages((items) => [
@@ -836,6 +861,7 @@ export function RookPanel({
         rookSession: session,
         messageRunId: manualKey,
         worktree,
+        targetMode: command.target,
         manual: true,
       });
       return;
@@ -919,6 +945,10 @@ export function RookPanel({
     if (command) {
       if (command.name === "undo-usage") {
         setError("Usage: /undo [confirm]");
+        return;
+      }
+      if (command.name === "interrogate-usage") {
+        setError("Usage: /interrogate [commit|current|branch]");
         return;
       }
       if (command.name === "playbook") {
@@ -2034,30 +2064,41 @@ export function RookPanel({
                         ) ?? [];
                       const tone = busyReview
                         ? "is-running"
-                        : ar.status === "error"
-                          ? "is-error"
-                          : result?.verdict === "good_to_go"
-                            ? "is-clear"
-                            : result?.verdict === "ship_with_caution"
-                              ? "is-caution"
-                              : "is-fix";
+                        : ar.status === "empty"
+                          ? "is-empty"
+                          : ar.status === "error"
+                            ? "is-error"
+                            : result?.verdict === "good_to_go"
+                              ? "is-clear"
+                              : result?.verdict === "ship_with_caution"
+                                ? "is-caution"
+                                : "is-fix";
                       const badgeText = busyReview
                         ? ar.status === "collecting"
                           ? "[INTERROGATE // collecting…]"
                           : "[INTERROGATE // adversarial check…]"
-                        : ar.status === "error"
-                          ? "[INTERROGATE // ERROR]"
-                          : result?.verdict === "good_to_go"
-                            ? "[INTERROGATE // CLEAR]"
-                            : result?.verdict === "ship_with_caution"
-                              ? `[INTERROGATE // CAUTION · ${result.defects.length} risk${result.defects.length === 1 ? "" : "s"}]`
-                              : `[INTERROGATE // FIX · ${mustFix.length || result?.defects.length || 0} root cause${(mustFix.length || result?.defects.length || 0) === 1 ? "" : "s"}]`;
+                        : ar.status === "empty"
+                          ? "[INTERROGATE // NO CHANGES]"
+                          : ar.status === "error"
+                            ? "[INTERROGATE // ERROR]"
+                            : result?.verdict === "good_to_go"
+                              ? "[INTERROGATE // CLEAR]"
+                              : result?.verdict === "ship_with_caution"
+                                ? `[INTERROGATE // CAUTION · ${result.defects.length} risk${result.defects.length === 1 ? "" : "s"}]`
+                                : `[INTERROGATE // FIX · ${mustFix.length || result?.defects.length || 0} root cause${(mustFix.length || result?.defects.length || 0) === 1 ? "" : "s"}]`;
+                      const targetMode = ar.scopeKey.startsWith(
+                        "interrogate:commit:",
+                      )
+                        ? ("commit" as const)
+                        : ar.scopeKey.startsWith("interrogate:branch:")
+                          ? ("branch" as const)
+                          : ("working" as const);
+                      const scopeTag = ar.scopeLabel ?? "";
                       const summaryText = busyReview
-                        ? "Running adversarial evidence-only review…"
-                        : ar.status === "error"
+                        ? `Running adversarial evidence-only review${scopeTag ? ` (${scopeTag})` : ""}…`
+                        : ar.status === "empty" || ar.status === "error"
                           ? (ar.error ?? "Interrogation failed.")
-                          : result?.summary ||
-                            `${result?.fileCount ?? 0} files inspected`;
+                          : `${scopeTag ? `[${scopeTag}] ` : ""}${result?.summary || `${result?.fileCount ?? 0} files inspected`}`;
                       const countTag =
                         result && result.defects.length > 0
                           ? `${expanded ? "▾ Hide" : `▸ ${result.defects.length} finding${result.defects.length === 1 ? "" : "s"}`}`
@@ -2116,9 +2157,10 @@ export function RookPanel({
                                     sendOrStagePrompt(
                                       `Fix ${mustFix.length} blocking interrogation defect${mustFix.length === 1 ? "" : "s"}`,
                                       buildFixDefectsPrompt(
-                                        ar.scopeKey.startsWith("worktree:")
-                                          ? `Worktree (${activeWorktree?.branch ?? "candidate"})`
-                                          : "Latest Rook Build",
+                                        ar.scopeLabel ??
+                                          (ar.scopeKey.startsWith("worktree:")
+                                            ? `Worktree (${activeWorktree?.branch ?? "candidate"})`
+                                            : "Latest Rook Build"),
                                         mustFix,
                                       ),
                                     )
@@ -2144,6 +2186,7 @@ export function RookPanel({
                                         buildTarget === "worktree"
                                           ? activeWorktree
                                           : null,
+                                      targetMode,
                                       manual: true,
                                     })
                                   }

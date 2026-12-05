@@ -15,7 +15,8 @@ import type { CodeReviewResult } from "../features/review/code-review";
 
 export type RookMessageAutoReview = {
   scopeKey: string;
-  status: "collecting" | "running" | "ready" | "error";
+  scopeLabel?: string;
+  status: "collecting" | "running" | "ready" | "empty" | "error";
   result: CodeReviewResult | null;
   error: string | null;
   autoFixAttempt: number;

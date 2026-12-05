@@ -1956,6 +1956,9 @@ kbd,
 .rook-auto-review-strip.is-error {
   border-color: color-mix(in srgb, var(--red) 55%, var(--border));
 }
+.rook-auto-review-strip.is-empty {
+  border-color: var(--border);
+}
 .rook-auto-review-toggle {
   display: flex;
   width: 100%;
@@ -2012,6 +2015,9 @@ kbd,
 .rook-auto-review-badge.is-fix,
 .rook-auto-review-badge.is-error {
   color: var(--red);
+}
+.rook-auto-review-badge.is-empty {
+  color: var(--muted);
 }
 .rook-auto-review-defects {
   margin: 0;
