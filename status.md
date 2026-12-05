@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Unified Rook Dock worktree UX (`src/features/rook/WorkerStrip.tsx`, `src/features/rook/RookPanel.tsx`, `src/styles.css`):
+  - Removed the duplicate `Direct | Worktree` toggle from the bottom composer bar so isolated worktrees live strictly in the top strip (`MAIN` + `W1..W4` + `+ Worktree (n/4)`).
+  - Kept the strip hidden in Ask mode unless worktrees exist, labeled clean 0-change worktrees as `CLEAN`, and hid `MAIN`-only options (`Ask|Build`, `Plan first`, `Auto-approve`, `Think`, model picker, session dropdown) when a worktree tab is selected so every visible control acts on the active target.
+  - Verified with Prettier, `pnpm build`, `vitest run src/state/worker-store.test.ts src/features/rook/rook-markdown.test.ts`, and `git diff --check`.
+
 - Completed: 4-phase Rook & Laplace reliability, closed-loop review, subagent visibility, and bounded parallel worktree workers:
   - **Phase 1 — Verification gate & structured receipts** (`src/services/contracts.ts`, `src/state/rook-store.ts`, `src/features/rook/rook-markdown.ts`, `src/features/rook/rook-markdown.test.ts`, `src/App.tsx`, `src/features/rook/RookPanel.tsx`, `src/styles.css`; Rook side in `../rook`): parses `task_receipt.summary` (`verified | stale | failed | blocked | unverified | no_edits`) without re-opening `runId` after settle, and renders a 1-line expandable verification badge in the Rook Dock with quick `Run <recipe> ↗` and `Delta ↗` actions.
   - **Phase 2 — Closed-loop cross-model AI review & guardrail promotion** (`src/features/review/code-review.ts`, `src/features/review/code-review-runner.ts`, `src/features/review/CodeReviewDialog.tsx`, `src/features/review/WorkspaceReviewScreen.tsx`, `src/features/review/PullRequestComposer.tsx`, `src/features/review/review.css`, `src/features/review/code-review.test.ts`, `src/App.tsx`, `src-tauri/src/lib.rs`): injects latest `ExecutionRecord` check evidence into Delta & PR AI Review prompts, adds a persistent `reviewModel` selector in `UiPreferences`, and adds one-click **Fix Must-Fix in Rook →** / per-defect **Fix ↗** and **Guardrail ↗** (`recipe | permission | skill`) handoffs into Rook Build.

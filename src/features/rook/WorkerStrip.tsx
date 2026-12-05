@@ -26,7 +26,7 @@ function workerStatusTag(worker: WorktreeWorkerSlot): {
   if (worker.snapshot && worker.snapshot.files.length > 0) {
     return { label: `${worker.snapshot.files.length}Δ`, tone: "is-idle" };
   }
-  return { label: "IDLE", tone: "is-idle" };
+  return { label: "CLEAN", tone: "is-idle" };
 }
 
 export function WorkerStrip({
@@ -58,9 +58,10 @@ export function WorkerStrip({
         <button
           type="button"
           className={`rook-worker-tab${activeWorkerId === null ? " is-selected" : ""}`}
+          title="Main workspace checkout"
           onClick={() => onSelectWorker(null)}
         >
-          <span>PRIMARY</span>
+          <span>MAIN</span>
         </button>
         {workers.map((worker) => {
           const tag = workerStatusTag(worker);
@@ -87,14 +88,14 @@ export function WorkerStrip({
             !canSpawn
               ? "Requires a trusted Git repository"
               : atCap
-                ? `Maximum ${MAX_WORKTREE_WORKERS} concurrent worktree workers reached`
-                : "Spawn an isolated Git worktree worker"
+                ? `Maximum ${MAX_WORKTREE_WORKERS} concurrent worktrees reached`
+                : "Create an isolated Git worktree for parallel Build"
           }
           onClick={() => setComposerOpen((open) => !open)}
         >
           {spawning
             ? "Preparing…"
-            : `+ Worker (${workers.length}/${MAX_WORKTREE_WORKERS})`}
+            : `+ Worktree (${workers.length}/${MAX_WORKTREE_WORKERS})`}
         </button>
       </div>
       {composerOpen && (
@@ -111,7 +112,7 @@ export function WorkerStrip({
           <input
             type="text"
             value={taskDraft}
-            placeholder="Optional initial task for isolated worktree worker…"
+            placeholder="Task for new isolated worktree (optional)…"
             onChange={(event) => setTaskDraft(event.target.value)}
             autoFocus
           />

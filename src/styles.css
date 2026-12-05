@@ -1890,6 +1890,20 @@ kbd,
   color: var(--text);
   font: 11px/1.4 var(--mono);
 }
+.rook-worker-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font: 10.5px/1.4 var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
 .rook-response-stats {
   margin: 6px 0 0;
   color: var(--dim);

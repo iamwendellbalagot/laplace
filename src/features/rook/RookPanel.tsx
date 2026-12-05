@@ -237,7 +237,7 @@ export function RookPanel({
   onOpenReview,
   onOpenVerify: _onOpenVerify,
   onToggleExpand,
-  onRookBuildTargetChange,
+  onRookBuildTargetChange: _onRookBuildTargetChange,
   onApplyWorktree,
   onDiscardWorktree,
   onRefreshWorkspace,
@@ -1378,6 +1378,12 @@ export function RookPanel({
                     : `${activeProject.name} · Read-only · won’t edit files`}
                 </p>
               </>
+            ) : activeWorker ? (
+              <div className="rook-docked-controls">
+                <span className="rook-worker-mode-pill">
+                  {activeWorker.label} · {activeWorker.branch}
+                </span>
+              </div>
             ) : (
               <div className="rook-docked-controls">
                 {sessionStorage && (
@@ -1423,13 +1429,17 @@ export function RookPanel({
           </div>
 
           <div className="rook-docked-topbar-right">
-            {variant === "docked" && rookMode === "build" && (
+            {variant === "docked" && (activeWorker || rookMode === "build") && (
               <span
                 className="rook-build-badge"
-                title={sandboxSummary(rookSandbox)}
+                title={
+                  activeWorker
+                    ? `Isolated worktree (${activeWorker.branch})`
+                    : sandboxSummary(rookSandbox)
+                }
               >
                 <span className="rook-build-badge-dot" aria-hidden="true" />
-                Build
+                {activeWorker ? "Worktree" : "Build"}
               </span>
             )}
             {onToggleExpand && (
@@ -1454,16 +1464,18 @@ export function RookPanel({
           </div>
         </header>
 
-        {activeProject.isGitRepository && !browserPreview && (
-          <WorkerStrip
-            workers={workers}
-            activeWorkerId={activeWorker?.id ?? null}
-            canSpawn={workspaceTrusted}
-            spawning={workerSpawning}
-            onSelectWorker={setActiveWorkerId}
-            onSpawnWorker={spawnWorktreeWorker}
-          />
-        )}
+        {activeProject.isGitRepository &&
+          !browserPreview &&
+          (rookMode === "build" || workers.length > 0) && (
+            <WorkerStrip
+              workers={workers}
+              activeWorkerId={activeWorker?.id ?? null}
+              canSpawn={workspaceTrusted}
+              spawning={workerSpawning}
+              onSelectWorker={setActiveWorkerId}
+              onSpawnWorker={spawnWorktreeWorker}
+            />
+          )}
 
         {!activeWorker && rookPending && !session && (
           <p className="rook-status-note" role="status">
@@ -2214,13 +2226,13 @@ export function RookPanel({
               </div>
             )}
 
-            {rookCancelling && (
+            {!activeWorker && rookCancelling && (
               <div className="rook-steering-status" role="status">
                 <span>Cancelling current run…</span>
               </div>
             )}
 
-            {compacting && (
+            {!activeWorker && compacting && (
               <div
                 className="rook-steering-status rook-compacting"
                 role="status"
@@ -2233,7 +2245,7 @@ export function RookPanel({
               </div>
             )}
 
-            {queuedPrompts.length > 0 && (
+            {!activeWorker && queuedPrompts.length > 0 && (
               <div className="rook-queue-tray" aria-label="Queued prompts">
                 <div className="rook-queue-head">
                   <span>
@@ -2397,151 +2409,130 @@ export function RookPanel({
                 }}
                 maxLength={64000}
                 placeholder={
-                  rookBusy
-                    ? "Queue next prompt… (Enter)"
-                    : rookMode === "build"
-                      ? "Describe changes to build… (⌘L)"
-                      : "Ask about this codebase… (⌘L)"
+                  activeWorker
+                    ? `Describe changes for ${activeWorker.label} (${activeWorker.branch})…`
+                    : rookBusy
+                      ? "Queue next prompt… (Enter)"
+                      : rookMode === "build"
+                        ? "Describe changes to build… (⌘L)"
+                        : "Ask about this codebase… (⌘L)"
                 }
               />
             </div>
 
-            {(rookMode === "build" || Boolean(thinkingLevel)) && (
-              <div
-                className="rook-composer-options"
-                role="toolbar"
-                aria-label="Session execution options"
-              >
-                {rookMode === "build" && (
-                  <button
-                    type="button"
-                    aria-pressed={planFirst}
-                    className={`rook-option-chip${planFirst ? " is-active" : ""}`}
-                    title="Inspect and present a plan before editing files"
-                    disabled={Boolean(runId)}
-                    onClick={() => setPlanFirst(!planFirst)}
-                  >
-                    <span className="rook-option-dot" aria-hidden="true" />
-                    <span>Plan first</span>
-                  </button>
-                )}
-
-                {rookMode === "build" && workspaceTrusted && (
-                  <button
-                    type="button"
-                    aria-pressed={autoApprove}
-                    className={`rook-option-chip is-trust${autoApprove ? " is-active" : ""}`}
-                    title={
-                      autoApprove
-                        ? "Auto-approve active for non-destructive commands. Destructive actions and sensitive files remain protected."
-                        : "Enable auto-approve for non-destructive build commands"
-                    }
-                    disabled={Boolean(runId)}
-                    onClick={handleToggleAutoApprove}
-                  >
-                    <span className="rook-option-dot" aria-hidden="true" />
-                    <span>Auto-approve</span>
-                  </button>
-                )}
-
-                {(availableThinkingLevels.length === 0 ||
-                  availableThinkingLevels.length > 1 ||
-                  (thinkingLevel && thinkingLevel !== "off")) && (
-                  <button
-                    type="button"
-                    aria-pressed={thinkingLevel !== "off"}
-                    className={`rook-option-chip is-think${thinkingLevel !== "off" ? " is-active" : ""}`}
-                    title={
-                      availableThinkingLevels.length > 1
-                        ? `Thinking depth: ${thinkingLevel}. Click to cycle (${availableThinkingLevels.join(" → ")}).`
-                        : availableThinkingLevels.length === 1 &&
-                            availableThinkingLevels[0] !== "off"
-                          ? `Thinking depth: ${thinkingLevel} (fixed by model)`
-                          : `Thinking depth: ${thinkingLevel}. Click to cycle.`
-                    }
-                    disabled={
-                      Boolean(runId) ||
-                      (availableThinkingLevels.length === 1 &&
-                        availableThinkingLevels[0] !== "off")
-                    }
-                    onClick={cycleThinkingLevel}
-                  >
-                    <span className="rook-option-dot" aria-hidden="true" />
-                    <span>Think:</span>
-                    <span className="rook-option-value">
-                      {thinkingLevel === "medium"
-                        ? "Med"
-                        : thinkingLevel === "xhigh"
-                          ? "X-High"
-                          : thinkingLevel.charAt(0).toUpperCase() +
-                            thinkingLevel.slice(1)}
-                    </span>
-                  </button>
-                )}
-
-                {rookMode === "build" &&
-                  activeProject.isGitRepository &&
-                  onRookBuildTargetChange && (
-                    <div
-                      className="rook-target-toggle"
-                      role="group"
-                      aria-label="Build target"
+            {!activeWorker &&
+              (rookMode === "build" || Boolean(thinkingLevel)) && (
+                <div
+                  className="rook-composer-options"
+                  role="toolbar"
+                  aria-label="Session execution options"
+                >
+                  {rookMode === "build" && (
+                    <button
+                      type="button"
+                      aria-pressed={planFirst}
+                      className={`rook-option-chip${planFirst ? " is-active" : ""}`}
+                      title="Inspect and present a plan before editing files"
+                      disabled={Boolean(runId)}
+                      onClick={() => setPlanFirst(!planFirst)}
                     >
-                      <button
-                        type="button"
-                        aria-pressed={buildTarget === "direct"}
-                        className={buildTarget === "direct" ? "is-active" : ""}
-                        disabled={rookPending || Boolean(runId) || worktreeBusy}
-                        title="Edit files directly in main workspace"
-                        onClick={() => void onRookBuildTargetChange("direct")}
-                      >
-                        Direct
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={buildTarget === "worktree"}
-                        className={
-                          buildTarget === "worktree" ? "is-active" : ""
-                        }
-                        disabled={rookPending || Boolean(runId) || worktreeBusy}
-                        title="Experiment in an isolated candidate Git worktree"
-                        onClick={() => void onRookBuildTargetChange("worktree")}
-                      >
-                        Worktree
-                      </button>
-                    </div>
+                      <span className="rook-option-dot" aria-hidden="true" />
+                      <span>Plan first</span>
+                    </button>
                   )}
-              </div>
-            )}
+
+                  {rookMode === "build" && workspaceTrusted && (
+                    <button
+                      type="button"
+                      aria-pressed={autoApprove}
+                      className={`rook-option-chip is-trust${autoApprove ? " is-active" : ""}`}
+                      title={
+                        autoApprove
+                          ? "Auto-approve active for non-destructive commands. Destructive actions and sensitive files remain protected."
+                          : "Enable auto-approve for non-destructive build commands"
+                      }
+                      disabled={Boolean(runId)}
+                      onClick={handleToggleAutoApprove}
+                    >
+                      <span className="rook-option-dot" aria-hidden="true" />
+                      <span>Auto-approve</span>
+                    </button>
+                  )}
+
+                  {(availableThinkingLevels.length === 0 ||
+                    availableThinkingLevels.length > 1 ||
+                    (thinkingLevel && thinkingLevel !== "off")) && (
+                    <button
+                      type="button"
+                      aria-pressed={thinkingLevel !== "off"}
+                      className={`rook-option-chip is-think${thinkingLevel !== "off" ? " is-active" : ""}`}
+                      title={
+                        availableThinkingLevels.length > 1
+                          ? `Thinking depth: ${thinkingLevel}. Click to cycle (${availableThinkingLevels.join(" → ")}).`
+                          : availableThinkingLevels.length === 1 &&
+                              availableThinkingLevels[0] !== "off"
+                            ? `Thinking depth: ${thinkingLevel} (fixed by model)`
+                            : `Thinking depth: ${thinkingLevel}. Click to cycle.`
+                      }
+                      disabled={
+                        Boolean(runId) ||
+                        (availableThinkingLevels.length === 1 &&
+                          availableThinkingLevels[0] !== "off")
+                      }
+                      onClick={cycleThinkingLevel}
+                    >
+                      <span className="rook-option-dot" aria-hidden="true" />
+                      <span>Think:</span>
+                      <span className="rook-option-value">
+                        {thinkingLevel === "medium"
+                          ? "Med"
+                          : thinkingLevel === "xhigh"
+                            ? "X-High"
+                            : thinkingLevel.charAt(0).toUpperCase() +
+                              thinkingLevel.slice(1)}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
 
             <div className="rook-composer-toolbar">
               <div className="rook-composer-controls">
-                <div
-                  className="rook-mode-toggle"
-                  role="group"
-                  aria-label="Rook mode"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={rookMode === "ask"}
-                    className={rookMode === "ask" ? "is-active" : ""}
-                    disabled={rookPending || Boolean(runId)}
-                    onClick={() => onRookModeChange("ask")}
+                {activeWorker ? (
+                  <span className="rook-worker-mode-pill">
+                    Isolated Build ·{" "}
+                    {activeWorker.model?.name ??
+                      currentModel?.name ??
+                      "default model"}
+                  </span>
+                ) : (
+                  <div
+                    className="rook-mode-toggle"
+                    role="group"
+                    aria-label="Rook mode"
                   >
-                    Ask
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={rookMode === "build"}
-                    className={rookMode === "build" ? "is-active" : ""}
-                    disabled={rookPending || Boolean(runId)}
-                    onClick={() => onRookModeChange("build")}
-                  >
-                    Build
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      aria-pressed={rookMode === "ask"}
+                      className={rookMode === "ask" ? "is-active" : ""}
+                      disabled={rookPending || Boolean(runId)}
+                      onClick={() => onRookModeChange("ask")}
+                    >
+                      Ask
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={rookMode === "build"}
+                      className={rookMode === "build" ? "is-active" : ""}
+                      disabled={rookPending || Boolean(runId)}
+                      onClick={() => onRookModeChange("build")}
+                    >
+                      Build
+                    </button>
+                  </div>
+                )}
 
-                {providerControlsAvailable && (
+                {!activeWorker && providerControlsAvailable && (
                   <>
                     <button
                       className="rook-model-trigger"
@@ -3481,17 +3472,22 @@ export function RookPanel({
               <span
                 className="rook-sandbox-meta"
                 title={
-                  rookMode === "build"
-                    ? sandboxSummary(rookSandbox)
-                    : "Read-only Ask mode"
+                  activeWorker
+                    ? `Isolated Git worktree (${activeWorker.worktreePath})`
+                    : rookMode === "build"
+                      ? sandboxSummary(rookSandbox)
+                      : "Read-only Ask mode"
                 }
               >
-                {rookMode === "build"
-                  ? sandboxSummary(rookSandbox)
-                  : "Read-only · cites workspace"}
+                {activeWorker
+                  ? "Isolated worktree · applies cleanly to main"
+                  : rookMode === "build"
+                    ? sandboxSummary(rookSandbox)
+                    : "Read-only · cites workspace"}
               </span>
 
-              {typeof contextUsage?.percent === "number" &&
+              {!activeWorker &&
+                typeof contextUsage?.percent === "number" &&
                 Number.isFinite(contextUsage.percent) && (
                   <span
                     className="rook-context-gauge"
