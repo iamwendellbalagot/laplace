@@ -825,9 +825,7 @@ export function RookPanel({
         { role: "user", text },
         {
           role: "assistant",
-          text: worktree
-            ? `Adversarial interrogation · Worktree (${worktree.branch ?? "candidate"}).`
-            : "Adversarial interrogation · current workspace changes.",
+          text: "",
           mode: rookMode,
           runId: manualKey,
         },
@@ -1652,6 +1650,7 @@ export function RookPanel({
                 message.role === "assistant" &&
                 !message.text &&
                 !message.tools?.length &&
+                !message.autoReview &&
                 message.runId !== runId
               )
                 return null;
@@ -1839,6 +1838,7 @@ export function RookPanel({
                     message.text &&
                     onOpenReview &&
                     activeProject.isGitRepository &&
+                    !message.autoReview &&
                     touchedFiles.length === 0 && (
                       <div className="rook-message-actions">
                         <button
@@ -2052,38 +2052,47 @@ export function RookPanel({
                             : result?.verdict === "ship_with_caution"
                               ? `[INTERROGATE // CAUTION · ${result.defects.length} risk${result.defects.length === 1 ? "" : "s"}]`
                               : `[INTERROGATE // FIX · ${mustFix.length || result?.defects.length || 0} root cause${(mustFix.length || result?.defects.length || 0) === 1 ? "" : "s"}]`;
-                      const metaText = busyReview
-                        ? "evidence-only review"
+                      const summaryText = busyReview
+                        ? "Running adversarial evidence-only review…"
                         : ar.status === "error"
                           ? (ar.error ?? "Interrogation failed.")
                           : result?.summary ||
                             `${result?.fileCount ?? 0} files inspected`;
+                      const countTag =
+                        result && result.defects.length > 0
+                          ? `${expanded ? "▾ Hide" : `▸ ${result.defects.length} finding${result.defects.length === 1 ? "" : "s"}`}`
+                          : result
+                            ? expanded
+                              ? "▾ Hide"
+                              : "▸ Details"
+                            : "";
                       return (
                         <div className={`rook-auto-review-strip ${tone}`}>
-                          <div className="rook-receipt-row">
-                            <button
-                              type="button"
-                              className="rook-receipt-toggle"
-                              aria-expanded={expanded}
-                              disabled={busyReview && !result}
-                              onClick={() =>
-                                setExpandedAutoReviews((prev) => ({
-                                  ...prev,
-                                  [index]: !prev[index],
-                                }))
-                              }
-                            >
-                              <span
-                                className={`rook-auto-review-badge ${tone}`}
-                              >
-                                {badgeText}
-                              </span>
-                              <span className="rook-receipt-meta">
-                                {ar.autoFixAttempt > 0 && "1× fixed · "}
-                                {metaText}
-                              </span>
-                            </button>
-                            <div className="rook-receipt-actions">
+                          <button
+                            type="button"
+                            className="rook-auto-review-toggle"
+                            aria-expanded={expanded}
+                            disabled={busyReview && !result}
+                            onClick={() =>
+                              setExpandedAutoReviews((prev) => ({
+                                ...prev,
+                                [index]: !prev[index],
+                              }))
+                            }
+                          >
+                            <span className={`rook-auto-review-badge ${tone}`}>
+                              {badgeText}
+                            </span>
+                            <span className="rook-auto-review-chevron">
+                              {ar.autoFixAttempt > 0 && "1× fixed · "}
+                              {countTag}
+                            </span>
+                          </button>
+                          <p className="rook-auto-review-summary">
+                            {summaryText}
+                          </p>
+                          {(busyReview || mustFix.length > 0 || session) && (
+                            <div className="rook-auto-review-actions">
                               {busyReview && (
                                 <button
                                   type="button"
@@ -2145,7 +2154,7 @@ export function RookPanel({
                                 </button>
                               )}
                             </div>
-                          </div>
+                          )}
                           {expanded && result && (
                             <div className="rook-receipt-details">
                               {result.defects.length === 0 ? (

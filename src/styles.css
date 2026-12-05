@@ -1842,8 +1842,10 @@ kbd,
 }
 .rook-receipt-toggle {
   display: inline-flex;
-  align-items: center;
-  gap: 7px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  min-width: 0;
   padding: 0;
   border: 0;
   background: transparent;
@@ -1931,8 +1933,11 @@ kbd,
   font-size: 10.5px;
 }
 .rook-auto-review-strip {
-  margin: 4px 0 2px;
-  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 2px;
+  padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface-raised);
@@ -1951,10 +1956,49 @@ kbd,
 .rook-auto-review-strip.is-error {
   border-color: color-mix(in srgb, var(--red) 55%, var(--border));
 }
+.rook-auto-review-toggle {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.rook-auto-review-toggle:disabled {
+  cursor: default;
+}
 .rook-auto-review-badge {
   font-weight: 600;
   letter-spacing: 0.04em;
+}
+.rook-auto-review-chevron {
+  color: var(--muted);
+  font: 10px/1 var(--mono);
   white-space: nowrap;
+}
+.rook-auto-review-summary {
+  margin: 0;
+  font: 11.5px/1.45 var(--sans);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.rook-auto-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+.rook-auto-review-actions .button {
+  min-height: 20px;
+  padding: 1px 6px;
+  font-size: 10.5px;
 }
 .rook-auto-review-badge.is-running {
   color: var(--cyan);
