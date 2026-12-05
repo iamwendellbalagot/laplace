@@ -11,6 +11,15 @@ import type {
   WorktreeExperimentSnapshot,
   WorktreeRecord,
 } from "../services/contracts";
+import type { CodeReviewResult } from "../features/review/code-review";
+
+export type RookMessageAutoReview = {
+  scopeKey: string;
+  status: "collecting" | "running" | "ready" | "error";
+  result: CodeReviewResult | null;
+  error: string | null;
+  autoFixAttempt: number;
+};
 
 export type RookChatTool = {
   id: string;
@@ -65,6 +74,7 @@ export type RookChatMessage = {
   planOriginalContext?: string;
   stats?: RookResponseStats;
   receipt?: RookTaskReceiptSummary;
+  autoReview?: RookMessageAutoReview;
 };
 
 export type PendingPlanTurn = {
@@ -154,6 +164,7 @@ interface RookStoreState {
   todos: RookTodoItem[];
   modelPickerRequestNonce: number;
   rookRestartRequestNonce: number;
+  autoFixNextAttempt: number;
 
   setSession: (session?: string) => void;
   setMode: (mode: RookMode) => void;
@@ -228,6 +239,7 @@ interface RookStoreState {
   setTodos: (todos: RookTodoItem[]) => void;
   requestOpenModelPicker: () => void;
   requestRookRestart: () => void;
+  setAutoFixNextAttempt: (attempt: number) => void;
   resetForProjectSwitch: (draft: string) => void;
 }
 
@@ -264,6 +276,7 @@ export const useRookStore = create<RookStoreState>((set) => ({
   todos: [],
   modelPickerRequestNonce: 0,
   rookRestartRequestNonce: 0,
+  autoFixNextAttempt: 0,
 
   setSession: (session) => set({ session }),
   setMode: (mode) => set({ mode }),
@@ -350,6 +363,7 @@ export const useRookStore = create<RookStoreState>((set) => ({
     set((state) => ({
       rookRestartRequestNonce: state.rookRestartRequestNonce + 1,
     })),
+  setAutoFixNextAttempt: (autoFixNextAttempt) => set({ autoFixNextAttempt }),
   resetForProjectSwitch: (draft) =>
     set({
       session: undefined,
@@ -385,5 +399,6 @@ export const useRookStore = create<RookStoreState>((set) => ({
       worktreeSnapshot: null,
       securityBatch: null,
       qualityBatch: null,
+      autoFixNextAttempt: 0,
     }),
 }));

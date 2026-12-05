@@ -8,9 +8,25 @@ import type {
   RookModel,
   RookSandboxStatus,
   RookSessionSummary,
+  UiPreferences,
 } from "../../services/contracts";
+import { useAppStore } from "../../state/app-store";
 import { useRookStore, type RookChatTool } from "../../state/rook-store";
 import { useWorkspaceStore } from "../../state/workspace-store";
+import {
+  buildFixDefectsPrompt,
+  buildGuardrailPrompt,
+  buildReceiptGuardrailPrompt,
+  GUARDRAIL_TARGETS,
+  type CodeReviewDefect,
+  type GuardrailTarget,
+} from "../review/code-review";
+import {
+  cancelCodeReview,
+  codeReviewKey,
+  useCodeReviewStore,
+} from "../review/code-review-runner";
+import { triggerTurnInterrogation } from "../review/post-build-interrogation";
 import {
   formatFailureContextExcerpt,
   serializeRookContextChips,
@@ -191,6 +207,22 @@ function sandboxSummary(sandbox: RookSandboxStatus | null): string {
 
 const ROOK_COMMANDS = [
   {
+    command: "/bug",
+    description: "[task] Activate bug-fix playbook & seed checklist",
+  },
+  {
+    command: "/feature",
+    description: "[task] Activate feature playbook & seed checklist",
+  },
+  {
+    command: "/refactor",
+    description: "[task] Activate refactor playbook & seed checklist",
+  },
+  {
+    command: "/interrogate",
+    description: "Run adversarial evidence-only interrogation now",
+  },
+  {
     command: "/compact",
     description: "[instructions] Summarize older session context",
   },
@@ -201,20 +233,67 @@ const ROOK_COMMANDS = [
   },
 ];
 
+const PLAYBOOK_SLASH_MAP: Record<"bug" | "feature" | "refactor", string> = {
+  bug: "bug-fix",
+  feature: "feature",
+  refactor: "refactor",
+};
+
 type RookCommand =
   | { name: "compact"; instructions?: string }
   | { name: "undo"; confirm: boolean }
-  | { name: "undo-usage" };
+  | { name: "undo-usage" }
+  | { name: "interrogate" }
+  | { name: "playbook"; playbook: string; task: string; usage?: string };
 
 function parseRookCommand(text: string): RookCommand | null {
-  const match = /^\/(compact|undo)(?:\s+([\s\S]*))?$/.exec(text);
+  const match =
+    /^\/(compact|undo|interrogate|bug|feature|refactor)(?:\s+([\s\S]*))?$/.exec(
+      text,
+    );
   if (!match) return null;
+  const cmd = match[1]!;
   const args = (match[2] ?? "").trim();
-  if (match[1] === "compact")
+  if (cmd === "compact")
     return { name: "compact", instructions: args || undefined };
+  if (cmd === "interrogate") return { name: "interrogate" };
+  if (cmd === "bug" || cmd === "feature" || cmd === "refactor") {
+    return {
+      name: "playbook",
+      playbook: PLAYBOOK_SLASH_MAP[cmd],
+      task: args,
+      ...(args ? {} : { usage: `Usage: /${cmd} <describe task>` }),
+    };
+  }
   if (!args) return { name: "undo", confirm: false };
   if (args === "confirm") return { name: "undo", confirm: true };
   return { name: "undo-usage" };
+}
+
+function GuardrailTargetBar({
+  onSelect,
+}: {
+  onSelect: (target: GuardrailTarget) => void;
+}) {
+  return (
+    <div
+      className="rook-guardrail-bar"
+      role="group"
+      aria-label="Promote as repository guardrail"
+    >
+      <span>Promote as code:</span>
+      {GUARDRAIL_TARGETS.map((target) => (
+        <button
+          key={target.id}
+          type="button"
+          className="button button-quiet"
+          onClick={() => onSelect(target.id)}
+        >
+          {target.label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 export function RookPanel({
@@ -269,6 +348,9 @@ export function RookPanel({
   const editorGitStatus = useWorkspaceStore((s) => s.editorGitStatus);
   const projectRecipes = useWorkspaceStore((s) => s.projectRecipes);
   const setExecutions = useWorkspaceStore((s) => s.setExecutions);
+  const preferences = useAppStore((s) => s.preferences);
+  const setPreferences = useAppStore((s) => s.setPreferences);
+  const codeReviewEntries = useCodeReviewStore((s) => s.entries);
 
   const session = useRookStore((s) => s.session);
   const rookMode = useRookStore((s) => s.mode);
@@ -355,6 +437,15 @@ export function RookPanel({
   const [expandedReceipts, setExpandedReceipts] = useState<
     Record<number, boolean>
   >({});
+  const [expandedAutoReviews, setExpandedAutoReviews] = useState<
+    Record<number, boolean>
+  >({});
+  const [expandedReceiptGuardrail, setExpandedReceiptGuardrail] = useState<
+    Record<number, boolean>
+  >({});
+  const [expandedDefectGuardrail, setExpandedDefectGuardrail] = useState<
+    string | null
+  >(null);
 
   const [search, setSearch] = useState("");
   const [providerFilter, setProviderFilter] = useState("all");
@@ -622,6 +713,7 @@ export function RookPanel({
     },
   ) {
     if (!session) return;
+    useRookStore.getState().setAutoFixNextAttempt(0);
     setPromptPending(true);
     shouldAutoScrollRef.current = true;
     setShowJumpToLatest(false);
@@ -680,8 +772,76 @@ export function RookPanel({
     });
   }
 
+  function sendOrStagePrompt(displayText: string, payloadText: string) {
+    if (session && rookMode === "build" && !rookBusy && currentModel) {
+      dispatchRookPrompt(displayText, payloadText, "");
+      return;
+    }
+    setPrompt(payloadText);
+    onRookDraftSave(payloadText);
+    promptRef.current?.focus();
+    if (rookMode !== "build") {
+      setError("Drafted prompt below — switch to Build mode to apply it.");
+    }
+  }
+
+  async function updateAutoReviewPreference(
+    patch: Partial<
+      Pick<UiPreferences, "autoReviewAfterBuild" | "autoFixReviewDefects">
+    >,
+  ) {
+    if (!preferences) return;
+    const next: UiPreferences = { ...preferences, ...patch };
+    setPreferences(next);
+    if (browserPreview) return;
+    try {
+      const saved = await service.updatePreferences(next);
+      setPreferences(saved);
+    } catch (failure) {
+      setPreferences(preferences);
+      setError(
+        errorMessage(failure, "Could not update auto-interrogate preference."),
+      );
+    }
+  }
+
   async function runRookCommand(command: RookCommand, text: string) {
     if (!session) return;
+    if (command.name === "interrogate") {
+      if (!activeProject?.isGitRepository) {
+        setError("Adversarial interrogation requires a Git repository.");
+        return;
+      }
+      if (!currentModel) {
+        setError("Choose an available model before running interrogation.");
+        return;
+      }
+      const manualKey = `manual-interrogate-${Date.now()}`;
+      const worktree = buildTarget === "worktree" ? activeWorktree : null;
+      shouldAutoScrollRef.current = true;
+      setShowJumpToLatest(false);
+      setMessages((items) => [
+        ...items,
+        { role: "user", text },
+        {
+          role: "assistant",
+          text: worktree
+            ? `Adversarial interrogation · Worktree (${worktree.branch ?? "candidate"}).`
+            : "Adversarial interrogation · current workspace changes.",
+          mode: rookMode,
+          runId: manualKey,
+        },
+      ]);
+      void triggerTurnInterrogation({
+        service,
+        projectId: activeProject.id,
+        rookSession: session,
+        messageRunId: manualKey,
+        worktree,
+        manual: true,
+      });
+      return;
+    }
     shouldAutoScrollRef.current = true;
     setShowJumpToLatest(false);
     setMessages((items) => [...items, { role: "user", text }]);
@@ -761,6 +921,49 @@ export function RookPanel({
     if (command) {
       if (command.name === "undo-usage") {
         setError("Usage: /undo [confirm]");
+        return;
+      }
+      if (command.name === "playbook") {
+        if (command.usage) {
+          setError(command.usage);
+          return;
+        }
+        if (
+          !session ||
+          (!currentModel && providerControlsAvailable) ||
+          !selectedModelAvailable
+        ) {
+          setError("Choose an available model before sending.");
+          return;
+        }
+        const serializedContext = serializeRookContextChips(rookContextChips);
+        const payloadText = [
+          `Call \`rook_playbook\` with \`name: "${command.playbook}"\` first to seed \`rook_todo\`, then follow every playbook step rigorously for this task:`,
+          "",
+          command.task,
+        ].join("\n");
+        if (rookBusy || (queueHeld && queuedPrompts.length > 0)) {
+          setQueuedPrompts((items) => [
+            ...items,
+            {
+              id: crypto.randomUUID(),
+              text,
+              payloadText,
+              context: serializedContext,
+              isPlanOnly: false,
+            },
+          ]);
+          setPrompt("");
+          clearContextChips();
+          setError(undefined);
+          return;
+        }
+        setQueueHeld(false);
+        setPrompt("");
+        clearContextChips();
+        dispatchRookPrompt(text, payloadText, serializedContext, {
+          restoreDraftOnFail: true,
+        });
         return;
       }
       if (!session) {
@@ -1704,6 +1907,16 @@ export function RookPanel({
                                 {checkCount === 0
                                   ? "no checks run"
                                   : `${checkCount} check${checkCount === 1 ? "" : "s"}`}
+                                {receipt.verificationStatus === "verified" &&
+                                  receipt.reproducedFailure && (
+                                    <span
+                                      className="rook-receipt-repro"
+                                      title="Failing test or check was reproduced before editing"
+                                    >
+                                      {" "}
+                                      · repro ✓
+                                    </span>
+                                  )}
                               </span>
                             </button>
                             <div className="rook-receipt-actions">
@@ -1721,6 +1934,23 @@ export function RookPanel({
                                     Run {firstRecipe.name} ↗
                                   </button>
                                 )}
+                              {receipt.verificationStatus === "failed" && (
+                                <button
+                                  type="button"
+                                  className="button button-quiet"
+                                  aria-expanded={Boolean(
+                                    expandedReceiptGuardrail[index],
+                                  )}
+                                  onClick={() =>
+                                    setExpandedReceiptGuardrail((prev) => ({
+                                      ...prev,
+                                      [index]: !prev[index],
+                                    }))
+                                  }
+                                >
+                                  Guardrail ↗
+                                </button>
+                              )}
                               {onOpenReview &&
                                 activeProject.isGitRepository && (
                                   <button
@@ -1740,6 +1970,24 @@ export function RookPanel({
                                 )}
                             </div>
                           </div>
+                          {receipt.verificationStatus === "failed" &&
+                            expandedReceiptGuardrail[index] && (
+                              <GuardrailTargetBar
+                                onSelect={(target) => {
+                                  setExpandedReceiptGuardrail((prev) => ({
+                                    ...prev,
+                                    [index]: false,
+                                  }));
+                                  sendOrStagePrompt(
+                                    `Promote failed verification into ${target} guardrail`,
+                                    buildReceiptGuardrailPrompt(
+                                      receipt,
+                                      target,
+                                    ),
+                                  );
+                                }}
+                              />
+                            )}
                           {expanded && (
                             <div className="rook-receipt-details">
                               {receipt.incompleteNotice && (
@@ -1766,6 +2014,248 @@ export function RookPanel({
                                   No test or check command ran during this Build
                                   turn.
                                 </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                  {message.autoReview &&
+                    (() => {
+                      const ar = message.autoReview;
+                      const expanded = Boolean(expandedAutoReviews[index]);
+                      const busyReview =
+                        ar.status === "collecting" || ar.status === "running";
+                      const result = ar.result;
+                      const mustFix =
+                        result?.defects.filter(
+                          (d) => d.severity === "must_fix",
+                        ) ?? [];
+                      const tone = busyReview
+                        ? "is-running"
+                        : ar.status === "error"
+                          ? "is-error"
+                          : result?.verdict === "good_to_go"
+                            ? "is-clear"
+                            : result?.verdict === "ship_with_caution"
+                              ? "is-caution"
+                              : "is-fix";
+                      const badgeText = busyReview
+                        ? ar.status === "collecting"
+                          ? "[INTERROGATE // collecting…]"
+                          : "[INTERROGATE // adversarial check…]"
+                        : ar.status === "error"
+                          ? "[INTERROGATE // ERROR]"
+                          : result?.verdict === "good_to_go"
+                            ? "[INTERROGATE // CLEAR]"
+                            : result?.verdict === "ship_with_caution"
+                              ? `[INTERROGATE // CAUTION · ${result.defects.length} risk${result.defects.length === 1 ? "" : "s"}]`
+                              : `[INTERROGATE // FIX · ${mustFix.length || result?.defects.length || 0} root cause${(mustFix.length || result?.defects.length || 0) === 1 ? "" : "s"}]`;
+                      const metaText = busyReview
+                        ? "evidence-only review"
+                        : ar.status === "error"
+                          ? (ar.error ?? "Interrogation failed.")
+                          : result?.summary ||
+                            `${result?.fileCount ?? 0} files inspected`;
+                      return (
+                        <div className={`rook-auto-review-strip ${tone}`}>
+                          <div className="rook-receipt-row">
+                            <button
+                              type="button"
+                              className="rook-receipt-toggle"
+                              aria-expanded={expanded}
+                              disabled={busyReview && !result}
+                              onClick={() =>
+                                setExpandedAutoReviews((prev) => ({
+                                  ...prev,
+                                  [index]: !prev[index],
+                                }))
+                              }
+                            >
+                              <span
+                                className={`rook-auto-review-badge ${tone}`}
+                              >
+                                {badgeText}
+                              </span>
+                              <span className="rook-receipt-meta">
+                                {ar.autoFixAttempt > 0 && "1× fixed · "}
+                                {metaText}
+                              </span>
+                            </button>
+                            <div className="rook-receipt-actions">
+                              {busyReview && (
+                                <button
+                                  type="button"
+                                  className="button button-quiet"
+                                  onClick={() =>
+                                    cancelCodeReview(
+                                      service,
+                                      activeProject.id,
+                                      ar.scopeKey,
+                                    )
+                                  }
+                                >
+                                  Stop
+                                </button>
+                              )}
+                              {!busyReview && mustFix.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="button button-quiet"
+                                  onClick={() =>
+                                    sendOrStagePrompt(
+                                      `Fix ${mustFix.length} blocking interrogation defect${mustFix.length === 1 ? "" : "s"}`,
+                                      buildFixDefectsPrompt(
+                                        ar.scopeKey.startsWith("worktree:")
+                                          ? `Worktree (${activeWorktree?.branch ?? "candidate"})`
+                                          : "Latest Rook Build",
+                                        mustFix,
+                                      ),
+                                    )
+                                  }
+                                >
+                                  Fix Must-Fix →
+                                </button>
+                              )}
+                              {!busyReview && session && (
+                                <button
+                                  type="button"
+                                  className="button button-quiet"
+                                  onClick={() =>
+                                    void triggerTurnInterrogation({
+                                      service,
+                                      projectId: activeProject.id,
+                                      rookSession: session,
+                                      ...(message.runId
+                                        ? { messageRunId: message.runId }
+                                        : { messageIndex: index }),
+                                      receipt: message.receipt,
+                                      worktree:
+                                        buildTarget === "worktree"
+                                          ? activeWorktree
+                                          : null,
+                                      manual: true,
+                                    })
+                                  }
+                                >
+                                  {ar.status === "error"
+                                    ? "Retry ↗"
+                                    : "Re-run ↗"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {expanded && result && (
+                            <div className="rook-receipt-details">
+                              {result.defects.length === 0 ? (
+                                <p className="rook-receipt-notice">
+                                  No proven defects found ({result.fileCount}{" "}
+                                  files checked
+                                  {result.modelName
+                                    ? ` · ${result.modelName}`
+                                    : ""}
+                                  ).
+                                </p>
+                              ) : (
+                                <ul className="rook-auto-review-defects">
+                                  {result.defects.map(
+                                    (defect: CodeReviewDefect, dIndex) => {
+                                      const gKey = `${index}:${dIndex}`;
+                                      return (
+                                        <li
+                                          key={gKey}
+                                          className={`rook-auto-review-defect is-${defect.severity}`}
+                                        >
+                                          <div className="rook-auto-review-defect-head">
+                                            <span
+                                              className={`rook-auto-review-sev is-${defect.severity}`}
+                                            >
+                                              {defect.severity === "must_fix"
+                                                ? "MUST FIX"
+                                                : "RISK"}
+                                            </span>
+                                            <strong>{defect.title}</strong>
+                                            <button
+                                              type="button"
+                                              className="button button-quiet"
+                                              onClick={() =>
+                                                openRookFileRef(
+                                                  defect.filePath,
+                                                  defect.line ?? 1,
+                                                )
+                                              }
+                                            >
+                                              {defect.filePath}
+                                              {defect.line
+                                                ? `:${defect.line}`
+                                                : ""}{" "}
+                                              ↗
+                                            </button>
+                                          </div>
+                                          {defect.detail && (
+                                            <p className="rook-auto-review-detail">
+                                              {defect.detail}
+                                            </p>
+                                          )}
+                                          {defect.fix && (
+                                            <p className="rook-auto-review-fix">
+                                              <span>Fix:</span> {defect.fix}
+                                            </p>
+                                          )}
+                                          <div className="rook-auto-review-defect-actions">
+                                            <button
+                                              type="button"
+                                              className="button button-quiet"
+                                              onClick={() =>
+                                                sendOrStagePrompt(
+                                                  `Fix ${defect.title} (${defect.filePath}${defect.line ? `:${defect.line}` : ""})`,
+                                                  buildFixDefectsPrompt(
+                                                    defect.filePath,
+                                                    [defect],
+                                                  ),
+                                                )
+                                              }
+                                            >
+                                              Fix ↗
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="button button-quiet"
+                                              aria-expanded={
+                                                expandedDefectGuardrail === gKey
+                                              }
+                                              onClick={() =>
+                                                setExpandedDefectGuardrail(
+                                                  (cur) =>
+                                                    cur === gKey ? null : gKey,
+                                                )
+                                              }
+                                            >
+                                              Guardrail ↗
+                                            </button>
+                                          </div>
+                                          {expandedDefectGuardrail === gKey && (
+                                            <GuardrailTargetBar
+                                              onSelect={(target) => {
+                                                setExpandedDefectGuardrail(
+                                                  null,
+                                                );
+                                                sendOrStagePrompt(
+                                                  `Promote '${defect.title}' into ${target} guardrail`,
+                                                  buildGuardrailPrompt(
+                                                    defect,
+                                                    target,
+                                                  ),
+                                                );
+                                              }}
+                                            />
+                                          )}
+                                        </li>
+                                      );
+                                    },
+                                  )}
+                                </ul>
                               )}
                             </div>
                           )}
@@ -2130,6 +2620,47 @@ export function RookPanel({
                     <span className="rook-option-dot" aria-hidden="true" />
                     <span>Auto-approve</span>
                   </button>
+                )}
+
+                {rookMode === "build" && activeProject.isGitRepository && (
+                  <>
+                    <button
+                      type="button"
+                      aria-pressed={preferences?.autoReviewAfterBuild !== false}
+                      className={`rook-option-chip is-think${preferences?.autoReviewAfterBuild !== false ? " is-active" : ""}`}
+                      title="Automatically interrogate edited files with adversarial evidence-only checks after Build turns settle"
+                      disabled={Boolean(runId)}
+                      onClick={() =>
+                        void updateAutoReviewPreference({
+                          autoReviewAfterBuild:
+                            preferences?.autoReviewAfterBuild === false,
+                        })
+                      }
+                    >
+                      <span className="rook-option-dot" aria-hidden="true" />
+                      <span>Auto-interrogate</span>
+                    </button>
+                    {preferences?.autoReviewAfterBuild !== false && (
+                      <button
+                        type="button"
+                        aria-pressed={
+                          preferences?.autoFixReviewDefects !== false
+                        }
+                        className={`rook-option-chip${preferences?.autoFixReviewDefects !== false ? " is-active" : ""}`}
+                        title="Allow up to 1 automatic remediation turn when interrogation finds blocking must-fix defects"
+                        disabled={Boolean(runId)}
+                        onClick={() =>
+                          void updateAutoReviewPreference({
+                            autoFixReviewDefects:
+                              preferences?.autoFixReviewDefects === false,
+                          })
+                        }
+                      >
+                        <span className="rook-option-dot" aria-hidden="true" />
+                        <span>Auto-fix 1×</span>
+                      </button>
+                    )}
+                  </>
                 )}
 
                 {(availableThinkingLevels.length === 0 ||
@@ -3398,6 +3929,57 @@ export function RookPanel({
                   {worktreeCompareError}
                 </p>
               )}
+              {(() => {
+                if (!activeWorktree) return null;
+                const wtScope = `worktree:${activeWorktree.path}`;
+                const storeResult =
+                  codeReviewEntries[codeReviewKey(activeProject.id, wtScope)]
+                    ?.result;
+                const msgResult = [...messages]
+                  .reverse()
+                  .find((m) => m.autoReview?.scopeKey === wtScope)
+                  ?.autoReview?.result;
+                const wtVerdict = storeResult ?? msgResult;
+                if (!wtVerdict || wtVerdict.verdict !== "fix_before_merge") {
+                  return null;
+                }
+                const blocking = wtVerdict.defects.filter(
+                  (d) => d.severity === "must_fix",
+                );
+                return (
+                  <div className="rook-worktree-verdict-alert" role="alert">
+                    <span>
+                      ⚠ INTERROGATE // FIX ·{" "}
+                      {blocking.length || wtVerdict.defects.length} blocking
+                      root{" "}
+                      {(blocking.length || wtVerdict.defects.length) === 1
+                        ? "cause"
+                        : "causes"}{" "}
+                      unresolved. You can still apply manually, or fix in Rook
+                      first.
+                    </span>
+                    {blocking.length > 0 && (
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        disabled={Boolean(runId)}
+                        onClick={() => {
+                          setWorktreeCompareOpen(false);
+                          sendOrStagePrompt(
+                            `Fix ${blocking.length} worktree must-fix defect${blocking.length === 1 ? "" : "s"}`,
+                            buildFixDefectsPrompt(
+                              `Worktree (${activeWorktree.branch ?? "candidate"})`,
+                              blocking,
+                            ),
+                          );
+                        }}
+                      >
+                        Fix Must-Fix in Rook →
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               {discardWorktreeConfirm ? (
                 <footer className="rook-worktree-compare-footer is-confirming">
                   <span>

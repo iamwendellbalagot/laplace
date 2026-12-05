@@ -41,6 +41,7 @@ import {
   useWorkspaceStore,
   type EditorDocument,
 } from "./state/workspace-store";
+import { triggerTurnInterrogation } from "./features/review/post-build-interrogation";
 import {
   collectOpenTabPaths,
   getAdjacentWindowId,
@@ -2414,6 +2415,8 @@ export function App({ service, browserPreview = false }: AppProps) {
             ),
           }));
         } else if (agentEvent?.type === "task_receipt") {
+          const currentAttempt = useRookStore.getState().autoFixNextAttempt;
+          useRookStore.getState().setAutoFixNextAttempt(0);
           const receiptSummary = parseTaskReceiptSummary(agentEvent.summary);
           if (receiptSummary) {
             updateAssistant(runId, (message) => ({
@@ -2422,6 +2425,47 @@ export function App({ service, browserPreview = false }: AppProps) {
               incomplete:
                 message.incomplete || Boolean(receiptSummary.incompleteNotice),
             }));
+            const latestRook = useRookStore.getState();
+            const currentProject = useWorkspaceStore.getState().activeProject;
+            const autoEnabled =
+              useAppStore.getState().preferences?.autoReviewAfterBuild !==
+              false;
+            const targetMsg = runId
+              ? latestRook.messages.find(
+                  (m) => m.role === "assistant" && m.runId === runId,
+                )
+              : undefined;
+            const hasEdits =
+              receiptSummary.editedFiles.length > 0 ||
+              receiptSummary.unattributedFiles.length > 0;
+            if (
+              rookProjectId.current &&
+              currentProject?.isGitRepository &&
+              rookModeRef.current === "build" &&
+              autoEnabled &&
+              receiptSummary.outcome === "finished" &&
+              receiptSummary.verificationStatus !== "no_edits" &&
+              hasEdits &&
+              runId &&
+              targetMsg &&
+              !targetMsg.cancelled &&
+              !targetMsg.planOnly &&
+              !targetMsg.incomplete
+            ) {
+              const targetWorktree =
+                latestRook.buildTarget === "worktree"
+                  ? latestRook.activeWorktree
+                  : null;
+              void triggerTurnInterrogation({
+                service,
+                projectId: rookProjectId.current,
+                rookSession,
+                messageRunId: runId,
+                receipt: receiptSummary,
+                worktree: targetWorktree,
+                attempt: currentAttempt,
+              });
+            }
           }
         }
       })

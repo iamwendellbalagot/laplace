@@ -195,6 +195,8 @@ export interface UiPreferences {
   /** Sparse overrides keyed by shortcut id. `null` means the shortcut is unbound. */
   keybindings?: Record<string, string | null>;
   reviewModel?: { provider: string; id: string };
+  autoReviewAfterBuild?: boolean;
+  autoFixReviewDefects?: boolean;
 }
 
 export interface PreferencesRequest {
@@ -918,6 +920,7 @@ export interface RookTaskReceiptCheck {
 export interface RookTaskReceiptSummary {
   outcome: "finished" | "failed" | "cancelled";
   verificationStatus: RookTaskVerificationStatus;
+  reproducedFailure?: boolean;
   editedFiles: string[];
   unattributedFiles: string[];
   checks: RookTaskReceiptCheck[];

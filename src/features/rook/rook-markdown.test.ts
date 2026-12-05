@@ -304,6 +304,7 @@ describe("rook-markdown", () => {
       parseTaskReceiptSummary({
         outcome: "finished",
         verificationStatus: "verified",
+        reproducedFailure: true,
         editedFiles: ["src/a.ts", 123],
         unattributedFiles: [],
         checks: [
@@ -315,6 +316,7 @@ describe("rook-markdown", () => {
     ).toEqual({
       outcome: "finished",
       verificationStatus: "verified",
+      reproducedFailure: true,
       editedFiles: ["src/a.ts"],
       unattributedFiles: [],
       checks: [{ label: "pnpm typecheck", status: "passed" }],

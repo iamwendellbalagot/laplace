@@ -308,6 +308,10 @@ pub struct UiPreferences {
     pub keybindings: Option<BTreeMap<String, Option<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_model: Option<ReviewModelPreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_review_after_build: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_fix_review_defects: Option<bool>,
 }
 
 impl Default for UiPreferences {
@@ -327,6 +331,8 @@ impl Default for UiPreferences {
             editor_relative_line_numbers: None,
             keybindings: None,
             review_model: None,
+            auto_review_after_build: None,
+            auto_fix_review_defects: None,
         }
     }
 }
@@ -2744,6 +2750,8 @@ mod tests {
                 provider: "anthropic".to_string(),
                 id: "claude-sonnet-4".to_string(),
             }),
+            auto_review_after_build: Some(false),
+            auto_fix_review_defects: Some(true),
             ..UiPreferences::default()
         };
         assert!(validate_preferences(&preferences));

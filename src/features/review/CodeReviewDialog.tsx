@@ -5,6 +5,7 @@ import { useRookStore } from "../../state/rook-store";
 import {
   buildFixDefectsPrompt,
   buildGuardrailPrompt,
+  GUARDRAIL_TARGETS,
   type CodeReviewChangeset,
   type CodeReviewDefect,
   type CodeReviewResult,
@@ -116,27 +117,16 @@ function DefectList({
             {onPromoteGuardrail && guardrailIndex === index && (
               <div className="rev-review-guardrail-bar">
                 <span>Promote as code:</span>
-                <button
-                  type="button"
-                  className="button button-quiet rev-compact-btn"
-                  onClick={() => onPromoteGuardrail(defect, "recipe")}
-                >
-                  + Recipe check
-                </button>
-                <button
-                  type="button"
-                  className="button button-quiet rev-compact-btn"
-                  onClick={() => onPromoteGuardrail(defect, "permission")}
-                >
-                  + Permission rule
-                </button>
-                <button
-                  type="button"
-                  className="button button-quiet rev-compact-btn"
-                  onClick={() => onPromoteGuardrail(defect, "skill")}
-                >
-                  + Rook skill
-                </button>
+                {GUARDRAIL_TARGETS.map((target) => (
+                  <button
+                    key={target.id}
+                    type="button"
+                    className="button button-quiet rev-compact-btn"
+                    onClick={() => onPromoteGuardrail(defect, target.id)}
+                  >
+                    {target.label}
+                  </button>
+                ))}
               </div>
             )}
           </li>

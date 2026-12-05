@@ -3,10 +3,14 @@ import {
   buildCodeReviewPrompt,
   buildFixDefectsPrompt,
   buildGuardrailPrompt,
+  buildReceiptGuardrailPrompt,
   changesetFromGitDiff,
   changesetFromHunks,
+  changesetFromWorktreeSnapshot,
   formatExecutionChecksSummary,
+  formatReceiptChecksSummary,
   parseCodeReviewResponse,
+  shouldTriggerAutoFix,
 } from "./code-review";
 import { computeDiffHunks } from "./diff-hunks";
 
@@ -138,5 +142,91 @@ describe("changeset packing", () => {
       ".rook/permissions.json",
     );
     expect(buildGuardrailPrompt(defect, "skill")).toContain(".rook/skills/");
+    expect(buildGuardrailPrompt(defect, "playbook")).toContain(
+      ".rook/playbooks/",
+    );
+  });
+
+  it("handles worktree diffs, receipt evidence, failed-receipt guardrails, and bounded 1x auto-fix", () => {
+    const wt = changesetFromWorktreeSnapshot({
+      worktreePath: "/tmp/wt",
+      branch: "candidate/a",
+      conflictCount: 0,
+      files: [
+        {
+          path: "src/math.ts",
+          status: "M",
+          conflictsWithMain: false,
+          diff: "@@ -1 +1 @@\n-return a;\n+return a + b;",
+        },
+        {
+          path: "empty.ts",
+          status: "M",
+          conflictsWithMain: false,
+          diff: "   ",
+        },
+      ],
+    });
+    expect(wt.fileCount).toBe(1);
+    expect(wt.text).toContain("=== FILE src/math.ts ===");
+    expect(wt.text).not.toContain("empty.ts");
+
+    const receiptSummary = formatReceiptChecksSummary({
+      outcome: "finished",
+      verificationStatus: "verified",
+      reproducedFailure: true,
+      editedFiles: ["src/math.ts"],
+      unattributedFiles: [],
+      checks: [{ label: "pnpm test", status: "passed" }],
+      partial: false,
+    });
+    expect(receiptSummary).toContain("reproduced_failure_before_edit=yes");
+    expect(receiptSummary).toContain("receipt_check pnpm test: passed");
+
+    expect(
+      buildReceiptGuardrailPrompt(
+        {
+          outcome: "finished",
+          verificationStatus: "failed",
+          editedFiles: ["src/math.ts"],
+          unattributedFiles: [],
+          checks: [{ label: "pnpm test", status: "failed" }],
+          partial: false,
+        },
+        "playbook",
+      ),
+    ).toContain(".rook/playbooks/");
+
+    const blockingResult = {
+      verdict: "fix_before_merge" as const,
+      summary: "Broken invariant",
+      reasoning: [],
+      verified: [],
+      gaps: [],
+      defects: [
+        {
+          severity: "must_fix" as const,
+          filePath: "src/math.ts",
+          line: 1,
+          title: "Off by one",
+          detail: "Adds extra 1",
+          fix: "Remove +1",
+        },
+      ],
+      modelName: "gpt-6-luna",
+      fileCount: 1,
+      omittedPaths: [],
+      createdAt: 1,
+    };
+    expect(shouldTriggerAutoFix(blockingResult, 0, true)).toBe(true);
+    expect(shouldTriggerAutoFix(blockingResult, 1, true)).toBe(false);
+    expect(shouldTriggerAutoFix(blockingResult, 0, false)).toBe(false);
+    expect(
+      shouldTriggerAutoFix(
+        { ...blockingResult, verdict: "ship_with_caution" },
+        0,
+        true,
+      ),
+    ).toBe(false);
   });
 });

@@ -537,6 +537,7 @@ export function parseTaskReceiptSummary(
   return {
     outcome,
     verificationStatus: verificationStatus as RookTaskVerificationStatus,
+    ...(obj.reproducedFailure === true ? { reproducedFailure: true } : {}),
     editedFiles: stringArray(obj.editedFiles),
     unattributedFiles: stringArray(obj.unattributedFiles),
     checks,

@@ -1910,6 +1910,125 @@ kbd,
 .rook-receipt-check.is-blocked span {
   color: var(--muted);
 }
+.rook-receipt-repro {
+  color: var(--green);
+  font-weight: 600;
+}
+.rook-guardrail-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font: 10.5px var(--mono);
+}
+.rook-guardrail-bar .button {
+  min-height: 20px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+.rook-auto-review-strip {
+  margin: 4px 0 2px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  font: 10.5px/1.4 var(--mono);
+}
+.rook-auto-review-strip.is-running {
+  border-color: color-mix(in srgb, var(--cyan) 50%, var(--border));
+}
+.rook-auto-review-strip.is-clear {
+  border-color: color-mix(in srgb, var(--green) 40%, var(--border));
+}
+.rook-auto-review-strip.is-caution {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+}
+.rook-auto-review-strip.is-fix,
+.rook-auto-review-strip.is-error {
+  border-color: color-mix(in srgb, var(--red) 55%, var(--border));
+}
+.rook-auto-review-badge {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.rook-auto-review-badge.is-running {
+  color: var(--cyan);
+}
+.rook-auto-review-badge.is-clear {
+  color: var(--green);
+}
+.rook-auto-review-badge.is-caution {
+  color: var(--amber);
+}
+.rook-auto-review-badge.is-fix,
+.rook-auto-review-badge.is-error {
+  color: var(--red);
+}
+.rook-auto-review-defects {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rook-auto-review-defect {
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  background: var(--shell);
+}
+.rook-auto-review-defect-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rook-auto-review-defect-head .button {
+  min-height: 18px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+.rook-auto-review-sev {
+  font-weight: 600;
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+.rook-auto-review-sev.is-must_fix {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+}
+.rook-auto-review-sev.is-risk {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+}
+.rook-auto-review-detail,
+.rook-auto-review-fix {
+  margin: 4px 0 0;
+  font: 11px/1.45 var(--sans);
+  color: var(--text-secondary);
+}
+.rook-auto-review-fix span {
+  color: var(--text);
+  font-weight: 600;
+}
+.rook-auto-review-defect-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.rook-auto-review-defect-actions .button {
+  min-height: 20px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
 .rook-thinking {
   color: var(--muted) !important;
   font-style: italic;
@@ -10017,6 +10136,18 @@ kbd,
   background: color-mix(in srgb, var(--red) 10%, var(--surface));
   color: var(--red);
   font: 11px var(--mono);
+}
+.rook-worktree-verdict-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 20px;
+  border-top: 1px solid var(--red);
+  background: color-mix(in srgb, var(--red) 11%, var(--surface));
+  color: var(--red);
+  font: 11px/1.4 var(--mono);
 }
 .rook-worktree-compare-footer {
   display: flex;

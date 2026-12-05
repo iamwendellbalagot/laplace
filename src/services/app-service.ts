@@ -501,7 +501,11 @@ export interface AppService {
   startRookAsk(
     sessionId: string,
     workspaceId: string,
-    options?: { ephemeral?: boolean; isolatedReview?: boolean },
+    options?: {
+      ephemeral?: boolean;
+      isolatedReview?: boolean;
+      worktreePath?: string;
+    },
   ): Promise<RookInitResponse>;
   startRookBuild(
     sessionId: string,
@@ -1777,13 +1781,18 @@ export class TauriAppService implements AppService {
   async startRookAsk(
     sessionId: string,
     workspaceId: string,
-    options?: { ephemeral?: boolean; isolatedReview?: boolean },
+    options?: {
+      ephemeral?: boolean;
+      isolatedReview?: boolean;
+      worktreePath?: string;
+    },
   ): Promise<RookInitResponse> {
     const request = {
       schemaVersion: IPC_SCHEMA_VERSION,
       operationId: crypto.randomUUID(),
       sessionId,
       workspaceId,
+      ...(options?.worktreePath ? { worktreePath: options.worktreePath } : {}),
       ...(options?.ephemeral ? { ephemeral: true } : {}),
       ...(options?.isolatedReview ? { isolatedReview: true } : {}),
     };

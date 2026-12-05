@@ -1,4 +1,8 @@
-import type { ExecutionRecord } from "../../services/contracts";
+import type {
+  ExecutionRecord,
+  RookTaskReceiptSummary,
+  WorktreeExperimentSnapshot,
+} from "../../services/contracts";
 import type { DiffHunk } from "./diff-hunks";
 import { cleanJsonCandidate } from "./diff-lens";
 
@@ -79,7 +83,28 @@ export function formatExecutionChecksSummary(
   return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
-export type GuardrailTarget = "recipe" | "permission" | "skill";
+export type GuardrailTarget = "recipe" | "permission" | "skill" | "playbook";
+
+export const GUARDRAIL_TARGETS: ReadonlyArray<{
+  id: GuardrailTarget;
+  label: string;
+}> = [
+  { id: "recipe", label: "+ Recipe check" },
+  { id: "permission", label: "+ Permission rule" },
+  { id: "skill", label: "+ Rook skill" },
+  { id: "playbook", label: "+ Playbook" },
+];
+
+const GUARDRAIL_INSTRUCTIONS: Record<GuardrailTarget, string> = {
+  recipe:
+    "Add or tighten a focused deterministic verification command in `.laplace/recipes.toml` (and a matching test or check if needed) so this failure class is caught automatically.",
+  permission:
+    "Add an explicit allow/ask/deny rule in `.rook/permissions.json` to prevent the unsafe or unintended operation pattern cleanly.",
+  skill:
+    "Create or update a concise instruction-only skill under `.rook/skills/` (with a `SKILL.md`) documenting how to avoid and verify this failure class.",
+  playbook:
+    "Create or update an engineering playbook under `.rook/playbooks/` (`.md` with `description` + ordered `steps:` frontmatter) enforcing the step that catches this failure class.",
+};
 
 export function buildFixDefectsPrompt(
   scopeLabel: string,
@@ -114,25 +139,66 @@ export function buildGuardrailPrompt(
   const loc = defect.line
     ? `${defect.filePath}:${defect.line}`
     : defect.filePath;
-  const targetInstruction: Record<GuardrailTarget, string> = {
-    recipe:
-      "Add or tighten a focused deterministic verification command in `.laplace/recipes.toml` (and a matching test or check if needed) so this failure class is caught automatically.",
-    permission:
-      "Add an explicit allow/ask/deny rule in `.rook/permissions.json` to prevent the unsafe or unintended operation pattern cleanly.",
-    skill:
-      "Create or update a concise instruction-only playbook under `.rook/skills/` (with a `SKILL.md`) documenting how to avoid and verify this failure class.",
-  };
   return [
     `Promote this review finding into a permanent repository guardrail (${target}):`,
     `Finding: ${defect.title} (${loc})`,
     defect.detail ? `Context: ${defect.detail}` : "",
     defect.fix ? `Expected invariant: ${defect.fix}` : "",
     "",
-    targetInstruction[target],
+    GUARDRAIL_INSTRUCTIONS[target],
     "Inspect existing configuration first, keep the change minimal, and verify the resulting file.",
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+export function buildReceiptGuardrailPrompt(
+  receipt: RookTaskReceiptSummary,
+  target: GuardrailTarget,
+): string {
+  const checks = receipt.checks
+    .map((check) => `- ${check.status}: ${check.label}`)
+    .join("\n");
+  const files = [...receipt.editedFiles, ...receipt.unattributedFiles]
+    .slice(0, 8)
+    .join(", ");
+  return [
+    `Promote this Build-mode verification failure into a permanent repository guardrail (${target}):`,
+    `Verification status: ${receipt.verificationStatus}${files ? ` · files: ${files}` : ""}`,
+    receipt.incompleteNotice ? `Notice: ${receipt.incompleteNotice}` : "",
+    checks ? `Checks:\n${checks}` : "",
+    "",
+    GUARDRAIL_INSTRUCTIONS[target],
+    "Inspect existing configuration first, keep the change minimal, and verify the resulting file.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function formatReceiptChecksSummary(
+  receipt?: RookTaskReceiptSummary | null,
+): string | undefined {
+  if (!receipt) return undefined;
+  const lines: string[] = [
+    `- build_receipt: outcome=${receipt.outcome} status=${receipt.verificationStatus}${receipt.reproducedFailure ? " reproduced_failure_before_edit=yes" : ""}`,
+  ];
+  for (const check of receipt.checks.slice(0, MAX_CHECK_EVIDENCE)) {
+    lines.push(`- receipt_check ${check.label}: ${check.status}`);
+  }
+  if (receipt.incompleteNotice) {
+    lines.push(`- incomplete_notice: ${receipt.incompleteNotice}`);
+  }
+  return lines.join("\n");
+}
+
+export function shouldTriggerAutoFix(
+  result: CodeReviewResult | null | undefined,
+  attempt: number,
+  enabled: boolean,
+): boolean {
+  if (!enabled || attempt !== 0 || !result) return false;
+  if (result.verdict !== "fix_before_merge") return false;
+  return result.defects.some((defect) => defect.severity === "must_fix");
 }
 
 const MAX_CHANGESET_CHARS = 48_000;
@@ -205,22 +271,35 @@ export function changesetFromGitDiff(diff: string): CodeReviewChangeset {
   );
 }
 
+export function changesetFromWorktreeSnapshot(
+  snapshot: WorktreeExperimentSnapshot,
+): CodeReviewChangeset {
+  return packChangeset(
+    snapshot.files
+      .filter((file) => file.diff.trim().length > 0)
+      .map((file) => ({
+        path: file.path,
+        body: file.diff.trimEnd(),
+      })),
+  );
+}
+
 export function buildCodeReviewPrompt(
   label: string,
   changeset: CodeReviewChangeset,
 ): string {
   return [
-    `Decide whether the change set "${label}" is good to go to ship in this repository.`,
-    "Investigate before you judge. List the repo layout (ls, find, rook_map), read the agent or architecture docs if present (AGENTS.md, CLAUDE.md, README.md), read each changed file in full where context matters, and follow changed exported symbols, IPC and contract shapes, and callers to where they are used. Use read-only tools only. Do not edit files or run commands.",
-    "Report a defect only when you verified it in the code, and cite the file and line. Do not report style, formatting, naming taste, or anything a linter or type checker would catch. Do not invent problems: a solid change gets good_to_go with an empty defects list.",
-    "Severity: must_fix = a bug, regression, broken contract between files, data loss, security or trust-boundary issue, or a required companion change that is missing. risk = a real edge case or missing test that is not blocking.",
+    `Adversarially interrogate the change set "${label}" and decide whether it is ready to ship in this repository.`,
+    "Investigate before you judge. Read AGENTS.md/CLAUDE.md if present, read changed files in full where context matters, and trace changed exported symbols, IPC/contract shapes, and callers to try to break the change (edge cases, broken invariants, missing companion updates, state/error gaps, or weakened test assertions). Use read-only tools only. Do not edit files or run commands.",
+    "Evidence-only rule: discard style, formatting, naming taste, speculative 'what-if' worries, and anything a linter or type checker would catch. Keep only concrete defects proven by contradicting code (`file:line`) or failing checks, consolidated by root cause. A solid change gets good_to_go with an empty defects list.",
+    "Severity: must_fix = a proven bug, regression, broken contract between files, data loss, security or trust-boundary issue, or a required companion change that is missing. risk = a verified non-blocking edge case or missing behavioral test.",
     "Verdict: good_to_go = no must_fix defects. ship_with_caution = only risks, or an unverified area that matters. fix_before_merge = at least one must_fix.",
     "Return ONLY valid JSON, with no markdown outside it:",
-    '{"verdict":"good_to_go|ship_with_caution|fix_before_merge","summary":"1-2 sentences","reasoning":["why this verdict, grounded in what you read"],"verified":["what you checked in the codebase"],"gaps":["what you could not verify"],"defects":[{"severity":"must_fix|risk","file":"path","line":1,"title":"short label","detail":"what is wrong and the evidence you read","fix":"concrete fix"}]}',
+    '{"verdict":"good_to_go|ship_with_caution|fix_before_merge","summary":"1-2 sentences","reasoning":["why this verdict, grounded in what you read"],"verified":["what you checked in the codebase"],"gaps":["what you could not verify"],"defects":[{"severity":"must_fix|risk","file":"path","line":1,"title":"short label","detail":"root cause and contradicting file:line evidence","fix":"concrete fix"}]}',
     `Limit defects to the ${MAX_LIST_ITEMS} most important.`,
     changeset.checksSummary
-      ? `=== DETERMINISTIC VERIFICATION EVIDENCE ===\nUse these Laplace check records when filling "verified" and "gaps" (note whether checks are passed, failed, or stale):\n${changeset.checksSummary}`
-      : "No deterministic verification checks are recorded for this project yet; note missing verification in gaps if relevant.",
+      ? `=== DETERMINISTIC VERIFICATION EVIDENCE ===\nUse these check records when filling "verified" and "gaps" (note whether checks passed, failed, became stale, or reproduced a failure before editing):\n${changeset.checksSummary}`
+      : "No deterministic verification checks are recorded for this change yet; note missing verification in gaps if relevant.",
     changeset.omittedPaths.length > 0
       ? `Not included in the diff below. Read these yourself if they matter: ${changeset.omittedPaths.slice(0, 40).join(", ")}`
       : "",

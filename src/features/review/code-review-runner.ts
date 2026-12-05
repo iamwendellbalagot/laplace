@@ -4,12 +4,14 @@ import type {
   ExecutionRecord,
   RookEvent,
   RookModel,
+  RookTaskReceiptSummary,
 } from "../../services/contracts";
 import { useRookStore } from "../../state/rook-store";
 import { joinRookTurnText } from "../rook/rook-markdown";
 import {
   buildCodeReviewPrompt,
   formatExecutionChecksSummary,
+  formatReceiptChecksSummary,
   parseCodeReviewResponse,
   type CodeReviewChangeset,
   type CodeReviewResult,
@@ -87,8 +89,10 @@ export async function runCodeReview(options: {
   label: string;
   collect: () => Promise<CodeReviewChangeset>;
   executions?: readonly ExecutionRecord[];
+  receipt?: RookTaskReceiptSummary | null;
+  worktreePath?: string;
   modelOverride?: { provider: string; id: string } | null;
-}): Promise<void> {
+}): Promise<CodeReviewResult | null> {
   const {
     service,
     projectId,
@@ -96,10 +100,12 @@ export async function runCodeReview(options: {
     label,
     collect,
     executions,
+    receipt,
+    worktreePath,
     modelOverride,
   } = options;
   const key = codeReviewKey(projectId, scopeKey);
-  if (activeReviews.has(key)) return;
+  if (activeReviews.has(key)) return null;
 
   const sessionId = crypto.randomUUID().replaceAll("-", "");
   const run: ActiveReview = { sessionId, abort: () => undefined };
@@ -113,21 +119,27 @@ export async function runCodeReview(options: {
   patchEntry(key, { status: "collecting", error: null });
   try {
     const rawChangeset = await collect();
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
     if (rawChangeset.fileCount === 0) {
       throw new Error("No text changes to review in this scope.");
     }
-    const checksSummary =
-      rawChangeset.checksSummary ??
-      (executions ? formatExecutionChecksSummary(executions) : undefined);
+    const checkSections = [
+      rawChangeset.checksSummary,
+      executions ? formatExecutionChecksSummary(executions) : undefined,
+      formatReceiptChecksSummary(receipt),
+    ].filter((section): section is string => Boolean(section));
+    const checksSummary = checkSections.length
+      ? checkSections.join("\n")
+      : undefined;
     const changeset: CodeReviewChangeset = checksSummary
       ? { ...rawChangeset, checksSummary }
       : rawChangeset;
 
     const init = await service.startRookAsk(sessionId, projectId, {
       ephemeral: true,
+      ...(worktreePath ? { worktreePath } : {}),
     });
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
     const rookState = useRookStore.getState();
     const providers =
       rookState.providers.length > 0 ? rookState.providers : init.providers;
@@ -139,7 +151,7 @@ export async function runCodeReview(options: {
       init.capabilities.modelCatalog === true
     ) {
       const catalog = await service.listRookModels(sessionId).catch(() => null);
-      if (!isCurrent()) return;
+      if (!isCurrent()) return null;
       availableModels = catalog?.models ?? availableModels;
       catalogCurrent = catalog?.currentModel ?? null;
     }
@@ -168,7 +180,7 @@ export async function runCodeReview(options: {
         init.currentModel?.id !== model.id)
     ) {
       await service.selectRookModel(sessionId, model);
-      if (!isCurrent()) return;
+      if (!isCurrent()) return null;
     }
 
     const prompt = buildCodeReviewPrompt(label, changeset);
@@ -281,24 +293,27 @@ export async function runCodeReview(options: {
         );
     });
 
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
     const parts = parseCodeReviewResponse(reply);
+    const result: CodeReviewResult = {
+      ...parts,
+      modelName: model?.name ?? null,
+      fileCount: changeset.fileCount,
+      omittedPaths: changeset.omittedPaths,
+      createdAt: Date.now(),
+    };
     update({
       status: "ready",
       error: null,
-      result: {
-        ...parts,
-        modelName: model?.name ?? null,
-        fileCount: changeset.fileCount,
-        omittedPaths: changeset.omittedPaths,
-        createdAt: Date.now(),
-      },
+      result,
     });
+    return result;
   } catch (cause) {
     update({
       status: "error",
       error: cause instanceof Error ? cause.message : "Code review failed.",
     });
+    return null;
   } finally {
     unlisten?.();
     if (isCurrent()) activeReviews.delete(key);
