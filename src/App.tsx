@@ -8,6 +8,15 @@ import {
 } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { navigationItems, screenTitles } from "./app/navigation";
+import {
+  findGlobalShortcut,
+  findLeaderShortcut,
+  formatChord,
+  leaderHintGroups,
+  resolveShortcutBindings,
+  shouldYieldToVim,
+  type ShortcutId,
+} from "./app/shortcuts";
 import laplaceLogo from "./assets/brand/laplace-logo.png";
 import { AppServiceError, type AppService } from "./services/app-service";
 import type {
@@ -19,6 +28,7 @@ import type {
   ReviewDiffBaseline,
   RookContextChip,
   RookMode,
+  RookTodoItem,
   UiPreferences,
 } from "./services/contracts";
 import {
@@ -50,7 +60,15 @@ import type {
   EditorSelection,
 } from "./features/editor/EditorContextInspector";
 import type { PendingInlinePatch } from "./features/editor/InlinePatchOverlay";
-import { QuickOpenDialog } from "./features/editor/QuickOpenDialog";
+import {
+  dispatchInlineEdit,
+  EDITOR_COMMAND_EVENT,
+  type EditorCommand,
+} from "./features/editor/editor-commands";
+import {
+  FileFinderModal,
+  type FinderMode,
+} from "./features/editor/FileFinderModal";
 import { WorkspaceScreen } from "./features/editor/WorkspaceScreen";
 import { cancelProjectXRays } from "./features/editor/xray-runner";
 import {
@@ -93,6 +111,7 @@ import {
   finishSegmentTool,
   joinRookTurnText,
   nextSegmentTextStart,
+  pickRookToolDetails,
   upsertSegmentTool,
 } from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
@@ -495,11 +514,18 @@ export function App({ service, browserPreview = false }: AppProps) {
   } | null>(null);
   const [trustBusy, setTrustBusy] = useState(false);
   const [trustError, setTrustError] = useState<string>();
-  const [shortcutLeader, setShortcutLeader] = useState<"ctrl-b" | null>(null);
+  const [shortcutLeader, setShortcutLeader] = useState(false);
+  const shortcutBindings = useMemo(
+    () => resolveShortcutBindings(preferences.keybindings),
+    [preferences.keybindings],
+  );
+  const shortcutText = (id: ShortcutId) => formatChord(shortcutBindings[id]);
+  const leaderText = (id: ShortcutId) =>
+    `${shortcutText("leader.prefix")} ${shortcutText(id)}`;
   const [paneFocusNonce, setPaneFocusNonce] = useState(0);
   const [xrayTriggerNonce, setXrayTriggerNonce] = useState(0);
   const [splitLimitNotice, setSplitLimitNotice] = useState<string | null>(null);
-  const shortcutLeaderRef = useRef<"ctrl-b" | null>(null);
+  const shortcutLeaderRef = useRef(false);
   const leaderTimerRef = useRef<number | undefined>(undefined);
   const splitLimitTimerRef = useRef<number | undefined>(undefined);
   const windowSwitchEpochRef = useRef(0);
@@ -518,9 +544,7 @@ export function App({ service, browserPreview = false }: AppProps) {
   const [nativeError, setNativeError] = useState<AppServiceError>();
   const [nativeEvent, setNativeEvent] = useState<AppEvent>();
   const [nativePending, setNativePending] = useState(false);
-  const [quickOpenOpen, setQuickOpenOpen] = useState(false);
-  const [quickOpenFiles, setQuickOpenFiles] = useState<string[]>([]);
-  const [quickOpenLoading, setQuickOpenLoading] = useState(false);
+  const [finderMode, setFinderMode] = useState<FinderMode | null>(null);
   const [revealTarget, setRevealTarget] = useState<{
     key: string;
     line: number;
@@ -556,6 +580,7 @@ export function App({ service, browserPreview = false }: AppProps) {
   const rookAttemptedProjectId = useRef<string | undefined>(undefined);
   const rookDraftByProject = useRef<Record<string, string>>({});
   const rookToolNamesRef = useRef(new Map<string, string>());
+  const rookToolStartsRef = useRef(new Map<string, number>());
   const syncInFlightRef = useRef(false);
   const syncQueuedRef = useRef(false);
   const draftTimersRef = useRef<Map<string, number>>(new Map());
@@ -823,7 +848,6 @@ export function App({ service, browserPreview = false }: AppProps) {
     // Release heavy transient caches so background windows retain minimal RAM.
     setPaletteFiles([]);
     setPaletteSymbols([]);
-    setQuickOpenFiles([]);
     setEditorDiagnostics([]);
     setEditorSelection(null);
     setEditorCursor(null);
@@ -1971,7 +1995,10 @@ export function App({ service, browserPreview = false }: AppProps) {
         const agentEvent = params?.event as Record<string, unknown> | undefined;
         const runId =
           typeof params?.runId === "string" ? params.runId : undefined;
-        if (runId) store.setRunId(runId);
+        if (runId) {
+          store.setRunId(runId);
+          store.setPromptPending(false);
+        }
 
         if (
           agentEvent?.type === "text_delta" &&
@@ -2026,6 +2053,10 @@ export function App({ service, browserPreview = false }: AppProps) {
                 planOnly: Boolean(pendingPlan),
                 planOriginalPrompt: pendingPlan?.prompt,
                 planOriginalContext: pendingPlan?.context,
+                stats: {
+                  startedAt: Date.now(),
+                  model: store.currentModel?.name,
+                },
               },
             ];
           });
@@ -2036,7 +2067,9 @@ export function App({ service, browserPreview = false }: AppProps) {
           typeof agentEvent.summary === "string"
         ) {
           rookToolNamesRef.current.set(agentEvent.id, agentEvent.name);
+          rookToolStartsRef.current.set(agentEvent.id, Date.now());
           const startedTool = {
+            ...pickRookToolDetails(agentEvent),
             id: agentEvent.id as string,
             name: agentEvent.name as string,
             summary: agentEvent.summary as string,
@@ -2059,6 +2092,11 @@ export function App({ service, browserPreview = false }: AppProps) {
         ) {
           const toolName = rookToolNamesRef.current.get(agentEvent.id);
           rookToolNamesRef.current.delete(agentEvent.id);
+          const toolStartedAt = rookToolStartsRef.current.get(agentEvent.id);
+          rookToolStartsRef.current.delete(agentEvent.id);
+          const toolWallMs =
+            toolStartedAt === undefined ? 0 : Date.now() - toolStartedAt;
+          const finishDetails = pickRookToolDetails(agentEvent);
           updateAssistant(runId, (message) => {
             const matchedTool = (message.tools ?? []).find(
               (tool) => tool.id === agentEvent.id,
@@ -2095,15 +2133,22 @@ export function App({ service, browserPreview = false }: AppProps) {
               ...message,
               readFiles,
               touchedFiles,
+              stats: message.stats
+                ? {
+                    ...message.stats,
+                    toolMs: (message.stats.toolMs ?? 0) + toolWallMs,
+                  }
+                : message.stats,
               tools: (message.tools ?? []).map((tool) =>
                 tool.id === agentEvent.id
-                  ? { ...tool, status: nextStatus }
+                  ? { ...tool, ...finishDetails, status: nextStatus }
                   : tool,
               ),
               segments: finishSegmentTool(
                 message.segments,
                 agentEvent.id as string,
                 nextStatus,
+                finishDetails,
               ),
             };
           });
@@ -2149,6 +2194,30 @@ export function App({ service, browserPreview = false }: AppProps) {
           typeof agentEvent.message === "string"
         ) {
           store.setError(agentEvent.message);
+          store.setPromptPending(false);
+        } else if (agentEvent?.type === "compaction") {
+          if (agentEvent.phase === "start") {
+            store.setCompacting(
+              agentEvent.reason === "manual" ? "manual" : "auto",
+            );
+          } else if (agentEvent.willRetry === true) {
+            store.setCompacting("retrying");
+          } else {
+            store.setCompacting(null);
+            if (
+              agentEvent.reason !== "manual" &&
+              typeof agentEvent.error === "string"
+            ) {
+              store.setError(
+                `Automatic compaction failed: ${agentEvent.error}`,
+              );
+            }
+          }
+        } else if (
+          agentEvent?.type === "todo_updated" &&
+          Array.isArray(agentEvent.tasks)
+        ) {
+          store.setTodos(agentEvent.tasks as RookTodoItem[]);
         } else if (agentEvent?.type === "context_usage" && agentEvent.usage) {
           store.setContextUsage(
             agentEvent.usage as {
@@ -2157,20 +2226,57 @@ export function App({ service, browserPreview = false }: AppProps) {
               percent?: number;
             },
           );
-        } else if (
-          agentEvent?.type === "task_receipt" &&
-          typeof agentEvent.text === "string"
-        ) {
-          store.setTaskReceipt(agentEvent.text);
+        } else if (agentEvent?.type === "usage") {
+          const inputTokens =
+            typeof agentEvent.inputTokens === "number"
+              ? agentEvent.inputTokens
+              : 0;
+          const outputTokens =
+            typeof agentEvent.outputTokens === "number"
+              ? agentEvent.outputTokens
+              : 0;
+          updateAssistant(runId, (message) => {
+            const stats = message.stats ?? {
+              startedAt: Date.now(),
+              model: store.currentModel?.name,
+            };
+            return {
+              ...message,
+              stats: {
+                ...stats,
+                inputTokens: (stats.inputTokens ?? 0) + inputTokens,
+                outputTokens: (stats.outputTokens ?? 0) + outputTokens,
+              },
+            };
+          });
         } else if (agentEvent?.type === "run_settled") {
           const wasCancelled = agentEvent.aborted === true || store.cancelling;
           store.setCancelling(false);
+          const usage = store.contextUsage;
           updateAssistant(runId, (message) => ({
             ...message,
             cancelled: wasCancelled ? true : message.cancelled,
-            incomplete: !wasCancelled && message.stopReason === "toolUse",
+            incomplete:
+              !wasCancelled &&
+              (message.stopReason === "toolUse" ||
+                message.stopReason === "length" ||
+                (rookModeRef.current === "build" &&
+                  store.todos.some((todo) => todo.status !== "completed"))),
+            stats:
+              message.stats && message.stats.elapsedMs === undefined
+                ? {
+                    ...message.stats,
+                    elapsedMs: Date.now() - message.stats.startedAt,
+                    contextTokens: usage?.tokens ?? null,
+                    contextWindow: usage?.contextWindow,
+                    contextPercent:
+                      typeof usage?.percent === "number" ? usage.percent : null,
+                  }
+                : message.stats,
           }));
           store.setRunId(undefined);
+          store.setPromptPending(false);
+          store.setQueueHeld(wasCancelled && store.queuedPrompts.length > 0);
           if (rookModeRef.current === "build" && rookProjectId.current) {
             const projectId = rookProjectId.current;
             const currentBatch = useRookStore.getState().securityBatch;
@@ -2240,34 +2346,6 @@ export function App({ service, browserPreview = false }: AppProps) {
               }
             }
           }
-          const queued = store.queuedSteering;
-          if (queued && rookSession) {
-            store.setQueuedSteering(null);
-            store.setMessages((items) => [
-              ...items,
-              {
-                role: "user",
-                text: queued.text,
-                steered: queued.mode === "steer",
-              },
-            ]);
-            void service
-              .promptRookAsk(
-                rookSession,
-                queued.text,
-                queued.context || undefined,
-              )
-              .catch((failure) =>
-                useRookStore
-                  .getState()
-                  .setError(
-                    errorMessage(
-                      failure,
-                      "Queued steering prompt could not be sent.",
-                    ),
-                  ),
-              );
-          }
           if (rookSessionStorage) {
             void service
               .listRookSessions(rookSession)
@@ -2310,18 +2388,10 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
   }
 
-  async function openQuickOpen() {
-    if (browserPreview || !activeProject) return;
-    setQuickOpenOpen(true);
-    setQuickOpenLoading(true);
-    try {
-      const files = await service.listProjectFiles(activeProject.id);
-      setQuickOpenFiles(files);
-    } catch {
-      setQuickOpenFiles([]);
-    } finally {
-      setQuickOpenLoading(false);
-    }
+  function openFinder(mode: FinderMode): boolean {
+    if (browserPreview || !activeProject) return false;
+    setFinderMode(mode);
+    return true;
   }
 
   function clearShortcutLeader() {
@@ -2329,19 +2399,19 @@ export function App({ service, browserPreview = false }: AppProps) {
       window.clearTimeout(leaderTimerRef.current);
       leaderTimerRef.current = undefined;
     }
-    shortcutLeaderRef.current = null;
-    setShortcutLeader(null);
+    shortcutLeaderRef.current = false;
+    setShortcutLeader(false);
   }
 
-  function armShortcutLeader(leader: "ctrl-b") {
+  function armShortcutLeader() {
     if (leaderTimerRef.current) {
       window.clearTimeout(leaderTimerRef.current);
     }
-    shortcutLeaderRef.current = leader;
-    setShortcutLeader(leader);
+    shortcutLeaderRef.current = true;
+    setShortcutLeader(true);
     leaderTimerRef.current = window.setTimeout(() => {
-      shortcutLeaderRef.current = null;
-      setShortcutLeader(null);
+      shortcutLeaderRef.current = false;
+      setShortcutLeader(false);
       leaderTimerRef.current = undefined;
     }, 1600);
   }
@@ -2935,6 +3005,161 @@ export function App({ service, browserPreview = false }: AppProps) {
   }
 
   useEffect(() => {
+    function runShortcut(
+      id: ShortcutId,
+      isTextEntry: boolean,
+      isNonEditorTextEntry: boolean,
+    ): boolean {
+      const { editorLayout, focusedGroupId } = useWorkspaceStore.getState();
+      const focusedGroup = findEditorGroup(editorLayout, focusedGroupId);
+      const focusedKey = focusedGroup?.activeTabKey ?? activeDocumentKey;
+      const editorActive = page === "editor" && Boolean(activeProject);
+      const navigateSplit = (direction: SplitNavDirection) => {
+        if (!editorActive) return false;
+        focusAdjacentSplitPane(direction);
+        return true;
+      };
+
+      switch (id) {
+        case "leader.prefix":
+          if (isNonEditorTextEntry) return false;
+          armShortcutLeader();
+          return true;
+        case "explorer.toggle":
+          if (!activeProject || isNonEditorTextEntry) return false;
+          setPage("editor");
+          void savePreferences({
+            ...preferences,
+            explorerCollapsed: !preferences.explorerCollapsed,
+          });
+          return true;
+        case "rook.toggleDock":
+          if (!activeProject || isNonEditorTextEntry) return false;
+          setPage("editor");
+          if (preferences.inspectorCollapsed) {
+            setRightPanelTab("rook");
+          }
+          void savePreferences({
+            ...preferences,
+            inspectorCollapsed: !preferences.inspectorCollapsed,
+          });
+          return true;
+        case "file.save":
+          void saveDocuments(
+            documents.filter((document) => document.key === focusedKey),
+          );
+          return true;
+        case "file.saveAll":
+          void saveDocuments(documents);
+          return true;
+        case "palette.toggle":
+          setPaletteOpen((open) => !open);
+          return true;
+        case "quickOpen":
+        case "leader.findFiles":
+          return openFinder("files");
+        case "finder.gitFiles":
+        case "leader.findGitFiles":
+          return openFinder("git");
+        case "finder.activeBuffer":
+        case "leader.findBuffer":
+          return openFinder("buffer");
+        case "rook.focus":
+          focusDockedRook();
+          return true;
+        case "search.focus":
+          if (!activeProject) return false;
+          if (preferences.explorerCollapsed) {
+            void savePreferences({ ...preferences, explorerCollapsed: false });
+          }
+          useAppStore.getState().focusWorkspaceSearch();
+          return true;
+        case "rook.expand":
+          if (!activeProject) return false;
+          setPage("editor");
+          setRookExpanded(!useAppStore.getState().rookExpanded);
+          return true;
+        case "xray.trigger":
+          if (!(editorActive && activeDocumentKey && !browserPreview)) {
+            return false;
+          }
+          setXrayTriggerNonce((n) => n + 1);
+          return true;
+        case "split.toggle":
+          if (!(editorActive && activeDocumentKey)) return false;
+          if (countEditorGroups(editorLayout) > 1) {
+            closeEditorSplitPane();
+          } else {
+            splitEditorPane("vertical");
+          }
+          return true;
+        case "drawer.toggle":
+          if (!activeProject || isNonEditorTextEntry) return false;
+          setPage("editor");
+          void savePreferences({
+            ...preferences,
+            bottomDrawerCollapsed: !preferences.bottomDrawerCollapsed,
+          });
+          return true;
+        case "inline.edit":
+          if (
+            !(editorActive && activeDocumentKey && !browserPreview) ||
+            isNonEditorTextEntry
+          ) {
+            return false;
+          }
+          dispatchInlineEdit();
+          return true;
+        case "history.back":
+          if (isTextEntry) return false;
+          navigateHistoryStep(-1);
+          return true;
+        case "history.forward":
+          if (isTextEntry) return false;
+          navigateHistoryStep(1);
+          return true;
+        case "leader.nextWindow":
+          cycleWindow(1);
+          return true;
+        case "leader.prevWindow":
+          cycleWindow(-1);
+          return true;
+        case "leader.listWindows":
+          setWindowSwitcherOpen(true);
+          return true;
+        case "leader.closeWindow":
+          if (!activeProject) return false;
+          requestCloseWindow();
+          return true;
+        case "leader.createWindow":
+          if (browserPreview) return false;
+          void openProject();
+          return true;
+        case "leader.splitVertical":
+          if (!editorActive) return false;
+          splitEditorPane("vertical");
+          return true;
+        case "leader.splitHorizontal":
+          if (!editorActive) return false;
+          splitEditorPane("horizontal");
+          return true;
+        case "leader.removeSplit":
+          if (!editorActive) return false;
+          closeEditorSplitPane();
+          return true;
+        case "leader.focusLeft":
+          return navigateSplit("left");
+        case "leader.focusUp":
+          return navigateSplit("up");
+        case "leader.focusDown":
+          return navigateSplit("down");
+        case "leader.focusRight":
+          return navigateSplit("right");
+        default:
+          return false;
+      }
+    }
+
     function handleShortcut(event: KeyboardEvent) {
       const target = event.target;
       const isTextEntry =
@@ -2947,7 +3172,6 @@ export function App({ service, browserPreview = false }: AppProps) {
         Boolean(target.closest(".monaco-editor")) &&
         !target.closest(".find-widget, .monaco-inputbox");
       const isNonEditorTextEntry = isTextEntry && !isMonacoInput;
-      const key = event.key.toLowerCase();
 
       if (
         event.key === "Shift" ||
@@ -2958,89 +3182,26 @@ export function App({ service, browserPreview = false }: AppProps) {
         return;
       }
 
-      if (shortcutLeaderRef.current === "ctrl-b") {
-        const isVerticalSplit =
-          event.key === "|" || (event.shiftKey && event.code === "Backslash");
-        const isHorizontalSplit =
-          event.key === "_" || (event.shiftKey && event.code === "Minus");
-        const isRemoveSplit =
-          (event.key === "-" && !event.shiftKey) ||
-          (!event.shiftKey && event.code === "Minus") ||
-          event.code === "NumpadSubtract";
-        const isNextWindow =
-          !event.shiftKey && (key === "n" || event.code === "KeyN");
-        const isPrevWindow =
-          !event.shiftKey && (key === "p" || event.code === "KeyP");
-        const isListWindows =
-          !event.shiftKey && (key === "s" || event.code === "KeyS");
-        const isCloseWindow =
-          !event.shiftKey && (key === "x" || event.code === "KeyX");
-        const isCreateWindow =
-          !event.shiftKey && (key === "c" || event.code === "KeyC");
-        const navDir: SplitNavDirection | null =
-          key === "h" || event.code === "KeyH"
-            ? "left"
-            : key === "l" || event.code === "KeyL"
-              ? "right"
-              : key === "j" || event.code === "KeyJ"
-                ? "up"
-                : key === "k" || event.code === "KeyK"
-                  ? "down"
-                  : null;
+      if (document.querySelector("[data-shortcut-recording='true']")) return;
 
+      if (
+        preferences.editorVimMode &&
+        isMonacoInput &&
+        !shortcutLeaderRef.current &&
+        shouldYieldToVim(event)
+      ) {
+        return;
+      }
+
+      if (shortcutLeaderRef.current) {
+        const leaderId = findLeaderShortcut(event, shortcutBindings);
         clearShortcutLeader();
-        if (isNextWindow) {
+        if (
+          leaderId &&
+          runShortcut(leaderId, isTextEntry, isNonEditorTextEntry)
+        ) {
           event.preventDefault();
           event.stopPropagation();
-          cycleWindow(1);
-          return;
-        }
-        if (isPrevWindow) {
-          event.preventDefault();
-          event.stopPropagation();
-          cycleWindow(-1);
-          return;
-        }
-        if (isListWindows) {
-          event.preventDefault();
-          event.stopPropagation();
-          setWindowSwitcherOpen(true);
-          return;
-        }
-        if (isCloseWindow && activeProject) {
-          event.preventDefault();
-          event.stopPropagation();
-          requestCloseWindow();
-          return;
-        }
-        if (isCreateWindow && !browserPreview) {
-          event.preventDefault();
-          event.stopPropagation();
-          void openProject();
-          return;
-        }
-        if (isVerticalSplit && page === "editor" && activeProject) {
-          event.preventDefault();
-          event.stopPropagation();
-          splitEditorPane("vertical");
-          return;
-        }
-        if (isHorizontalSplit && page === "editor" && activeProject) {
-          event.preventDefault();
-          event.stopPropagation();
-          splitEditorPane("horizontal");
-          return;
-        }
-        if (isRemoveSplit && page === "editor" && activeProject) {
-          event.preventDefault();
-          event.stopPropagation();
-          closeEditorSplitPane();
-          return;
-        }
-        if (navDir && page === "editor" && activeProject) {
-          event.preventDefault();
-          event.stopPropagation();
-          focusAdjacentSplitPane(navDir);
           return;
         }
         if (event.key === "Escape") {
@@ -3050,160 +3211,61 @@ export function App({ service, browserPreview = false }: AppProps) {
         }
       }
 
+      const globalId = findGlobalShortcut(event, shortcutBindings);
       if (
-        event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.shiftKey &&
-        key === "b" &&
-        !isNonEditorTextEntry
+        globalId &&
+        runShortcut(globalId, isTextEntry, isNonEditorTextEntry)
       ) {
         event.preventDefault();
         event.stopPropagation();
-        armShortcutLeader("ctrl-b");
-        return;
-      }
-
-      if (
-        event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.shiftKey &&
-        key === "e" &&
-        activeProject &&
-        !isNonEditorTextEntry
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        setPage("editor");
-        void savePreferences({
-          ...preferences,
-          explorerCollapsed: !preferences.explorerCollapsed,
-        });
-        return;
-      }
-
-      if (
-        event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.shiftKey &&
-        key === "r" &&
-        activeProject &&
-        !isNonEditorTextEntry
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        setPage("editor");
-        if (preferences.inspectorCollapsed) {
-          setRightPanelTab("rook");
-        }
-        void savePreferences({
-          ...preferences,
-          inspectorCollapsed: !preferences.inspectorCollapsed,
-        });
-        return;
-      }
-
-      if ((event.metaKey || event.ctrlKey) && key === "s") {
-        event.preventDefault();
-        const focused = findEditorGroup(
-          useWorkspaceStore.getState().editorLayout,
-          useWorkspaceStore.getState().focusedGroupId,
-        );
-        const focusedKey = focused?.activeTabKey ?? activeDocumentKey;
-        void saveDocuments(
-          event.shiftKey
-            ? documents
-            : documents.filter((document) => document.key === focusedKey),
-        );
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        event.shiftKey &&
-        key === "p"
-      ) {
-        event.preventDefault();
-        setPaletteOpen((open) => !open);
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.shiftKey &&
-        key === "p" &&
-        activeProject &&
-        !browserPreview
-      ) {
-        event.preventDefault();
-        void openQuickOpen();
-      } else if ((event.metaKey || event.ctrlKey) && key === "l") {
-        event.preventDefault();
-        focusDockedRook();
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        event.shiftKey &&
-        key === "f" &&
-        activeProject
-      ) {
-        event.preventDefault();
-        if (preferences.explorerCollapsed) {
-          void savePreferences({ ...preferences, explorerCollapsed: false });
-        }
-        useAppStore.getState().focusWorkspaceSearch();
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        event.shiftKey &&
-        key === "r" &&
-        activeProject
-      ) {
-        event.preventDefault();
-        setPage("editor");
-        setRookExpanded(!useAppStore.getState().rookExpanded);
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        event.shiftKey &&
-        key === "x" &&
-        page === "editor" &&
-        activeProject &&
-        activeDocumentKey &&
-        !browserPreview
-      ) {
-        event.preventDefault();
-        setXrayTriggerNonce((n) => n + 1);
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        event.key === "\\" &&
-        page === "editor" &&
-        activeProject &&
-        activeDocumentKey
-      ) {
-        event.preventDefault();
-        const currentLayout = useWorkspaceStore.getState().editorLayout;
-        if (countEditorGroups(currentLayout) > 1) {
-          closeEditorSplitPane();
-        } else {
-          splitEditorPane("vertical");
-        }
-      } else if (event.altKey && event.key === "ArrowLeft" && !isTextEntry) {
-        event.preventDefault();
-        navigateHistoryStep(-1);
-      } else if (event.altKey && event.key === "ArrowRight" && !isTextEntry) {
-        event.preventDefault();
-        navigateHistoryStep(1);
-      } else if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.shiftKey &&
-        key === "j" &&
-        activeProject &&
-        !isNonEditorTextEntry
-      ) {
-        event.preventDefault();
-        setPage("editor");
-        void savePreferences({
-          ...preferences,
-          bottomDrawerCollapsed: !preferences.bottomDrawerCollapsed,
-        });
       }
     }
+
+    function handleEditorCommand(event: Event) {
+      const command = (event as CustomEvent<EditorCommand>).detail;
+      if (page !== "editor" || !activeProject) return;
+      const { editorLayout, focusedGroupId } = useWorkspaceStore.getState();
+      const focusedGroup = findEditorGroup(editorLayout, focusedGroupId);
+      const focusedDoc = documents.find(
+        (document) =>
+          document.key === (focusedGroup?.activeTabKey ?? activeDocumentKey),
+      );
+      switch (command) {
+        case "save":
+          if (focusedDoc) void saveDocuments([focusedDoc]);
+          return;
+        case "saveAll":
+          void saveDocuments(documents);
+          return;
+        case "close":
+          if (focusedDoc) closeDocument(focusedDoc, focusedGroup?.id);
+          return;
+        case "saveClose":
+          if (!focusedDoc) return;
+          void saveDocuments([focusedDoc]).then((saved) => {
+            if (saved) {
+              closeDocument(
+                { ...focusedDoc, savedContent: focusedDoc.content },
+                focusedGroup?.id,
+              );
+            }
+          });
+          return;
+        case "splitHorizontal":
+          splitEditorPane("horizontal");
+          return;
+        case "splitVertical":
+          splitEditorPane("vertical");
+          return;
+      }
+    }
+
     window.addEventListener("keydown", handleShortcut, true);
-    return () => window.removeEventListener("keydown", handleShortcut, true);
+    window.addEventListener(EDITOR_COMMAND_EVENT, handleEditorCommand);
+    return () => {
+      window.removeEventListener("keydown", handleShortcut, true);
+      window.removeEventListener(EDITOR_COMMAND_EVENT, handleEditorCommand);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     preferences,
@@ -3216,6 +3278,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     page,
     navHistory,
     navHistoryIndex,
+    shortcutBindings,
   ]);
 
   useEffect(() => {
@@ -3320,8 +3383,8 @@ export function App({ service, browserPreview = false }: AppProps) {
       })),
       {
         id: "search-workspace",
-        label: "Search Workspace Text",
-        description: "Find code across repository files (⌘⇧F)",
+        label: "Filter File Tree",
+        description: `Filter the file tree by name (${shortcutText("search.focus")})`,
         category: "action",
         run: () => {
           if (preferences.explorerCollapsed) {
@@ -3333,9 +3396,9 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "open-quick-open",
         label: "Quick Open File",
-        description: "Jump to a workspace file (⌘P)",
+        description: `Jump to a workspace file (${shortcutText("quickOpen")})`,
         category: "action",
-        run: () => void openQuickOpen(),
+        run: () => void openFinder("files"),
       },
       {
         id: "open-verify-drawer",
@@ -3365,7 +3428,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         label: preferences.explorerCollapsed
           ? "Show file explorer"
           : "Hide file explorer",
-        description: "Toggle the Workspace left sidebar (Ctrl+E)",
+        description: `Toggle the Workspace left sidebar (${shortcutText("explorer.toggle")})`,
         category: "action",
         run: () =>
           void savePreferences({
@@ -3378,7 +3441,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         label: preferences.bottomDrawerCollapsed
           ? "Show bottom tools drawer"
           : "Hide bottom tools drawer",
-        description: "Toggle Terminal, Run, Git, and Verify (⌘J)",
+        description: `Toggle Terminal, Run, Git, and Verify (${shortcutText("drawer.toggle")})`,
         category: "action",
         run: () => {
           setPage("editor");
@@ -3393,7 +3456,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         label: preferences.inspectorCollapsed
           ? "Show Rook dock"
           : "Hide Rook dock",
-        description: "Toggle the Workspace Rook & context dock (Ctrl+R)",
+        description: `Toggle the Workspace Rook & context dock (${shortcutText("rook.toggleDock")})`,
         category: "action",
         run: () =>
           void savePreferences({
@@ -3404,7 +3467,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "split-editor-vertical",
         label: "Split editor vertically",
-        description: "Split active editor pane side-by-side (Ctrl+B |)",
+        description: `Split active editor pane side-by-side (${leaderText("leader.splitVertical")})`,
         category: "action",
         run: () => {
           setPage("editor");
@@ -3414,7 +3477,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "split-editor-horizontal",
         label: "Split editor horizontally",
-        description: "Split active editor pane top/bottom (Ctrl+B _)",
+        description: `Split active editor pane top/bottom (${leaderText("leader.splitHorizontal")})`,
         category: "action",
         run: () => {
           setPage("editor");
@@ -3424,7 +3487,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "close-active-split",
         label: "Close active split pane",
-        description: "Remove focused split screen (Ctrl+B -)",
+        description: `Remove focused split screen (${leaderText("leader.removeSplit")})`,
         category: "action",
         run: () => {
           setPage("editor");
@@ -3434,7 +3497,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "focus-next-split-group",
         label: "Focus next split pane",
-        description: "Navigate splits with Ctrl+B h/j/k/l",
+        description: `Navigate splits with ${shortcutText("leader.prefix")} ${shortcutText("leader.focusLeft")}/${shortcutText("leader.focusUp")}/${shortcutText("leader.focusDown")}/${shortcutText("leader.focusRight")}`,
         category: "action",
         run: () => {
           setPage("editor");
@@ -3447,35 +3510,35 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "window-open-new",
         label: "Open project in new window",
-        description: "Load another project into a screen (Ctrl+B c)",
+        description: `Load another project into a screen (${leaderText("leader.createWindow")})`,
         category: "action",
         run: () => void openProject(),
       },
       {
         id: "window-list",
         label: "List workspace windows",
-        description: "Switch or close open project windows (Ctrl+B s)",
+        description: `Switch or close open project windows (${leaderText("leader.listWindows")})`,
         category: "action",
         run: () => setWindowSwitcherOpen(true),
       },
       {
         id: "window-next",
         label: "Next workspace window",
-        description: "Switch to next project screen (Ctrl+B n)",
+        description: `Switch to next project screen (${leaderText("leader.nextWindow")})`,
         category: "action",
         run: () => cycleWindow(1),
       },
       {
         id: "window-prev",
         label: "Previous workspace window",
-        description: "Switch to previous project screen (Ctrl+B p)",
+        description: `Switch to previous project screen (${leaderText("leader.prevWindow")})`,
         category: "action",
         run: () => cycleWindow(-1),
       },
       {
         id: "window-close",
         label: "Close current workspace window",
-        description: "Close active project screen (Ctrl+B x)",
+        description: `Close active project screen (${leaderText("leader.closeWindow")})`,
         category: "action",
         run: () => requestCloseWindow(),
       },
@@ -3496,8 +3559,7 @@ export function App({ service, browserPreview = false }: AppProps) {
             {
               id: "rook-xray-active-file",
               label: "Rook: X-Ray Active File",
-              description:
-                "Summarize code blocks in background with Rook (⌘⇧X)",
+              description: `Summarize code blocks in background with Rook (${shortcutText("xray.trigger")})`,
               category: "rook" as const,
               run: () => {
                 setPage("editor");
@@ -3509,7 +3571,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       {
         id: "rook-focus-docked",
         label: "Focus Docked Rook Co-pilot",
-        description: "Open and focus Rook beside the Editor (⌘L)",
+        description: `Open and focus Rook beside the Editor (${shortcutText("rook.focus")})`,
         category: "rook",
         run: () => focusDockedRook(),
       },
@@ -3518,7 +3580,7 @@ export function App({ service, browserPreview = false }: AppProps) {
         label: useAppStore.getState().rookExpanded
           ? "Dock Rook Co-pilot"
           : "Expand Rook Focus View",
-        description: "Toggle full-width Rook panel (⌘⇧R)",
+        description: `Toggle full-width Rook panel (${shortcutText("rook.expand")})`,
         category: "rook",
         run: () => {
           setPage("editor");
@@ -3688,11 +3750,10 @@ export function App({ service, browserPreview = false }: AppProps) {
     rookMode,
     paletteFiles,
     paletteSymbols,
+    shortcutBindings,
   ]);
 
-  const platformShortcut = /Mac|iPhone|iPad/.test(navigator.platform)
-    ? "⌘⇧P"
-    : "Ctrl⇧P";
+  const platformShortcut = shortcutText("palette.toggle");
 
   const workbenchKeepAlive = Boolean(activeProject && !browserPreview);
 
@@ -4128,7 +4189,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       onEqualizeSplitBranch={(branchId) => {
         setEditorLayout((cur) => equalizeSplitBranch(cur, branchId));
       }}
-      onOpenQuickOpen={() => void openQuickOpen()}
+      onOpenQuickOpen={() => openFinder("files")}
       revealTarget={revealTarget}
       editorSelection={editorSelection}
       onEditorSelectionChange={setEditorSelection}
@@ -4365,6 +4426,13 @@ export function App({ service, browserPreview = false }: AppProps) {
           )
         : [],
     [documents, pendingCloseWindowId],
+  );
+
+  const finderGroup = findEditorGroup(editorLayout, focusedGroupId);
+  const finderBuffer = documents.find(
+    (doc) =>
+      doc.projectId === activeProject?.id &&
+      doc.key === (finderGroup?.activeTabKey ?? activeDocumentKey),
   );
 
   const isTauriRuntime =
@@ -4620,14 +4688,35 @@ export function App({ service, browserPreview = false }: AppProps) {
         </div>
       )}
 
-      <QuickOpenDialog
-        open={quickOpenOpen}
-        files={quickOpenFiles}
-        loading={quickOpenLoading}
-        onOpenChange={setQuickOpenOpen}
-        onSelectFile={(relativePath, openInSplit) => {
+      <FileFinderModal
+        open={finderMode !== null}
+        mode={finderMode ?? "files"}
+        service={service}
+        projectId={activeProject?.id}
+        isGitRepository={activeProject?.isGitRepository ?? false}
+        gitStatus={editorGitStatus}
+        buffer={finderBuffer}
+        dirtyPaths={documents
+          .filter(
+            (doc) =>
+              doc.projectId === activeProject?.id &&
+              doc.content !== doc.savedContent,
+          )
+          .map((doc) => doc.path)}
+        onBufferChange={(content) =>
+          setDocuments((current) =>
+            current.map((doc) =>
+              doc.key === finderBuffer?.key ? { ...doc, content } : doc,
+            ),
+          )
+        }
+        onModeChange={setFinderMode}
+        onOpenChange={(open) => {
+          if (!open) setFinderMode(null);
+        }}
+        onOpenFile={(relativePath, options) => {
           navigateTo("editor");
-          void openProjectFile(relativePath, { split: openInSplit });
+          void openProjectFile(relativePath, options);
         }}
       />
 
@@ -4705,7 +4794,7 @@ export function App({ service, browserPreview = false }: AppProps) {
                     role="tab"
                     aria-selected={win.isActive}
                     className={`statusbar-window-chip${win.isActive ? " is-active" : ""}`}
-                    title={`${win.name} (${win.path}) — Ctrl+B n/p switch · Ctrl+B s list · Ctrl+B x close`}
+                    title={`${win.name} (${win.path}) — ${shortcutText("leader.prefix")} ${shortcutText("leader.nextWindow")}/${shortcutText("leader.prevWindow")} switch · ${shortcutText("leader.prefix")} ${shortcutText("leader.listWindows")} list · ${shortcutText("leader.prefix")} ${shortcutText("leader.closeWindow")} close`}
                     onClick={() => switchToWindow(win.id)}
                   >
                     <span className="statusbar-window-idx">{idx + 1}:</span>
@@ -4721,7 +4810,7 @@ export function App({ service, browserPreview = false }: AppProps) {
                 <button
                   type="button"
                   className="statusbar-window-list-btn"
-                  title="List workspace windows (Ctrl+B s)"
+                  title={`List workspace windows (${leaderText("leader.listWindows")})`}
                   aria-label="List workspace windows"
                   onClick={() => setWindowSwitcherOpen(true)}
                 >
@@ -4770,15 +4859,20 @@ export function App({ service, browserPreview = false }: AppProps) {
             )}
         </div>
         <div className="statusbar-group statusbar-secondary">
-          {shortcutLeader === "ctrl-b" ? (
+          {shortcutLeader ? (
             <span className="statusbar-chord-badge" role="status">
-              Ctrl+B → n/p Win · s List · x Close · c New · |/_/- Split ·
-              h/j/k/l Move · Esc
+              {shortcutText("leader.prefix")} →{" "}
+              {leaderHintGroups(shortcutBindings)
+                .map((group) => `${group.keys} ${group.label}`)
+                .join(" · ")}{" "}
+              · Esc
             </span>
           ) : (
             <span>
-              Ctrl+B n/p/s/x Win · Ctrl+B |/_/- Split · Ctrl+E Files · Ctrl+R
-              Rook · ⌘J Drawer
+              {shortcutText("leader.prefix")} Win/Split/Move ·{" "}
+              {shortcutText("explorer.toggle")} Files ·{" "}
+              {shortcutText("rook.toggleDock")} Rook ·{" "}
+              {shortcutText("drawer.toggle")} Drawer
             </span>
           )}
           <span className="status-separator" />

@@ -5,6 +5,7 @@ import {
   extractReadFileFromToolSummary,
   extractTouchedFileFromToolSummary,
   finishSegmentTool,
+  formatResponseStats,
   hasPendingTouchedDiff,
   joinRookTurnText,
   nextSegmentTextStart,
@@ -42,6 +43,21 @@ describe("rook-markdown", () => {
       { kind: "list", ordered: false, items: ["First item", "Second item"] },
       { kind: "blockquote", text: "Note about safety" },
       { kind: "code", language: "ts", code: "export const ok = true;" },
+    ]);
+  });
+
+  it("renders partial streamed block prefixes as paragraphs instead of hanging", () => {
+    expect(parseRookMarkdown("## ")).toEqual([
+      { kind: "paragraph", text: "## " },
+    ]);
+    expect(parseRookMarkdown("- ")).toEqual([
+      { kind: "paragraph", text: "- " },
+    ]);
+    expect(parseRookMarkdown("1. ")).toEqual([
+      { kind: "paragraph", text: "1. " },
+    ]);
+    expect(parseRookMarkdown("```ts src/App.tsx")).toEqual([
+      { kind: "paragraph", text: "```ts src/App.tsx" },
     ]);
   });
 
@@ -146,6 +162,74 @@ describe("rook-markdown", () => {
         buildTarget: "direct",
       }),
     ).toBe(true);
+  });
+
+  it("merges tool finish details without losing the start summary", () => {
+    const segs = finishSegmentTool(
+      upsertSegmentTool([], {
+        id: "b1",
+        name: "bash",
+        summary: "pnpm test",
+        status: "running",
+        detail: "$ pnpm test",
+      }),
+      "b1",
+      "error",
+      { output: "1 failed", durationMs: 1500, truncated: true },
+    );
+    expect(segs).toEqual([
+      {
+        kind: "tools",
+        tools: [
+          {
+            id: "b1",
+            name: "bash",
+            summary: "pnpm test",
+            status: "error",
+            detail: "$ pnpm test",
+            output: "1 failed",
+            durationMs: 1500,
+            truncated: true,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("formats per-response stats and omits unreported metrics", () => {
+    expect(
+      formatResponseStats({
+        startedAt: 0,
+        model: "gpt-x",
+        inputTokens: 12_400,
+        outputTokens: 842,
+        contextPercent: 34.2,
+        contextTokens: 68_000,
+        contextWindow: 200_000,
+        elapsedMs: 6200,
+      }),
+    ).toBe(
+      "in 12.4k · out 842 · ctx 34% (68.0k/200.0k) · 6.2s · 135.8 tok/s · gpt-x",
+    );
+    expect(
+      formatResponseStats({
+        startedAt: 0,
+        contextPercent: null,
+        contextTokens: null,
+        elapsedMs: 800,
+      }),
+    ).toBe("0.8s");
+  });
+
+  it("excludes tool time from tok/s and formats long runs in minutes", () => {
+    expect(
+      formatResponseStats({
+        startedAt: 0,
+        outputTokens: 600,
+        elapsedMs: 323_700,
+        toolMs: 293_700,
+      }),
+    ).toBe("out 600 · 5m 24s · 20.0 tok/s");
   });
 
   it("interleaves inference text and tool batches chronologically", () => {

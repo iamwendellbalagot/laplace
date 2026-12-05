@@ -4,15 +4,36 @@ import * as monacoApi from "monaco-editor";
 import { Uri, type editor as MonacoEditor } from "monaco-editor";
 import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import TypeScriptWorker from "monaco-editor/language/typescript/ts.worker?worker";
+import { initVimMode, VimMode, type VimAdapterInstance } from "monaco-vim";
 import type { AppService } from "../../services/app-service";
 import type { EditorDiagnostic } from "../../services/contracts";
 import type { GutterLineMarker } from "./git-gutter";
+import { dispatchEditorCommand } from "./editor-commands";
+import { registerMakefileLanguage } from "./makefile-language";
 import { monacoThemeFor, registerLaplaceMonacoThemes } from "./monaco-theme";
 import { registerMonacoLifecycleHandlers } from "./monaco-lifecycle";
 import { hydrateWorkspaceTypeScript } from "./ts-project-hydration";
 
 loader.config({ monaco: monacoApi });
 registerLaplaceMonacoThemes(monacoApi);
+registerMakefileLanguage(monacoApi);
+
+// monaco-vim exposes its Ex registry on the adapter class but does not type it.
+const vimExRegistry = (VimMode as unknown as { Vim: VimExRegistry }).Vim;
+type VimExRegistry = {
+  defineEx(name: string, prefix: string, fn: () => void): void;
+};
+vimExRegistry.defineEx("write", "w", () => dispatchEditorCommand("save"));
+vimExRegistry.defineEx("wall", "wa", () => dispatchEditorCommand("saveAll"));
+vimExRegistry.defineEx("quit", "q", () => dispatchEditorCommand("close"));
+vimExRegistry.defineEx("wq", "wq", () => dispatchEditorCommand("saveClose"));
+vimExRegistry.defineEx("xit", "x", () => dispatchEditorCommand("saveClose"));
+vimExRegistry.defineEx("split", "sp", () =>
+  dispatchEditorCommand("splitHorizontal"),
+);
+vimExRegistry.defineEx("vsplit", "vsp", () =>
+  dispatchEditorCommand("splitVertical"),
+);
 
 self.MonacoEnvironment = {
   getWorker(_moduleId, label) {
@@ -94,9 +115,10 @@ export function CodeEditor({
   onSelectionChange,
   onCursorChange,
   onDiagnosticsChange,
-  onTriggerInlineCommand,
   onFocus,
   onMount,
+  vimMode = false,
+  relativeLineNumbers = false,
 }: {
   path: string;
   value: string;
@@ -114,9 +136,10 @@ export function CodeEditor({
   onSelectionChange?: (selection: CodeSelectionChange | null) => void;
   onCursorChange?: (cursor: CodeCursorChange) => void;
   onDiagnosticsChange?: (diagnostics: EditorDiagnostic[]) => void;
-  onTriggerInlineCommand?: () => void;
   onFocus?: () => void;
   onMount?: OnMount;
+  vimMode?: boolean;
+  relativeLineNumbers?: boolean;
 }) {
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
@@ -127,17 +150,19 @@ export function CodeEditor({
   const selectionCbRef = useRef(onSelectionChange);
   const cursorCbRef = useRef(onCursorChange);
   const diagnosticsCbRef = useRef(onDiagnosticsChange);
-  const inlineCommandCbRef = useRef(onTriggerInlineCommand);
   const focusCbRef = useRef(onFocus);
   const disposablesRef = useRef<monacoApi.IDisposable[]>([]);
   const cleanupVersionRef = useRef(0);
   const focusedPaneRef = useRef(isFocusedPane);
+  const vimModeRef = useRef(vimMode);
+  const vimHudRef = useRef<HTMLDivElement | null>(null);
+  const vimAdapterRef = useRef<VimAdapterInstance | null>(null);
   selectionCbRef.current = onSelectionChange;
   cursorCbRef.current = onCursorChange;
   diagnosticsCbRef.current = onDiagnosticsChange;
-  inlineCommandCbRef.current = onTriggerInlineCommand;
   focusCbRef.current = onFocus;
   focusedPaneRef.current = isFocusedPane;
+  vimModeRef.current = vimMode;
 
   useEffect(() => {
     cleanupVersionRef.current += 1;
@@ -150,6 +175,25 @@ export function CodeEditor({
       });
     };
   }, []);
+
+  function attachVim() {
+    const editor = editorRef.current;
+    const hud = vimHudRef.current;
+    if (!editor || !hud || !vimModeRef.current || vimAdapterRef.current) return;
+    vimAdapterRef.current = initVimMode(editor, hud);
+  }
+
+  function detachVim() {
+    vimAdapterRef.current?.dispose();
+    vimAdapterRef.current = null;
+  }
+
+  useEffect(() => {
+    if (vimMode) attachVim();
+    else detachVim();
+  }, [vimMode]);
+
+  useEffect(() => () => detachVim(), []);
 
   function emitDiagnosticsForCurrentModel() {
     if (!focusedPaneRef.current) return;
@@ -276,144 +320,157 @@ export function CodeEditor({
   }, [theme]);
 
   return (
-    <Editor
-      path={projectModelUri(projectId, path)}
-      language={languageFor(path)}
-      value={value}
-      keepCurrentModel
-      theme={monacoThemeFor(theme)}
-      beforeMount={registerLaplaceMonacoThemes}
-      onChange={(next) => {
-        if (!focusedPaneRef.current && !editorRef.current?.hasTextFocus()) {
-          return;
-        }
-        onChange(next ?? "");
-      }}
-      onMount={(editor, monaco) => {
-        editorRef.current = editor;
-        monacoRef.current = monaco;
-        registerLaplaceMonacoThemes(monaco);
-        monaco.editor.setTheme(monacoThemeFor(theme));
-        if (!decorationsRef.current) {
-          decorationsRef.current = editor.createDecorationsCollection();
-        }
-        if (!xrayDecorationsRef.current) {
-          xrayDecorationsRef.current = editor.createDecorationsCollection();
-        }
-        if (xrayHighlight) {
-          const model = editor.getModel();
-          const maxLine = Math.max(1, model?.getLineCount() ?? 1);
-          const start = Math.max(1, Math.min(xrayHighlight.startLine, maxLine));
-          const end = Math.max(start, Math.min(xrayHighlight.endLine, maxLine));
-          const cls = xrayHighlight.tone === "hover" ? "hover" : "active";
-          xrayDecorationsRef.current.set([
-            {
-              range: new monaco.Range(start, 1, end, 1),
-              options: {
-                isWholeLine: true,
-                className: `laplace-xray-line-${cls}`,
-                linesDecorationsClassName: `laplace-xray-rail-${cls}`,
-              },
-            },
-          ]);
-        }
-        editor.addAction({
-          id: "laplace.inlineCommand",
-          label: "Inline Edit with Rook (⌘K)",
-          keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK],
-          run: () => {
-            inlineCommandCbRef.current?.();
-          },
-        });
-        if (service && projectId) {
-          const prevVersion = hydratedVersions.get(projectId);
-          if (prevVersion !== syncVersion) {
-            hydratedVersions.set(projectId, syncVersion);
-            void hydrateWorkspaceTypeScript(service, monaco, projectId);
+    <>
+      <Editor
+        path={projectModelUri(projectId, path)}
+        language={languageFor(path)}
+        value={value}
+        keepCurrentModel
+        theme={monacoThemeFor(theme)}
+        beforeMount={registerLaplaceMonacoThemes}
+        onChange={(next) => {
+          if (!focusedPaneRef.current && !editorRef.current?.hasTextFocus()) {
+            return;
           }
-        }
-        if (gutterMarkers?.length) {
-          decorationsRef.current.set(
-            gutterMarkers.map((marker) => ({
-              range: new monaco.Range(marker.startLine, 1, marker.endLine, 1),
-              options: {
-                isWholeLine: true,
-                linesDecorationsClassName: `laplace-gutter-${marker.kind}`,
+          onChange(next ?? "");
+        }}
+        onMount={(editor, monaco) => {
+          editorRef.current = editor;
+          monacoRef.current = monaco;
+          registerLaplaceMonacoThemes(monaco);
+          monaco.editor.setTheme(monacoThemeFor(theme));
+          attachVim();
+          if (!decorationsRef.current) {
+            decorationsRef.current = editor.createDecorationsCollection();
+          }
+          if (!xrayDecorationsRef.current) {
+            xrayDecorationsRef.current = editor.createDecorationsCollection();
+          }
+          if (xrayHighlight) {
+            const model = editor.getModel();
+            const maxLine = Math.max(1, model?.getLineCount() ?? 1);
+            const start = Math.max(
+              1,
+              Math.min(xrayHighlight.startLine, maxLine),
+            );
+            const end = Math.max(
+              start,
+              Math.min(xrayHighlight.endLine, maxLine),
+            );
+            const cls = xrayHighlight.tone === "hover" ? "hover" : "active";
+            xrayDecorationsRef.current.set([
+              {
+                range: new monaco.Range(start, 1, end, 1),
+                options: {
+                  isWholeLine: true,
+                  className: `laplace-xray-line-${cls}`,
+                  linesDecorationsClassName: `laplace-xray-rail-${cls}`,
+                },
               },
-            })),
+            ]);
+          }
+          if (service && projectId) {
+            const prevVersion = hydratedVersions.get(projectId);
+            if (prevVersion !== syncVersion) {
+              hydratedVersions.set(projectId, syncVersion);
+              void hydrateWorkspaceTypeScript(service, monaco, projectId);
+            }
+          }
+          if (gutterMarkers?.length) {
+            decorationsRef.current.set(
+              gutterMarkers.map((marker) => ({
+                range: new monaco.Range(marker.startLine, 1, marker.endLine, 1),
+                options: {
+                  isWholeLine: true,
+                  linesDecorationsClassName: `laplace-gutter-${marker.kind}`,
+                },
+              })),
+            );
+          }
+          disposablesRef.current.push(
+            editor.onDidFocusEditorText(() => {
+              focusedPaneRef.current = true;
+              focusCbRef.current?.();
+            }),
           );
-        }
-        disposablesRef.current.push(
-          editor.onDidFocusEditorText(() => {
-            focusedPaneRef.current = true;
-            focusCbRef.current?.();
-          }),
-        );
-        disposablesRef.current.push(
-          editor.onDidChangeCursorPosition((event) => {
-            if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
-            const model = editor.getModel();
-            const word = model?.getWordAtPosition(event.position)?.word ?? null;
-            cursorCbRef.current?.({
-              line: event.position.lineNumber,
-              column: event.position.column,
-              word,
-            });
-          }),
-        );
-        disposablesRef.current.push(
-          editor.onDidChangeCursorSelection((event) => {
-            if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
-            const sel = event.selection;
-            if (sel.isEmpty()) {
-              selectionCbRef.current?.(null);
-              return;
-            }
-            const model = editor.getModel();
-            const text = model ? model.getValueInRange(sel) : "";
-            selectionCbRef.current?.({
-              startLine: sel.startLineNumber,
-              endLine: sel.endLineNumber,
-              text,
-            });
-          }),
-        );
-        disposablesRef.current.push(
-          monaco.editor.onDidChangeMarkers((uris: readonly Uri[]) => {
-            const model = editor.getModel();
-            if (!model) return;
-            if (uris.some((u: Uri) => u.toString() === model.uri.toString())) {
-              emitDiagnosticsForCurrentModel();
-            }
-          }),
-        );
-        emitDiagnosticsForCurrentModel();
-        if (revealTarget) {
-          const position = {
-            lineNumber: Math.max(1, revealTarget.line),
-            column: Math.max(1, revealTarget.column ?? 1),
-          };
-          editor.setPosition(position);
-          editor.revealLineInCenter(position.lineNumber);
-        }
-        if (focusedPaneRef.current && focusNonce) {
-          window.requestAnimationFrame(() => editor.focus());
-        }
-        onMount?.(editor, monaco);
-      }}
-      options={{
-        automaticLayout: true,
-        minimap: { enabled: false },
-        fontSize,
-        fontFamily: '"JetBrains Mono", monospace',
-        scrollBeyondLastLine: false,
-        tabSize: 2,
-        wordWrap: "off",
-        renderWhitespace: "selection",
-        largeFileOptimizations: true,
-        stopRenderingLineAfter: 10000,
-      }}
-    />
+          disposablesRef.current.push(
+            editor.onDidChangeCursorPosition((event) => {
+              if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
+              const model = editor.getModel();
+              const word =
+                model?.getWordAtPosition(event.position)?.word ?? null;
+              cursorCbRef.current?.({
+                line: event.position.lineNumber,
+                column: event.position.column,
+                word,
+              });
+            }),
+          );
+          disposablesRef.current.push(
+            editor.onDidChangeCursorSelection((event) => {
+              if (!focusedPaneRef.current && !editor.hasTextFocus()) return;
+              const sel = event.selection;
+              if (sel.isEmpty()) {
+                selectionCbRef.current?.(null);
+                return;
+              }
+              const model = editor.getModel();
+              const text = model ? model.getValueInRange(sel) : "";
+              selectionCbRef.current?.({
+                startLine: sel.startLineNumber,
+                endLine: sel.endLineNumber,
+                text,
+              });
+            }),
+          );
+          disposablesRef.current.push(
+            monaco.editor.onDidChangeMarkers((uris: readonly Uri[]) => {
+              const model = editor.getModel();
+              if (!model) return;
+              if (
+                uris.some((u: Uri) => u.toString() === model.uri.toString())
+              ) {
+                emitDiagnosticsForCurrentModel();
+              }
+            }),
+          );
+          emitDiagnosticsForCurrentModel();
+          if (revealTarget) {
+            const position = {
+              lineNumber: Math.max(1, revealTarget.line),
+              column: Math.max(1, revealTarget.column ?? 1),
+            };
+            editor.setPosition(position);
+            editor.revealLineInCenter(position.lineNumber);
+          }
+          if (focusedPaneRef.current && focusNonce) {
+            window.requestAnimationFrame(() => editor.focus());
+          }
+          onMount?.(editor, monaco);
+        }}
+        options={{
+          automaticLayout: true,
+          minimap: { enabled: false },
+          fontSize,
+          fontFamily: '"JetBrains Mono", monospace',
+          scrollBeyondLastLine: false,
+          tabSize: 2,
+          wordWrap: "off",
+          renderWhitespace: "selection",
+          largeFileOptimizations: true,
+          stopRenderingLineAfter: 10000,
+          lineNumbers: relativeLineNumbers ? "relative" : "on",
+        }}
+      />
+      {vimMode && (
+        <div
+          ref={vimHudRef}
+          className="code-editor-vim-hud"
+          role="status"
+          aria-label="Vim mode"
+        />
+      )}
+    </>
   );
 }
 
@@ -433,12 +490,42 @@ export const MemoCodeEditor = memo(
     previous.xrayHighlight?.tone === next.xrayHighlight?.tone &&
     previous.revealTarget === next.revealTarget &&
     previous.isFocusedPane === next.isFocusedPane &&
-    previous.focusNonce === next.focusNonce,
+    previous.focusNonce === next.focusNonce &&
+    previous.vimMode === next.vimMode &&
+    previous.relativeLineNumbers === next.relativeLineNumbers,
 );
 
+const LANGUAGE_BY_FILENAME: Record<string, string> = {
+  Dockerfile: "dockerfile",
+  Makefile: "makefile",
+  makefile: "makefile",
+  GNUmakefile: "makefile",
+  Gemfile: "ruby",
+  Rakefile: "ruby",
+  ".editorconfig": "ini",
+  ".gitattributes": "ini",
+  ".gitconfig": "ini",
+  ".env": "ini",
+};
+
 function languageFor(path: string) {
-  const extension = path.split(".").at(-1)?.toLowerCase();
+  const name = path.split("/").at(-1) ?? path;
+  if (name.startsWith("Dockerfile.")) return "dockerfile";
+  if (name.startsWith(".env.")) return "ini";
+  if (LANGUAGE_BY_FILENAME[name]) return LANGUAGE_BY_FILENAME[name];
+  const extension = name.split(".").at(-1)?.toLowerCase();
   const languages: Record<string, string> = {
+    mjs: "javascript",
+    cjs: "javascript",
+    mts: "typescript",
+    cts: "typescript",
+    dockerfile: "dockerfile",
+    mk: "makefile",
+    proto: "proto",
+    bat: "bat",
+    cmd: "bat",
+    ex: "elixir",
+    exs: "elixir",
     ts: "typescript",
     tsx: "typescript",
     js: "javascript",
@@ -454,6 +541,32 @@ function languageFor(path: string) {
     yaml: "yaml",
     toml: "ini",
     xml: "xml",
+    go: "go",
+    java: "java",
+    c: "c",
+    h: "c",
+    cpp: "cpp",
+    cc: "cpp",
+    cxx: "cpp",
+    hpp: "cpp",
+    hh: "cpp",
+    hxx: "cpp",
+    cs: "csharp",
+    php: "php",
+    rb: "ruby",
+    swift: "swift",
+    kt: "kotlin",
+    kts: "kotlin",
+    scss: "scss",
+    less: "less",
+    graphql: "graphql",
+    gql: "graphql",
+    sql: "sql",
+    lua: "lua",
+    ps1: "powershell",
+    tf: "hcl",
+    tfvars: "hcl",
+    hcl: "hcl",
   };
   return extension ? (languages[extension] ?? "plaintext") : "plaintext";
 }

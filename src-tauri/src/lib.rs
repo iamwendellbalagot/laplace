@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     fs,
     io::{Read, Write},
@@ -293,6 +293,12 @@ pub struct UiPreferences {
     pub bottom_drawer_collapsed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bottom_drawer_height: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_vim_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_relative_line_numbers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keybindings: Option<BTreeMap<String, Option<String>>>,
 }
 
 impl Default for UiPreferences {
@@ -308,6 +314,9 @@ impl Default for UiPreferences {
             explorer_width: None,
             bottom_drawer_collapsed: None,
             bottom_drawer_height: None,
+            editor_vim_mode: None,
+            editor_relative_line_numbers: None,
+            keybindings: None,
         }
     }
 }
@@ -558,6 +567,16 @@ fn validate_preferences(preferences: &UiPreferences) -> bool {
         && preferences
             .bottom_drawer_height
             .is_none_or(|height| (140..=480).contains(&height))
+        && preferences.keybindings.as_ref().is_none_or(|bindings| {
+            bindings.len() <= 128
+                && bindings.iter().all(|(id, chord)| {
+                    !id.is_empty()
+                        && id.len() <= 64
+                        && chord
+                            .as_ref()
+                            .is_none_or(|value| !value.is_empty() && value.len() <= 64)
+                })
+        })
 }
 
 fn preferences_path(app: &tauri::AppHandle) -> Result<PathBuf, IpcError> {
@@ -1789,6 +1808,7 @@ pub fn run() {
             fs_service::rename_project_entry,
             fs_service::delete_project_entry,
             search::search_project_text,
+            search::replace_project_text,
             start_terminal,
             write_terminal,
             stop_terminal,
@@ -2677,6 +2697,48 @@ mod tests {
         assert!(!validate_preferences(&invalid_drawer_height));
         assert!(validate_preferences(&valid_workspace_panels));
         assert!(validate_preferences(&UiPreferences::default()));
+    }
+
+    #[test]
+    fn preferences_round_trip_editor_and_keybinding_overrides() {
+        let directory = std::env::temp_dir().join(format!(
+            "laplace-preferences-keys-test-{}",
+            std::process::id()
+        ));
+        let path = directory.join("preferences.json");
+        let _ = fs::remove_dir_all(&directory);
+
+        let legacy = r#"{"theme":"dark","density":"comfortable","editorFontSize":12,"navigationCollapsed":false,"inspectorCollapsed":false}"#;
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&path, legacy).unwrap();
+        let loaded = read_preferences(&path).unwrap();
+        assert_eq!(loaded.editor_vim_mode, None);
+        assert_eq!(loaded.keybindings, None);
+        assert!(validate_preferences(&loaded));
+
+        let mut bindings = BTreeMap::new();
+        bindings.insert("inlineEdit".to_string(), Some("Mod+Shift+K".to_string()));
+        bindings.insert("leader".to_string(), None);
+        let preferences = UiPreferences {
+            editor_vim_mode: Some(true),
+            editor_relative_line_numbers: Some(true),
+            keybindings: Some(bindings),
+            ..UiPreferences::default()
+        };
+        assert!(validate_preferences(&preferences));
+        write_preferences(&path, &preferences, "settings-test-2").unwrap();
+        assert_eq!(read_preferences(&path).unwrap(), preferences);
+
+        let oversized = UiPreferences {
+            keybindings: Some(BTreeMap::from([(
+                "inlineEdit".to_string(),
+                Some("x".repeat(65)),
+            )])),
+            ..UiPreferences::default()
+        };
+        assert!(!validate_preferences(&oversized));
+
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

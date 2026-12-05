@@ -113,6 +113,34 @@ pub(crate) async fn git_status(request: GitRequest) -> Result<GitStatusResponse,
     .and_then(|output| parse_git_status(&output.stdout, &request.operation_id))
 }
 
+const MAX_GIT_FILES: usize = 5_000;
+
+// Staged deletions still show in `ls-files --cached`; drop paths missing on disk so they cannot be opened.
+pub(crate) fn list_git_files_at(root: &Path, operation_id: &str) -> Result<Vec<String>, IpcError> {
+    let output = run_git_at(
+        root,
+        operation_id,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    let mut files: Vec<String> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty() && root.join(path).is_file())
+        .map(str::to_owned)
+        .collect();
+    files.sort();
+    files.dedup();
+    files.truncate(MAX_GIT_FILES);
+    Ok(files)
+}
+
 #[tauri::command]
 pub(crate) async fn git_diff(request: GitRequest) -> Result<String, IpcError> {
     let args = if request.untracked_path.is_some() {
@@ -153,11 +181,19 @@ pub(crate) fn run_git(
             &request.operation_id,
         )
     })?;
+    run_git_at(&root, &request.operation_id, args)
+}
+
+pub(crate) fn run_git_at(
+    root: &Path,
+    operation_id: &str,
+    args: &[&str],
+) -> Result<std::process::Output, IpcError> {
     if !root.join(".git").exists() {
         return Err(terminal_error(
             "not_git_repository",
             "The open workspace is not a Git repository.",
-            &request.operation_id,
+            operation_id,
         ));
     }
     Command::new("git")
@@ -176,7 +212,7 @@ pub(crate) fn run_git(
             terminal_error(
                 "git_unavailable",
                 "Git could not be started. Install Git and try again.",
-                &request.operation_id,
+                operation_id,
             )
         })
         .and_then(|output| {
@@ -186,7 +222,7 @@ pub(crate) fn run_git(
                 Err(terminal_error(
                     "git_failed",
                     "Git could not inspect this workspace.",
-                    &request.operation_id,
+                    operation_id,
                 ))
             }
         })

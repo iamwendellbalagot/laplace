@@ -39,7 +39,14 @@ import {
   VerifyDrawerPanel,
   summarizeVerification,
 } from "../verify/VerifyDrawerPanel";
+import {
+  formatChord,
+  leaderHintGroups,
+  resolveShortcutBindings,
+  type ShortcutId,
+} from "../../app/shortcuts";
 import type { RevealTarget } from "./CodeEditor";
+import { INLINE_EDIT_EVENT } from "./editor-commands";
 import { FileXRayOverlay } from "./FileXRayOverlay";
 import { findActiveBlockForLine, xrayDocKey } from "./file-xray";
 import type {
@@ -54,7 +61,6 @@ import {
   type PendingInlinePatch,
 } from "./InlinePatchOverlay";
 import { WorkspaceRightPanel } from "./WorkspaceRightPanel";
-import { WorkspaceSearchPanel } from "./WorkspaceSearchPanel";
 import {
   MAX_EDITOR_SPLITS,
   countEditorGroups,
@@ -781,7 +787,7 @@ export function WorkspaceScreen({
   editorLayout: EditorLayoutNode;
   focusedGroupId: string;
   paneFocusNonce?: number;
-  shortcutLeader?: "ctrl-b" | null;
+  shortcutLeader?: boolean;
   splitLimitNotice?: string | null;
   onDismissSplitLimitNotice?: () => void;
   onFocusGroup: (groupId: string) => void;
@@ -877,8 +883,6 @@ export function WorkspaceScreen({
   onConfigureRookModel?: () => void;
 }) {
   const xrayEntries = useXRayStore((s) => s.entries);
-  const leftSidebarTab = useAppStore((s) => s.leftSidebarTab);
-  const setLeftSidebarTab = useAppStore((s) => s.setLeftSidebarTab);
   const searchFocusNonce = useAppStore((s) => s.searchFocusNonce);
   const rightPanelTab = useAppStore((s) => s.rightPanelTab);
   const setRightPanelTab = useAppStore((s) => s.setRightPanelTab);
@@ -939,6 +943,36 @@ export function WorkspaceScreen({
       ? documentsByKey.get(focusedGroup.activeTabKey)
       : undefined) ?? documentsByKey.get(activeDocumentKey ?? "");
   const focusedDocument = activeDocument;
+  const shortcutBindings = useMemo(
+    () => resolveShortcutBindings(preferences.keybindings),
+    [preferences.keybindings],
+  );
+  const shortcutText = (id: ShortcutId) => formatChord(shortcutBindings[id]);
+  const leaderText = (id: ShortcutId) =>
+    `${shortcutText("leader.prefix")} ${shortcutText(id)}`;
+
+  useEffect(() => {
+    const openInlineEdit = () => {
+      if (!focusedDocument || !activeProject || browserPreview) return;
+      const sel =
+        editorSelection?.path === focusedDocument.path ? editorSelection : null;
+      const cur =
+        editorCursor?.path === focusedDocument.path ? editorCursor : null;
+      setInlineCommandTarget({
+        filePath: focusedDocument.path,
+        startLine: sel?.startLine ?? cur?.line ?? 1,
+        endLine: sel?.endLine ?? cur?.line ?? 1,
+      });
+    };
+    window.addEventListener(INLINE_EDIT_EVENT, openInlineEdit);
+    return () => window.removeEventListener(INLINE_EDIT_EVENT, openInlineEdit);
+  }, [
+    activeProject,
+    browserPreview,
+    editorCursor,
+    editorSelection,
+    focusedDocument,
+  ]);
   const paneCount = countEditorGroups(editorLayout);
   const orderedGroups = useMemo(
     () => listEditorGroups(editorLayout),
@@ -1275,7 +1309,7 @@ export function WorkspaceScreen({
                 <button
                   className="editor-save-button"
                   type="button"
-                  title="Inline Edit with Rook (⌘K / Ctrl+K)"
+                  title={`Inline Edit with Rook (${shortcutText("inline.edit")})`}
                   onClick={() => {
                     const sel =
                       editorSelection?.path === groupActiveDoc.path
@@ -1292,7 +1326,7 @@ export function WorkspaceScreen({
                     });
                   }}
                 >
-                  Edit ⌘K
+                  Edit {shortcutText("inline.edit")}
                 </button>
               )}
             <button
@@ -1302,7 +1336,7 @@ export function WorkspaceScreen({
               title={
                 paneCount >= MAX_EDITOR_SPLITS
                   ? `Split limit (${MAX_EDITOR_SPLITS}) reached`
-                  : "Split Right (Ctrl+B |)"
+                  : `Split Right (${leaderText("leader.splitVertical")})`
               }
               disabled={paneCount >= MAX_EDITOR_SPLITS}
               onClick={(event) => {
@@ -1336,7 +1370,7 @@ export function WorkspaceScreen({
               title={
                 paneCount >= MAX_EDITOR_SPLITS
                   ? `Split limit (${MAX_EDITOR_SPLITS}) reached`
-                  : "Split Down (Ctrl+B _)"
+                  : `Split Down (${leaderText("leader.splitHorizontal")})`
               }
               disabled={paneCount >= MAX_EDITOR_SPLITS}
               onClick={(event) => {
@@ -1372,7 +1406,7 @@ export function WorkspaceScreen({
                 type="button"
                 className="editor-group-action is-close"
                 aria-label="Close split pane"
-                title="Close Active Split (Ctrl+B -)"
+                title={`Close Active Split (${leaderText("leader.removeSplit")})`}
                 onClick={(event) => {
                   event.stopPropagation();
                   onCloseSplitGroup(node.id);
@@ -1436,6 +1470,10 @@ export function WorkspaceScreen({
                 xrayHighlight={xrayHighlight}
                 isFocusedPane={isFocused}
                 focusNonce={isFocused ? paneFocusNonce : 0}
+                vimMode={preferences.editorVimMode ?? false}
+                relativeLineNumbers={
+                  preferences.editorRelativeLineNumbers ?? false
+                }
                 revealTarget={
                   revealTarget &&
                   revealTarget.key === groupActiveDoc.key &&
@@ -1448,21 +1486,6 @@ export function WorkspaceScreen({
                     : null
                 }
                 onFocus={() => onFocusGroup(node.id)}
-                onTriggerInlineCommand={() => {
-                  const sel =
-                    editorSelection?.path === groupActiveDoc.path
-                      ? editorSelection
-                      : null;
-                  const cur =
-                    editorCursor?.path === groupActiveDoc.path
-                      ? editorCursor
-                      : null;
-                  setInlineCommandTarget({
-                    filePath: groupActiveDoc.path,
-                    startLine: sel?.startLine ?? cur?.line ?? 1,
-                    endLine: sel?.endLine ?? cur?.line ?? 1,
-                  });
-                }}
                 onSelectionChange={(sel) => {
                   if (isFocused) {
                     onEditorSelectionChange(
@@ -1539,7 +1562,8 @@ export function WorkspaceScreen({
           <div className="editor-group-empty">
             <p>No open file in this pane.</p>
             <span>
-              Open a file from Explorer or ⌘P, or press Ctrl+B - to close.
+              Open a file from Explorer or {shortcutText("quickOpen")}, or press{" "}
+              {leaderText("leader.removeSplit")} to close.
             </span>
           </div>
         )}
@@ -1561,36 +1585,13 @@ export function WorkspaceScreen({
             aria-hidden={explorerCollapsed}
           >
             <aside className="project-explorer" aria-label="Project files">
-              <div className="explorer-heading explorer-heading-tabs">
-                <div
-                  className="explorer-mode-tabs"
-                  role="tablist"
-                  aria-label="Workspace explorer mode"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={leftSidebarTab === "files"}
-                    className={leftSidebarTab === "files" ? "is-active" : ""}
-                    onClick={() => setLeftSidebarTab("files")}
-                  >
-                    Files
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={leftSidebarTab === "search"}
-                    className={leftSidebarTab === "search" ? "is-active" : ""}
-                    onClick={() => setLeftSidebarTab("search")}
-                  >
-                    Search
-                  </button>
-                </div>
+              <div className="explorer-heading">
+                <span className="explorer-heading-label">Files</span>
                 <button
                   type="button"
                   className="icon-button"
                   aria-label="Hide file explorer"
-                  title="Hide file explorer (Ctrl+E)"
+                  title={`Hide file explorer (${shortcutText("explorer.toggle")})`}
                   onClick={() =>
                     void onPreferencesChange({
                       ...preferences,
@@ -1602,14 +1603,7 @@ export function WorkspaceScreen({
                 </button>
               </div>
 
-              <div
-                className={
-                  leftSidebarTab === "files"
-                    ? "explorer-pane-host"
-                    : "is-hidden"
-                }
-                aria-hidden={leftSidebarTab !== "files"}
-              >
+              <div className="explorer-pane-host">
                 <FileTreeExplorer
                   service={service}
                   browserPreview={browserPreview}
@@ -1620,6 +1614,7 @@ export function WorkspaceScreen({
                   projectPending={projectPending}
                   rookTouchedPaths={rookTouchedPaths}
                   rookBuildRunning={Boolean(rookRunId && rookMode === "build")}
+                  filterFocusNonce={searchFocusNonce}
                   onOpenProjectFile={onOpenProjectFile}
                   onOpenProject={() => onOpenProject()}
                   onEntryRenamed={(from, to) => onEntryRenamed?.(from, to)}
@@ -1628,27 +1623,6 @@ export function WorkspaceScreen({
                     onRefreshWorkspace
                       ? onRefreshWorkspace()
                       : void onOpenProjectDirectory(projectDirectory)
-                  }
-                />
-              </div>
-              <div
-                className={
-                  leftSidebarTab === "search"
-                    ? "explorer-pane-host"
-                    : "is-hidden"
-                }
-                aria-hidden={leftSidebarTab !== "search"}
-              >
-                <WorkspaceSearchPanel
-                  service={service}
-                  browserPreview={browserPreview}
-                  activeProject={activeProject}
-                  focusNonce={searchFocusNonce}
-                  onOpenLocation={(relPath, line, col) =>
-                    onJumpToLocation(relPath, line, col, true)
-                  }
-                  onAttachToRook={(chip) =>
-                    onAttachContextChipToRook(chip, "ask")
                   }
                 />
               </div>
@@ -1731,7 +1705,7 @@ export function WorkspaceScreen({
             ariaHidden={!explorerCollapsed}
             tabIndex={explorerCollapsed ? 0 : -1}
             ariaLabel="Show file explorer"
-            title="Show file explorer (Ctrl+E)"
+            title={`Show file explorer (${shortcutText("explorer.toggle")})`}
             onClick={() =>
               void onPreferencesChange({
                 ...preferences,
@@ -1779,10 +1753,13 @@ export function WorkspaceScreen({
                 </span>
               ) : (
                 <span className="editor-chord-pill">
-                  <strong>Ctrl+B</strong> → <kbd>n/p</kbd> Win · <kbd>s</kbd>{" "}
-                  List · <kbd>x</kbd> Close · <kbd>c</kbd> New · <kbd>|</kbd>{" "}
-                  Split V · <kbd>_</kbd> Split H · <kbd>-</kbd> Close Pane ·{" "}
-                  <kbd>h/j/k/l</kbd> Move · <kbd>Esc</kbd>
+                  <strong>{shortcutText("leader.prefix")}</strong> →{" "}
+                  {leaderHintGroups(shortcutBindings).map((group) => (
+                    <span key={group.label}>
+                      <kbd>{group.keys}</kbd> {group.label} ·{" "}
+                    </span>
+                  ))}
+                  <kbd>Esc</kbd>
                 </span>
               )}
             </div>
@@ -1908,7 +1885,7 @@ export function WorkspaceScreen({
                 </h1>
                 <p>
                   {activeProject
-                    ? "Select a file from the tree or press ⌘P to jump straight in."
+                    ? `Select a file from the tree or press ${shortcutText("quickOpen")} to jump straight in.`
                     : "Open a local folder to browse files. Opening never runs code or scripts."}
                 </p>
                 {activeProject && (
@@ -1919,19 +1896,19 @@ export function WorkspaceScreen({
                     <div>
                       <dt>Quick open</dt>
                       <dd>
-                        <kbd>⌘P</kbd>
+                        <kbd>{shortcutText("quickOpen")}</kbd>
                       </dd>
                     </div>
                     <div>
                       <dt>Ask Rook</dt>
                       <dd>
-                        <kbd>⌘L</kbd>
+                        <kbd>{shortcutText("rook.focus")}</kbd>
                       </dd>
                     </div>
                     <div>
-                      <dt>Search files</dt>
+                      <dt>Filter files</dt>
                       <dd>
-                        <kbd>⌘⇧F</kbd>
+                        <kbd>{shortcutText("search.focus")}</kbd>
                       </dd>
                     </div>
                     <div>
@@ -2104,8 +2081,8 @@ export function WorkspaceScreen({
           }
           title={
             preferences.inspectorCollapsed
-              ? "Show Rook dock (Ctrl+R)"
-              : "Hide Rook dock (Ctrl+R)"
+              ? `Show Rook dock (${shortcutText("rook.toggleDock")})`
+              : `Hide Rook dock (${shortcutText("rook.toggleDock")})`
           }
           onClick={() =>
             void onPreferencesChange({

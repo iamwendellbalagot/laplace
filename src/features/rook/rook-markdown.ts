@@ -1,3 +1,5 @@
+import type { RookResponseStats } from "../../state/rook-store";
+
 export type RookMarkdownBlock =
   | { kind: "heading"; level: 1 | 2 | 3; text: string }
   | { kind: "paragraph"; text: string }
@@ -116,7 +118,9 @@ export function parseRookMarkdown(markdown: string): RookMarkdownBlock[] {
       continue;
     }
 
-    const paraLines: string[] = [];
+    // Always consume the current line: a partial streamed prefix like "## " matches a stop-guard but no block branch, which would loop forever.
+    const paraLines: string[] = [line];
+    index++;
     while (
       index < lines.length &&
       lines[index].trim() &&
@@ -129,9 +133,7 @@ export function parseRookMarkdown(markdown: string): RookMarkdownBlock[] {
       paraLines.push(lines[index]);
       index++;
     }
-    if (paraLines.length > 0) {
-      blocks.push({ kind: "paragraph", text: paraLines.join("\n") });
-    }
+    blocks.push({ kind: "paragraph", text: paraLines.join("\n") });
   }
 
   return blocks;
@@ -296,6 +298,14 @@ export type RookSegmentTool = {
   name: string;
   summary: string;
   status: "running" | "ok" | "error";
+  detail?: string;
+  diff?: string;
+  addedLines?: number;
+  removedLines?: number;
+  output?: string;
+  error?: string;
+  durationMs?: number;
+  truncated?: boolean;
 };
 
 export type RookTimelineSegment =
@@ -381,15 +391,84 @@ export function finishSegmentTool(
   segments: readonly RookTimelineSegment[] | undefined,
   id: string,
   status: "ok" | "error",
+  details: Partial<RookSegmentTool> = {},
 ): RookTimelineSegment[] {
   return (segments ?? []).map((seg) =>
     seg.kind === "tools"
       ? {
           kind: "tools",
-          tools: seg.tools.map((t) => (t.id === id ? { ...t, status } : t)),
+          tools: seg.tools.map((t) =>
+            t.id === id ? { ...t, ...details, status } : t,
+          ),
         }
       : seg,
   );
+}
+
+function formatCount(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(Math.round(value));
+}
+
+function formatStatsDuration(ms: number): string {
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSeconds = Math.round(ms / 1000);
+  return `${Math.floor(totalSeconds / 60)}m ${totalSeconds % 60}s`;
+}
+
+/** One-line per-response telemetry: tokens, context, elapsed time, rate, and model. */
+export function formatResponseStats(stats: RookResponseStats): string {
+  const parts: string[] = [];
+  if (stats.inputTokens !== undefined)
+    parts.push(`in ${formatCount(stats.inputTokens)}`);
+  if (stats.outputTokens !== undefined)
+    parts.push(`out ${formatCount(stats.outputTokens)}`);
+  if (
+    typeof stats.contextPercent === "number" &&
+    Number.isFinite(stats.contextPercent)
+  ) {
+    const window =
+      stats.contextWindow !== undefined && stats.contextTokens != null
+        ? ` (${formatCount(stats.contextTokens)}/${formatCount(stats.contextWindow)})`
+        : "";
+    parts.push(`ctx ${Math.round(stats.contextPercent)}%${window}`);
+  }
+  if (stats.elapsedMs !== undefined) {
+    const elapsedMs = Math.max(0, stats.elapsedMs);
+    parts.push(formatStatsDuration(elapsedMs));
+    const inferenceSeconds =
+      Math.max(0, elapsedMs - (stats.toolMs ?? 0)) / 1000;
+    if (stats.outputTokens !== undefined && inferenceSeconds > 0)
+      parts.push(`${(stats.outputTokens / inferenceSeconds).toFixed(1)} tok/s`);
+  }
+  if (stats.model) parts.push(stats.model);
+  return parts.join(" · ");
+}
+
+/** Copy optional tool detail fields from a Rook `tool_started` or `tool_finished` event. */
+export function pickRookToolDetails(
+  event: Record<string, unknown>,
+): Partial<RookSegmentTool> {
+  const details: Partial<RookSegmentTool> = {};
+  if (typeof event.detail === "string") details.detail = event.detail;
+  if (typeof event.diff === "string") details.diff = event.diff;
+  if (typeof event.output === "string") details.output = event.output;
+  if (typeof event.error === "string") details.error = event.error;
+  if (typeof event.addedLines === "number")
+    details.addedLines = event.addedLines;
+  if (typeof event.removedLines === "number")
+    details.removedLines = event.removedLines;
+  if (typeof event.durationMs === "number")
+    details.durationMs = event.durationMs;
+  if (event.truncated === true) details.truncated = true;
+  return details;
+}
+
+export function formatToolDuration(durationMs: number): string {
+  return durationMs < 1000
+    ? `${Math.round(durationMs)}ms`
+    : `${(durationMs / 1000).toFixed(1)}s`;
 }
 
 export function segmentsForMessage(message: {

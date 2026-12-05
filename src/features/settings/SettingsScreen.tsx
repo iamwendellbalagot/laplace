@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { resolveShortcutBindings, shortcutLabel } from "../../app/shortcuts";
 import type { AppService, AppServiceError } from "../../services/app-service";
 import type {
   AppEvent,
@@ -7,6 +8,7 @@ import type {
 } from "../../services/contracts";
 import { defaultInspectorWidth } from "../../state/app-store";
 import { RuntimeDiagnosticsPanel } from "./RuntimeDiagnosticsPanel";
+import { ShortcutsPanel } from "./ShortcutsPanel";
 
 function PreferenceRow({
   title,
@@ -60,9 +62,12 @@ export function SettingsScreen({
   browserPreview: boolean;
 }) {
   const [activeSection, setActiveSection] = useState("appearance");
+  const shortcutBindings = resolveShortcutBindings(preferences.keybindings);
   const navSections = [
     { id: "appearance", label: "Appearance" },
+    { id: "editor", label: "Editor" },
     { id: "layout", label: "Layout" },
+    { id: "shortcuts", label: "Keyboard shortcuts" },
     { id: "runtime", label: "Runtime" },
     { id: "native-check", label: "Native connection" },
     ...(rookDevSettings?.enabled
@@ -251,6 +256,57 @@ export function SettingsScreen({
 
           <section
             className="settings-group"
+            id="editor"
+            aria-labelledby="editor-title"
+          >
+            <h2 id="editor-title">Editor</h2>
+            <p>
+              Optional editing behavior for the workspace code editor. Both
+              options are off until you turn them on.
+            </p>
+            <PreferenceRow
+              title="Vim keybindings"
+              description="Modal editing (normal, insert, visual) in the workspace code editor. Vim keys take precedence over Laplace shortcuts while the cursor is in the editor."
+            >
+              <button
+                type="button"
+                className="button button-quiet"
+                aria-pressed={Boolean(preferences.editorVimMode)}
+                disabled={savingPreferences}
+                onClick={() =>
+                  void onPreferencesChange({
+                    ...preferences,
+                    editorVimMode: !preferences.editorVimMode,
+                  })
+                }
+              >
+                {preferences.editorVimMode ? "On" : "Off"}
+              </button>
+            </PreferenceRow>
+            <PreferenceRow
+              title="Relative line numbers"
+              description="Number lines relative to the cursor line. Useful with Vim motions such as 5j."
+            >
+              <button
+                type="button"
+                className="button button-quiet"
+                aria-pressed={Boolean(preferences.editorRelativeLineNumbers)}
+                disabled={savingPreferences}
+                onClick={() =>
+                  void onPreferencesChange({
+                    ...preferences,
+                    editorRelativeLineNumbers:
+                      !preferences.editorRelativeLineNumbers,
+                  })
+                }
+              >
+                {preferences.editorRelativeLineNumbers ? "On" : "Off"}
+              </button>
+            </PreferenceRow>
+          </section>
+
+          <section
+            className="settings-group"
             id="layout"
             aria-labelledby="layout-title"
           >
@@ -280,7 +336,7 @@ export function SettingsScreen({
             </PreferenceRow>
             <PreferenceRow
               title="File explorer"
-              description="Show or hide the workspace file tree and search sidebar (Ctrl+E)."
+              description={`Show or hide the workspace file tree and search sidebar (${shortcutLabel("explorer.toggle", shortcutBindings)}).`}
             >
               <button
                 type="button"
@@ -299,7 +355,7 @@ export function SettingsScreen({
             </PreferenceRow>
             <PreferenceRow
               title="Bottom tools drawer"
-              description="Show or hide Terminal, Run, Git, and Verify below the editor (⌘J)."
+              description={`Show or hide Terminal, Run, Git, and Verify below the editor (${shortcutLabel("drawer.toggle", shortcutBindings)}).`}
             >
               <button
                 type="button"
@@ -325,6 +381,23 @@ export function SettingsScreen({
                 {preferences.inspectorWidth ?? defaultInspectorWidth()} px
               </span>
             </PreferenceRow>
+          </section>
+
+          <section
+            className="settings-group"
+            id="shortcuts"
+            aria-labelledby="shortcuts-title"
+          >
+            <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+            <p>
+              Every Laplace shortcut and its current binding. Changes are saved
+              with your preferences and apply immediately.
+            </p>
+            <ShortcutsPanel
+              preferences={preferences}
+              onPreferencesChange={onPreferencesChange}
+              disabled={savingPreferences}
+            />
           </section>
 
           <section

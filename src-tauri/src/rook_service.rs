@@ -99,6 +99,8 @@ pub(crate) struct RookProcess {
     pub(crate) isolated_review: bool,
     pub(crate) mode: RookMode,
     pub(crate) active_run: Arc<AtomicBool>,
+    /// Prompt request IDs awaiting a response; `true` marks steer/follow-up.
+    pub(crate) prompt_requests: Arc<Mutex<HashMap<u64, bool>>>,
     #[allow(dead_code)]
     pub(crate) stderr_buffer: Arc<Mutex<Vec<u8>>>,
 }
@@ -692,17 +694,19 @@ pub(crate) async fn start_rook_session(
     if mode == RookMode::Build {
         let mut is_trusted = trusted.contains(&root)?;
         let pool = open_domain_database(&app, &database).await?;
-        let row = sqlx::query("SELECT project_id, rook_auto_approve FROM trusted_workspaces WHERE project_id = ?")
-            .bind(root.to_string_lossy().as_ref())
-            .fetch_optional(&pool)
-            .await
-            .map_err(|_| {
-                terminal_error(
-                    "trust_read_failed",
-                    "Workspace trust could not be checked.",
-                    &request.operation_id,
-                )
-            })?;
+        let row = sqlx::query(
+            "SELECT project_id, rook_auto_approve FROM trusted_workspaces WHERE project_id = ?",
+        )
+        .bind(root.to_string_lossy().as_ref())
+        .fetch_optional(&pool)
+        .await
+        .map_err(|_| {
+            terminal_error(
+                "trust_read_failed",
+                "Workspace trust could not be checked.",
+                &request.operation_id,
+            )
+        })?;
         if let Some(r) = row {
             if let Ok(mut guard) = trusted.0.lock() {
                 guard.insert(root.to_string_lossy().into_owned());
@@ -805,6 +809,7 @@ pub(crate) async fn start_rook_session(
         Arc::new(Mutex::new(HashMap::new()));
     let next_request = Arc::new(AtomicU64::new(10));
     let active_run = Arc::new(AtomicBool::new(false));
+    let prompt_requests: Arc<Mutex<HashMap<u64, bool>>> = Arc::new(Mutex::new(HashMap::new()));
     let mut stdin = child.stdin.take().ok_or_else(|| {
         terminal_error(
             "rook_start_failed",
@@ -843,7 +848,9 @@ pub(crate) async fn start_rook_session(
             "rook_protocol_failed",
             &format!(
                 "Rook returned no initialization response.{}",
-                stderr_hint.map(|h| format!(" Stderr: {h}")).unwrap_or_default()
+                stderr_hint
+                    .map(|h| format!(" Stderr: {h}"))
+                    .unwrap_or_default()
             ),
             &request.operation_id,
         ));
@@ -1003,6 +1010,7 @@ pub(crate) async fn start_rook_session(
     let process_id = request.session_id.clone();
     let pending_events = Arc::clone(&pending);
     let active_run_events = Arc::clone(&active_run);
+    let prompt_requests_events = Arc::clone(&prompt_requests);
     let event_workspace_path = effective_root.clone();
     let isolated_review = request.isolated_review;
     let stdin = Arc::new(Mutex::new(stdin));
@@ -1044,6 +1052,10 @@ pub(crate) async fn start_rook_session(
                 if let Some(id) = value["id"].as_u64() {
                     if let Ok(mut waiting) = pending_events.lock() {
                         if let Some(sender) = waiting.remove(&id) {
+                            let prompt_kind = prompt_requests_events
+                                .lock()
+                                .ok()
+                                .and_then(|mut requests| requests.remove(&id));
                             if value["result"]["settled"] == true {
                                 active_run_events.store(false, Ordering::SeqCst);
                                 if mode == RookMode::Build {
@@ -1063,9 +1075,17 @@ pub(crate) async fn start_rook_session(
                                     );
                                 }
                             } else if !value["error"].is_null() {
-                                active_run_events.store(false, Ordering::SeqCst);
-                                if mode == RookMode::Build {
-                                    write_dev_rook_build_hmr_guard(&event_workspace_path, false);
+                                if prompt_kind != Some(true) {
+                                    active_run_events.store(false, Ordering::SeqCst);
+                                    if mode == RookMode::Build {
+                                        write_dev_rook_build_hmr_guard(&event_workspace_path, false);
+                                    }
+                                }
+                                if prompt_kind == Some(false) {
+                                    let _ = app_events.emit(
+                                        "rook-event",
+                                        serde_json::json!({"sessionId":process_id,"message":{"method":"session/update","params":{"event":{"type":"error","message":value["error"]["message"].as_str().unwrap_or("Rook rejected the prompt.")}}}}),
+                                    );
                                 }
                             }
                             let _ = sender.send(value);
@@ -1150,6 +1170,7 @@ pub(crate) async fn start_rook_session(
                 isolated_review: request.isolated_review,
                 mode,
                 active_run,
+                prompt_requests,
                 stderr_buffer,
             })),
         );
@@ -1390,71 +1411,92 @@ pub(crate) async fn prompt_rook_ask(
         .workspace_path
         .clone();
     validate_workspace_provider_config(&workspace_path)?;
-    let process = process.lock().map_err(|_| {
-        terminal_error(
-            "rook_busy",
-            "This Rook session is temporarily unavailable.",
-            &request.operation_id,
-        )
-    })?;
-    let mut prompt = rook_prompt_message(&request.text, request.context.as_deref().unwrap_or(""));
-    let is_steer_or_follow_up = request
-        .disposition
-        .as_deref()
-        .map(|d| d == "steer" || d == "follow_up")
-        .unwrap_or(false);
-    if let Some(disposition) = request.disposition.as_deref() {
-        prompt["params"]["disposition"] = serde_json::json!(disposition);
-    }
-    process.next_request.fetch_max(10, Ordering::Relaxed);
-    let request_id = process.next_request.fetch_add(1, Ordering::Relaxed);
-    prompt["id"] = serde_json::json!(request_id);
-    process
-        .pending
-        .lock()
-        .map_err(|_| {
+    let steer_receiver = {
+        let process = process.lock().map_err(|_| {
             terminal_error(
-                "rook_busy",
-                "Rook responses are temporarily unavailable.",
-                &request.operation_id,
-            )
-        })?
-        .insert(request_id, tokio::sync::oneshot::channel().0);
-    if !is_steer_or_follow_up {
-        process.active_run.store(true, Ordering::SeqCst);
-        if process.mode == RookMode::Build {
-            write_dev_rook_build_hmr_guard(&process.workspace_path, true);
-        }
-    }
-    if writeln!(
-        process
-            .stdin
-            .lock()
-            .map_err(|_| terminal_error(
                 "rook_busy",
                 "This Rook session is temporarily unavailable.",
                 &request.operation_id,
-            ))?
-            .by_ref(),
-        "{}",
-        prompt
-    )
-    .is_err()
-    {
-        process.active_run.store(false, Ordering::SeqCst);
-        if process.mode == RookMode::Build {
-            write_dev_rook_build_hmr_guard(&process.workspace_path, false);
+            )
+        })?;
+        let mut prompt =
+            rook_prompt_message(&request.text, request.context.as_deref().unwrap_or(""));
+        let is_steer_or_follow_up = request
+            .disposition
+            .as_deref()
+            .map(|d| d == "steer" || d == "follow_up")
+            .unwrap_or(false);
+        if let Some(disposition) = request.disposition.as_deref() {
+            prompt["params"]["disposition"] = serde_json::json!(disposition);
         }
-        if let Ok(mut pending) = process.pending.lock() {
-            pending.remove(&request_id);
+        process.next_request.fetch_max(10, Ordering::Relaxed);
+        let request_id = process.next_request.fetch_add(1, Ordering::Relaxed);
+        prompt["id"] = serde_json::json!(request_id);
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        process
+            .pending
+            .lock()
+            .map_err(|_| {
+                terminal_error(
+                    "rook_busy",
+                    "Rook responses are temporarily unavailable.",
+                    &request.operation_id,
+                )
+            })?
+            .insert(request_id, sender);
+        if let Ok(mut requests) = process.prompt_requests.lock() {
+            requests.insert(request_id, is_steer_or_follow_up);
         }
-        return Err(terminal_error(
-            "rook_protocol_failed",
-            "The prompt could not be sent.",
+        if !is_steer_or_follow_up {
+            process.active_run.store(true, Ordering::SeqCst);
+            if process.mode == RookMode::Build {
+                write_dev_rook_build_hmr_guard(&process.workspace_path, true);
+            }
+        }
+        if writeln!(
+            process
+                .stdin
+                .lock()
+                .map_err(|_| terminal_error(
+                    "rook_busy",
+                    "This Rook session is temporarily unavailable.",
+                    &request.operation_id,
+                ))?
+                .by_ref(),
+            "{}",
+            prompt
+        )
+        .is_err()
+        {
+            process.active_run.store(false, Ordering::SeqCst);
+            if process.mode == RookMode::Build {
+                write_dev_rook_build_hmr_guard(&process.workspace_path, false);
+            }
+            if let Ok(mut pending) = process.pending.lock() {
+                pending.remove(&request_id);
+            }
+            if let Ok(mut requests) = process.prompt_requests.lock() {
+                requests.remove(&request_id);
+            }
+            return Err(terminal_error(
+                "rook_protocol_failed",
+                "The prompt could not be sent.",
+                &request.operation_id,
+            ));
+        }
+        is_steer_or_follow_up.then_some(receiver)
+    };
+    let Some(receiver) = steer_receiver else {
+        return Ok(());
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(10), receiver).await {
+        Ok(Ok(value)) if value["error"].is_null() => Ok(()),
+        _ => Err(terminal_error(
+            "rook_steer_rejected",
+            "Rook did not accept the steering message; the run may have already finished.",
             &request.operation_id,
-        ));
+        )),
     }
-    Ok(())
 }
 
 pub(crate) fn rook_prompt_message(text: &str, context: &str) -> serde_json::Value {

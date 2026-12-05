@@ -90,6 +90,7 @@ import {
   type DeleteProjectEntryResponse,
   type ProjectEntry,
   type SearchProjectRequest,
+  type ReplaceProjectTextResponse,
   type SearchProjectResponse,
   type SecurityCapabilities,
   type SecurityScanRecord,
@@ -265,8 +266,20 @@ export interface AppService {
       caseSensitive?: boolean;
       wholeWord?: boolean;
       maxResults?: number;
+      gitOnly?: boolean;
     },
   ): Promise<SearchProjectResponse>;
+  replaceProjectText(
+    projectId: string,
+    query: string,
+    replacement: string,
+    options: {
+      caseSensitive: boolean;
+      wholeWord: boolean;
+      gitOnly: boolean;
+      skipPaths: string[];
+    },
+  ): Promise<ReplaceProjectTextResponse>;
   gitStatus(projectId: string): Promise<GitStatus>;
   gitDiff(projectId: string): Promise<string>;
   startTerminal(sessionId: string, workspaceId: string): Promise<void>;
@@ -2874,6 +2887,7 @@ export class TauriAppService implements AppService {
       caseSensitive?: boolean;
       wholeWord?: boolean;
       maxResults?: number;
+      gitOnly?: boolean;
     },
   ): Promise<SearchProjectResponse> {
     const request: SearchProjectRequest = {
@@ -2884,9 +2898,38 @@ export class TauriAppService implements AppService {
       caseSensitive: options?.caseSensitive ?? false,
       wholeWord: options?.wholeWord ?? false,
       maxResults: options?.maxResults,
+      gitOnly: options?.gitOnly ?? false,
     };
     try {
       return await invoke<SearchProjectResponse>("search_project_text", {
+        request,
+      });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
+  }
+
+  async replaceProjectText(
+    projectId: string,
+    query: string,
+    replacement: string,
+    options: {
+      caseSensitive: boolean;
+      wholeWord: boolean;
+      gitOnly: boolean;
+      skipPaths: string[];
+    },
+  ): Promise<ReplaceProjectTextResponse> {
+    const request = {
+      schemaVersion: IPC_SCHEMA_VERSION,
+      operationId: crypto.randomUUID(),
+      projectId,
+      query,
+      replacement,
+      ...options,
+    };
+    try {
+      return await invoke<ReplaceProjectTextResponse>("replace_project_text", {
         request,
       });
     } catch (error) {

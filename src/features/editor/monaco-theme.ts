@@ -53,6 +53,14 @@ export function registerLaplaceMonacoThemes(
       "diffEditor.removedTextBackground": "#f8717126",
       "diffEditor.insertedLineBackground": "#4ade8014",
       "diffEditor.removedLineBackground": "#f8717116",
+      "editor.findMatchBackground": "#4ade8059",
+      "editor.findMatchHighlightBackground": "#56d4dd33",
+      "editor.findMatchBorder": "#4ade80",
+      "editor.findMatchHighlightBorder": "#56d4dd",
+      "input.background": "#0b0e12",
+      "input.border": "#2a3442",
+      "input.foreground": "#e6edf3",
+      focusBorder: "#56d4dd",
     },
   });
 
@@ -86,6 +94,14 @@ export function registerLaplaceMonacoThemes(
       "diffEditor.removedTextBackground": "#be123c22",
       "diffEditor.insertedLineBackground": "#15803d12",
       "diffEditor.removedLineBackground": "#be123c12",
+      "editor.findMatchBackground": "#15803d40",
+      "editor.findMatchHighlightBackground": "#0e749033",
+      "editor.findMatchBorder": "#15803d",
+      "editor.findMatchHighlightBorder": "#0e7490",
+      "input.background": "#ffffff",
+      "input.border": "#ccd4df",
+      "input.foreground": "#0f172a",
+      focusBorder: "#0e7490",
     },
   });
 }

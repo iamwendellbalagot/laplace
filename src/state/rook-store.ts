@@ -6,6 +6,7 @@ import type {
   RookProvider,
   RookSandboxStatus,
   RookSessionSummary,
+  RookTodoItem,
   WorktreeExperimentSnapshot,
   WorktreeRecord,
 } from "../services/contracts";
@@ -15,6 +16,27 @@ export type RookChatTool = {
   name: string;
   summary: string;
   status: "running" | "ok" | "error";
+  detail?: string;
+  diff?: string;
+  addedLines?: number;
+  removedLines?: number;
+  output?: string;
+  error?: string;
+  durationMs?: number;
+  truncated?: boolean;
+};
+
+export type RookResponseStats = {
+  startedAt: number;
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  contextTokens?: number | null;
+  contextWindow?: number;
+  contextPercent?: number | null;
+  elapsedMs?: number;
+  /** Wall time spent in tool calls, including any approval wait inside them. */
+  toolMs?: number;
 };
 
 export type RookChatSegment =
@@ -39,6 +61,7 @@ export type RookChatMessage = {
   planOnly?: boolean;
   planOriginalPrompt?: string;
   planOriginalContext?: string;
+  stats?: RookResponseStats;
 };
 
 export type PendingPlanTurn = {
@@ -46,11 +69,15 @@ export type PendingPlanTurn = {
   context: string;
 };
 
-export type QueuedSteering = {
+export type QueuedRookPrompt = {
+  id: string;
   text: string;
-  mode: "steer" | "queue";
+  payloadText: string;
   context: string;
+  isPlanOnly: boolean;
 };
+
+export type RookCompactionState = "manual" | "auto" | "retrying";
 
 export type SecurityRemediationPreset =
   | "selected"
@@ -108,7 +135,10 @@ interface RookStoreState {
   draft: string;
   contextChips: RookContextChip[];
   cancelling: boolean;
-  queuedSteering: QueuedSteering | null;
+  promptPending: boolean;
+  compacting: RookCompactionState | null;
+  queuedPrompts: QueuedRookPrompt[];
+  queueHeld: boolean;
   permissionPending: boolean;
   autoApprove: boolean;
   contextUsage: {
@@ -118,7 +148,7 @@ interface RookStoreState {
   } | null;
   thinkingLevel: string;
   availableThinkingLevels: string[];
-  taskReceipt: string | null;
+  todos: RookTodoItem[];
   modelPickerRequestNonce: number;
   rookRestartRequestNonce: number;
 
@@ -173,7 +203,14 @@ interface RookStoreState {
   removeContextChip: (id: string) => void;
   clearContextChips: () => void;
   setCancelling: (cancelling: boolean) => void;
-  setQueuedSteering: (queued: QueuedSteering | null) => void;
+  setPromptPending: (pending: boolean) => void;
+  setCompacting: (compacting: RookCompactionState | null) => void;
+  setQueuedPrompts: (
+    update:
+      | QueuedRookPrompt[]
+      | ((prev: QueuedRookPrompt[]) => QueuedRookPrompt[]),
+  ) => void;
+  setQueueHeld: (held: boolean) => void;
   setPermissionPending: (pending: boolean) => void;
   setAutoApprove: (enabled: boolean) => void;
   setContextUsage: (
@@ -185,7 +222,7 @@ interface RookStoreState {
   ) => void;
   setThinkingLevel: (level: string) => void;
   setAvailableThinkingLevels: (levels: string[]) => void;
-  setTaskReceipt: (receipt: string | null) => void;
+  setTodos: (todos: RookTodoItem[]) => void;
   requestOpenModelPicker: () => void;
   requestRookRestart: () => void;
   resetForProjectSwitch: (draft: string) => void;
@@ -212,13 +249,16 @@ export const useRookStore = create<RookStoreState>((set) => ({
   draft: "",
   contextChips: [],
   cancelling: false,
-  queuedSteering: null,
+  promptPending: false,
+  compacting: null,
+  queuedPrompts: [],
+  queueHeld: false,
   permissionPending: false,
   autoApprove: false,
   contextUsage: null,
   thinkingLevel: "off",
   availableThinkingLevels: [],
-  taskReceipt: null,
+  todos: [],
   modelPickerRequestNonce: 0,
   rookRestartRequestNonce: 0,
 
@@ -284,14 +324,21 @@ export const useRookStore = create<RookStoreState>((set) => ({
     })),
   clearContextChips: () => set({ contextChips: [] }),
   setCancelling: (cancelling) => set({ cancelling }),
-  setQueuedSteering: (queuedSteering) => set({ queuedSteering }),
+  setPromptPending: (promptPending) => set({ promptPending }),
+  setCompacting: (compacting) => set({ compacting }),
+  setQueuedPrompts: (update) =>
+    set((state) => ({
+      queuedPrompts:
+        typeof update === "function" ? update(state.queuedPrompts) : update,
+    })),
+  setQueueHeld: (queueHeld) => set({ queueHeld }),
   setPermissionPending: (permissionPending) => set({ permissionPending }),
   setAutoApprove: (autoApprove) => set({ autoApprove }),
   setContextUsage: (contextUsage) => set({ contextUsage }),
   setThinkingLevel: (thinkingLevel) => set({ thinkingLevel }),
   setAvailableThinkingLevels: (availableThinkingLevels) =>
     set({ availableThinkingLevels }),
-  setTaskReceipt: (taskReceipt) => set({ taskReceipt }),
+  setTodos: (todos) => set({ todos }),
   requestOpenModelPicker: () =>
     set((state) => ({
       modelPickerRequestNonce: state.modelPickerRequestNonce + 1,
@@ -319,13 +366,16 @@ export const useRookStore = create<RookStoreState>((set) => ({
       startupError: undefined,
       contextChips: [],
       cancelling: false,
-      queuedSteering: null,
+      promptPending: false,
+      compacting: null,
+      queuedPrompts: [],
+      queueHeld: false,
       permissionPending: false,
       autoApprove: false,
       contextUsage: null,
       thinkingLevel: "off",
       availableThinkingLevels: [],
-      taskReceipt: null,
+      todos: [],
       pendingPlanTurn: null,
       buildTarget: "direct",
       activeWorktree: null,

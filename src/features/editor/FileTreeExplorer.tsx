@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type {
   GitFileStatus,
@@ -6,6 +6,7 @@ import type {
   ProjectEntry,
   ProjectSummary,
 } from "../../services/contracts";
+import { matchProjectFiles } from "./file-finder";
 
 function formatGitBadge(file: GitFileStatus): { label: string; tone: string } {
   const code =
@@ -18,6 +19,14 @@ function formatGitBadge(file: GitFileStatus): { label: string; tone: string } {
   return { label: "M", tone: "modified" };
 }
 
+export function gitBadgesByPath(gitStatus?: GitStatus) {
+  const map = new Map<string, { label: string; tone: string }>();
+  for (const file of gitStatus?.files ?? []) {
+    map.set(file.path, formatGitBadge(file));
+  }
+  return map;
+}
+
 export function FileTreeExplorer({
   service,
   browserPreview,
@@ -28,6 +37,7 @@ export function FileTreeExplorer({
   projectPending,
   rookTouchedPaths,
   rookBuildRunning,
+  filterFocusNonce,
   onOpenProjectFile,
   onOpenProject,
   onEntryRenamed,
@@ -43,12 +53,17 @@ export function FileTreeExplorer({
   projectPending: boolean;
   rookTouchedPaths: string[];
   rookBuildRunning: boolean;
+  filterFocusNonce: number;
   onOpenProjectFile: (relativePath: string) => void;
   onOpenProject: () => void;
   onEntryRenamed: (fromRelativePath: string, toRelativePath: string) => void;
   onEntryDeleted: (relativePath: string) => void;
   onRefreshWorkspace: () => void;
 }) {
+  const [filter, setFilter] = useState("");
+  const [allFiles, setAllFiles] = useState<string[]>([]);
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  const filtering = filter.trim() !== "";
   const [expandedDirs, setExpandedDirs] = useState<string[]>([]);
   const [entriesByDir, setEntriesByDir] = useState<
     Record<string, { entries: ProjectEntry[]; truncated: boolean }>
@@ -128,13 +143,36 @@ export function FileTreeExplorer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncVersion]);
 
-  const gitByPath = useMemo(() => {
-    const map = new Map<string, { label: string; tone: string }>();
-    for (const file of gitStatus?.files ?? []) {
-      map.set(file.path, formatGitBadge(file));
-    }
-    return map;
-  }, [gitStatus]);
+  const gitByPath = useMemo(() => gitBadgesByPath(gitStatus), [gitStatus]);
+
+  // Fetch once per filter session; syncVersion refreshes it when files change on disk.
+  useEffect(() => {
+    if (!filtering || browserPreview) return;
+    let cancelled = false;
+    service
+      .listProjectFiles(activeProject.id)
+      .then((files) => {
+        if (!cancelled) setAllFiles(files);
+      })
+      .catch(() => {
+        if (!cancelled) setAllFiles([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtering, syncVersion, activeProject.id, browserPreview]);
+
+  useEffect(() => {
+    if (!filterFocusNonce) return;
+    filterInputRef.current?.focus();
+    filterInputRef.current?.select();
+  }, [filterFocusNonce]);
+
+  const filterMatches = useMemo(
+    () => matchProjectFiles(allFiles, filter),
+    [allFiles, filter],
+  );
 
   const dirHasChanges = useMemo(() => {
     const dirs = new Set<string>();
@@ -588,8 +626,69 @@ export function FileTreeExplorer({
         </p>
       )}
 
+      <div className="explorer-filter">
+        <input
+          ref={filterInputRef}
+          aria-label="Filter files by name"
+          placeholder="FILTER:// file name or path"
+          value={filter}
+          onChange={(event) => setFilter(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setFilter("");
+          }}
+        />
+      </div>
+
       <div className="explorer-list" role="tree" aria-label="Files and folders">
-        {renderEntries("", 0)}
+        {filtering ? (
+          <>
+            {filterMatches.items.length === 0 && (
+              <p className="explorer-empty">No files match “{filter}”.</p>
+            )}
+            {filterMatches.items.map((path) => {
+              const slash = path.lastIndexOf("/");
+              const name = path.slice(slash + 1);
+              const dir = slash > 0 ? path.slice(0, slash) : "";
+              const gitBadge = gitByPath.get(path);
+              return (
+                <button
+                  key={path}
+                  type="button"
+                  title={path}
+                  className={`explorer-filter-row${selectedFilePath === path ? " explorer-file-active" : ""}`}
+                  onClick={() => onOpenProjectFile(path)}
+                >
+                  <span className="explorer-filter-name">{name}</span>
+                  <span className="explorer-filter-dir">{dir}</span>
+                  <span className="explorer-row-meta">
+                    {rookTouchedSet.has(path) && (
+                      <span
+                        className={`explorer-rook-dot${rookBuildRunning ? " is-active" : ""}`}
+                        title="Modified by Rook Build"
+                      />
+                    )}
+                    {gitBadge && (
+                      <span
+                        className={`explorer-git-badge is-${gitBadge.tone}`}
+                        title={`Git: ${gitBadge.label}`}
+                      >
+                        {gitBadge.label}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+            {filterMatches.total > filterMatches.items.length && (
+              <p className="explorer-limit" role="status">
+                Showing {filterMatches.items.length} of {filterMatches.total}{" "}
+                matches.
+              </p>
+            )}
+          </>
+        ) : (
+          renderEntries("", 0)
+        )}
       </div>
     </div>
   );

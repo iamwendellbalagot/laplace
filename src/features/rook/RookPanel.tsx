@@ -9,14 +9,19 @@ import type {
   RookSandboxStatus,
   RookSessionSummary,
 } from "../../services/contracts";
-import { useRookStore } from "../../state/rook-store";
+import { useRookStore, type RookChatTool } from "../../state/rook-store";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import {
   formatFailureContextExcerpt,
   serializeRookContextChips,
 } from "../runs/stack-trace";
 import { CustomProviderDialog } from "./CustomProviderDialog";
-import { hasPendingTouchedDiff, segmentsForMessage } from "./rook-markdown";
+import {
+  formatResponseStats,
+  formatToolDuration,
+  hasPendingTouchedDiff,
+  segmentsForMessage,
+} from "./rook-markdown";
 import {
   buildModelCatalogView,
   isModelReady,
@@ -36,6 +41,108 @@ function errorMessage(error: unknown, fallback: string): string {
 
 function rookSessionTitle(session: RookSessionSummary) {
   return (session.name || session.firstMessage || "Untitled Ask").trim();
+}
+
+function RookToolRow({
+  tool,
+  variant,
+}: {
+  tool: RookChatTool;
+  variant: "docked" | "expanded";
+}) {
+  const [open, setOpen] = useState(false);
+  const docked = variant === "docked";
+  const icon =
+    tool.status === "running"
+      ? "◌"
+      : tool.status === "ok"
+        ? "✓"
+        : docked
+          ? "✗"
+          : "!";
+  const statusLabel = docked
+    ? tool.status === "running"
+      ? "…"
+      : tool.status === "ok"
+        ? "ok"
+        : "err"
+    : tool.status === "running"
+      ? "Checking"
+      : tool.status === "ok"
+        ? "Done"
+        : "Failed";
+  const name = docked
+    ? (tool.name ?? "tool")
+    : (tool.name ?? "tool").replaceAll("_", " ");
+  return (
+    <div className="rook-tool-item">
+      <button
+        type="button"
+        className={`rook-tool-activity rook-tool-toggle rook-tool-${tool.status}`}
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span aria-hidden="true">{icon}</span>
+        <span>{name}</span>
+        <span>{tool.summary ?? ""}</span>
+        <span className="rook-tool-meta">
+          {tool.addedLines !== undefined && (
+            <span className="rook-tool-added">+{tool.addedLines}</span>
+          )}
+          {tool.removedLines !== undefined && (
+            <span className="rook-tool-removed">−{tool.removedLines}</span>
+          )}
+          {tool.durationMs !== undefined && (
+            <span>{formatToolDuration(tool.durationMs)}</span>
+          )}
+          <span>{statusLabel}</span>
+          <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+        </span>
+      </button>
+      {open && <RookToolDetail tool={tool} />}
+    </div>
+  );
+}
+
+function RookToolDetail({ tool }: { tool: RookChatTool }) {
+  const hasContent = Boolean(
+    tool.detail || tool.diff || tool.output || tool.error,
+  );
+  return (
+    <div className="rook-tool-detail">
+      {tool.detail && <pre className="rook-tool-code">{tool.detail}</pre>}
+      {tool.diff && (
+        <pre className="rook-tool-diff">
+          {tool.diff.split("\n").map((line, index) => (
+            <span
+              key={index}
+              className={
+                line.startsWith("+")
+                  ? "rook-tool-diff-line is-add"
+                  : line.startsWith("-")
+                    ? "rook-tool-diff-line is-remove"
+                    : "rook-tool-diff-line"
+              }
+            >
+              {line}
+            </span>
+          ))}
+        </pre>
+      )}
+      {tool.output && <pre className="rook-tool-output">{tool.output}</pre>}
+      {tool.error && <p className="rook-tool-error-text">{tool.error}</p>}
+      {tool.truncated && (
+        <p className="rook-tool-note">Output truncated for display.</p>
+      )}
+      {!hasContent && (
+        <p className="rook-tool-note">
+          {tool.status === "running"
+            ? "Waiting for the tool result…"
+            : "No details recorded."}
+        </p>
+      )}
+    </div>
+  );
 }
 
 function groupRookSessions(sessions: RookSessionSummary[], query: string) {
@@ -163,6 +270,8 @@ export function RookPanel({
   const rookMode = useRookStore((s) => s.mode);
   const rookSandbox = useRookStore((s) => s.sandbox);
   const planFirst = useRookStore((s) => s.planFirst);
+  const todos = useRookStore((s) => s.todos);
+  const remainingTodos = todos.filter((todo) => todo.status !== "completed");
   const buildTarget = useRookStore((s) => s.buildTarget);
   const activeWorktree = useRookStore((s) => s.activeWorktree);
   const worktreeSnapshot = useRookStore((s) => s.worktreeSnapshot);
@@ -194,7 +303,11 @@ export function RookPanel({
   const sessionStorage = useRookStore((s) => s.sessionStorage);
   const runId = useRookStore((s) => s.runId);
   const rookCancelling = useRookStore((s) => s.cancelling);
-  const rookQueuedSteering = useRookStore((s) => s.queuedSteering);
+  const promptPending = useRookStore((s) => s.promptPending);
+  const compacting = useRookStore((s) => s.compacting);
+  const queuedPrompts = useRookStore((s) => s.queuedPrompts);
+  const queueHeld = useRookStore((s) => s.queueHeld);
+  const rookBusy = Boolean(runId || promptPending || compacting);
   const rookContextChips = useRookStore((s) => s.contextChips);
   const prompt = useRookStore((s) => s.draft);
   const modelPickerRequestNonce = useRookStore(
@@ -207,7 +320,10 @@ export function RookPanel({
   const setModels = useRookStore((s) => s.setModels);
   const setCurrentModel = useRookStore((s) => s.setCurrentModel);
   const setCancelling = useRookStore((s) => s.setCancelling);
-  const setQueuedSteering = useRookStore((s) => s.setQueuedSteering);
+  const setPromptPending = useRookStore((s) => s.setPromptPending);
+  const setCompacting = useRookStore((s) => s.setCompacting);
+  const setQueuedPrompts = useRookStore((s) => s.setQueuedPrompts);
+  const setQueueHeld = useRookStore((s) => s.setQueueHeld);
   const removeContextChip = useRookStore((s) => s.removeContextChip);
   const clearContextChips = useRookStore((s) => s.clearContextChips);
   const setPermissionPending = useRookStore((s) => s.setPermissionPending);
@@ -225,8 +341,6 @@ export function RookPanel({
   const setAvailableThinkingLevels = useRookStore(
     (s) => s.setAvailableThinkingLevels,
   );
-  const taskReceipt = useRookStore((s) => s.taskReceipt);
-  const setTaskReceipt = useRookStore((s) => s.setTaskReceipt);
 
   const [autoApproveConfirmOpen, setAutoApproveConfirmOpen] = useState(false);
   const [worktreeCompareOpen, setWorktreeCompareOpen] = useState(false);
@@ -494,9 +608,14 @@ export function RookPanel({
     userDisplayText: string,
     payloadText: string,
     serializedContext: string,
-    options?: { isPlanOnly?: boolean; restoreDraftOnFail?: boolean },
+    options?: {
+      isPlanOnly?: boolean;
+      restoreDraftOnFail?: boolean;
+      onFail?: () => void;
+    },
   ) {
     if (!session) return;
+    setPromptPending(true);
     shouldAutoScrollRef.current = true;
     setShowJumpToLatest(false);
     setMessages((items) => [...items, { role: "user", text: userDisplayText }]);
@@ -541,6 +660,7 @@ export function RookPanel({
       );
     };
     void send().catch((failure) => {
+      setPromptPending(false);
       setPendingPlanTurn(null);
       setMessages((items) =>
         items.at(-1)?.role === "user" ? items.slice(0, -1) : items,
@@ -548,6 +668,7 @@ export function RookPanel({
       if (options?.restoreDraftOnFail) {
         setPrompt(userDisplayText);
       }
+      options?.onFail?.();
       setError(errorMessage(failure, "Your message could not be sent."));
     });
   }
@@ -563,10 +684,10 @@ export function RookPanel({
       if (command.name === "compact") {
         if (!service.compactRookSession)
           throw new Error("This Rook version can't compact session context.");
-        const result = await service.compactRookSession(
-          session,
-          command.instructions,
-        );
+        setCompacting("manual");
+        const result = await service
+          .compactRookSession(session, command.instructions)
+          .finally(() => setCompacting(null));
         const before = result.tokensBefore;
         const after = result.estimatedTokensAfter;
         addNotice(
@@ -595,6 +716,29 @@ export function RookPanel({
     }
   }
 
+  useEffect(() => {
+    if (!session || rookBusy || queueHeld || queuedPrompts.length === 0) return;
+    const [next] = queuedPrompts;
+    setQueuedPrompts((items) => items.slice(1));
+    dispatchRookPrompt(next.text, next.payloadText, next.context, {
+      isPlanOnly: next.isPlanOnly,
+      onFail: () => {
+        setQueuedPrompts((items) => [next, ...items]);
+        setQueueHeld(true);
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, rookBusy, queueHeld, queuedPrompts]);
+
+  function continueRemainingTodos() {
+    const text = [
+      "Continue the current task. These phases are still incomplete:",
+      ...remainingTodos.map((todo) => `- ${todo.title}`),
+      "Implement each remaining phase and verify it. Do not stop until all are complete or you are genuinely blocked.",
+    ].join("\n");
+    dispatchRookPrompt(text, text, "");
+  }
+
   function acceptRookCommand(command: string) {
     setPrompt(command);
     onRookDraftSave(command);
@@ -603,7 +747,7 @@ export function RookPanel({
     promptRef.current?.focus();
   }
 
-  function submitPrompt(steeringMode?: "steer" | "queue") {
+  function submitPrompt(steer = false) {
     const text = prompt.trim();
     if (!text) return;
     const command = parseRookCommand(text);
@@ -616,10 +760,8 @@ export function RookPanel({
         setError("Connect to Rook before using this command.");
         return;
       }
-      if (runId) {
-        setError(
-          "Wait for the current run to finish before using this command.",
-        );
+      if (rookBusy) {
+        setError("Wait for Rook to finish before using this command.");
         return;
       }
       setPrompt("");
@@ -647,28 +789,26 @@ export function RookPanel({
       return;
     }
     const serializedContext = serializeRookContextChips(rookContextChips);
-    if (runId && steeringMode) {
-      if (session) {
-        setPrompt("");
-        clearContextChips();
-        setError(undefined);
-        void service
-          .promptRookAsk(
-            session,
-            text,
-            serializedContext,
-            steeringMode === "steer" ? "steer" : "follow_up",
-          )
-          .catch((failure) => {
-            setError(
-              errorMessage(failure, "Could not send steering instruction."),
-            );
-          });
-        return;
-      }
+    if (steer && runId && session) {
+      setPrompt("");
+      setError(undefined);
+      void service
+        .promptRookAsk(session, text, serializedContext, "steer")
+        .then(() => {
+          clearContextChips();
+          setMessages((items) => [
+            ...items,
+            { role: "user", text, steered: true },
+          ]);
+        })
+        .catch((failure) => {
+          setPrompt((current) => current || text);
+          setError(
+            errorMessage(failure, "Could not send steering instruction."),
+          );
+        });
+      return;
     }
-    setPrompt("");
-    clearContextChips();
     const isPlanOnly = rookMode === "build" && planFirst;
     const payloadText = isPlanOnly
       ? [
@@ -682,6 +822,25 @@ export function RookPanel({
           `Request:\n${text}`,
         ].join("\n")
       : text;
+    if (rookBusy || (queueHeld && queuedPrompts.length > 0)) {
+      setQueuedPrompts((items) => [
+        ...items,
+        {
+          id: crypto.randomUUID(),
+          text,
+          payloadText,
+          context: serializedContext,
+          isPlanOnly,
+        },
+      ]);
+      setPrompt("");
+      clearContextChips();
+      setError(undefined);
+      return;
+    }
+    setQueueHeld(false);
+    setPrompt("");
+    clearContextChips();
     dispatchRookPrompt(text, payloadText, serializedContext, {
       isPlanOnly,
       restoreDraftOnFail: true,
@@ -1339,42 +1498,11 @@ export function RookPanel({
                               key={`tools-${segIndex}`}
                             >
                               {segment.tools.map((tool) => (
-                                <div
-                                  className={`rook-tool-activity rook-tool-${tool.status}`}
+                                <RookToolRow
                                   key={tool.id}
-                                >
-                                  <span aria-hidden="true">
-                                    {tool.status === "running"
-                                      ? "◌"
-                                      : tool.status === "ok"
-                                        ? "✓"
-                                        : variant === "docked"
-                                          ? "✗"
-                                          : "!"}
-                                  </span>
-                                  <span>
-                                    {variant === "docked"
-                                      ? (tool.name ?? "tool")
-                                      : (tool.name ?? "tool").replaceAll(
-                                          "_",
-                                          " ",
-                                        )}
-                                  </span>
-                                  <span>{tool.summary ?? ""}</span>
-                                  <span>
-                                    {variant === "docked"
-                                      ? tool.status === "running"
-                                        ? "…"
-                                        : tool.status === "ok"
-                                          ? "ok"
-                                          : "err"
-                                      : tool.status === "running"
-                                        ? "Checking"
-                                        : tool.status === "ok"
-                                          ? "Done"
-                                          : "Failed"}
-                                  </span>
-                                </div>
+                                  tool={tool}
+                                  variant={variant}
+                                />
                               ))}
                             </div>
                           ) : (
@@ -1403,11 +1531,25 @@ export function RookPanel({
                   })()}
 
                   {message.role === "assistant" && message.incomplete && (
-                    <p className="rook-incomplete" role="status">
-                      {variant === "docked"
-                        ? "[!] Rook stopped before providing a final answer."
-                        : "Rook stopped before providing a final answer."}
-                    </p>
+                    <>
+                      <p className="rook-incomplete" role="status">
+                        {variant === "docked"
+                          ? "[!] Rook stopped before providing a final answer."
+                          : "Rook stopped before providing a final answer."}
+                      </p>
+                      {rookMode === "build" && remainingTodos.length > 0 && (
+                        <div className="rook-turn-diff-actions">
+                          <button
+                            type="button"
+                            className="button button-primary"
+                            disabled={!session || rookBusy}
+                            onClick={continueRemainingTodos}
+                          >
+                            Continue remaining phases →
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )}
 
                   {isSettledAssistant &&
@@ -1421,12 +1563,17 @@ export function RookPanel({
                           <button
                             type="button"
                             className="button button-primary"
-                            disabled={!session || Boolean(runId)}
+                            disabled={!session || rookBusy}
                             onClick={() => {
                               setPlanFirst(false);
                               dispatchRookPrompt(
                                 `Approve & Build: ${message.planOriginalPrompt}`,
-                                message.planOriginalPrompt!,
+                                [
+                                  "Execute the approved plan end-to-end in this run.",
+                                  "Implement every phase, track each phase with rook_todo, and do not stop after an intermediate phase unless genuinely blocked.",
+                                  "",
+                                  `Approved request:\n${message.planOriginalPrompt}`,
+                                ].join("\n"),
                                 message.planOriginalContext ?? "",
                               );
                             }}
@@ -1498,6 +1645,13 @@ export function RookPanel({
                         </button>
                       </div>
                     )}
+
+                  {isSettledAssistant &&
+                    message.stats?.elapsedMs !== undefined && (
+                      <p className="rook-response-stats">
+                        {formatResponseStats(message.stats)}
+                      </p>
+                    )}
                 </>
               );
 
@@ -1550,31 +1704,23 @@ export function RookPanel({
           />
         )}
 
-        {taskReceipt && (
-          <section
-            className="permission-card rook-task-receipt-card"
-            aria-label="Task Receipt"
-          >
-            <div className="permission-card-header">
-              <strong>[TASK RECEIPT // SUMMARY]</strong>
-              <button
-                type="button"
-                className="button button-quiet"
-                onClick={() => setTaskReceipt(null)}
-              >
-                Dismiss
-              </button>
-            </div>
-            <pre
-              className="permission-card-code"
-              style={{
-                whiteSpace: "pre-wrap",
-                maxHeight: "180px",
-                overflowY: "auto",
-              }}
-            >
-              {taskReceipt}
-            </pre>
+        {todos.length > 0 && (
+          <section className="rook-todos" aria-label="Task phases">
+            <strong className="rook-todos-count">
+              [PHASES // {todos.length - remainingTodos.length}/{todos.length}]
+            </strong>
+            <ol className="rook-todos-list">
+              {todos.map((todo) => (
+                <li key={todo.id} className={`rook-todo is-${todo.status}`}>
+                  {todo.status === "completed"
+                    ? "[x]"
+                    : todo.status === "in_progress"
+                      ? "[>]"
+                      : "[ ]"}{" "}
+                  {todo.title}
+                </li>
+              ))}
+            </ol>
           </section>
         )}
 
@@ -1599,7 +1745,7 @@ export function RookPanel({
             className="rook-composer"
             onSubmit={(event) => {
               event.preventDefault();
-              submitPrompt(runId ? "steer" : undefined);
+              submitPrompt();
             }}
           >
             {rookContextChips.length > 0 && (
@@ -1641,24 +1787,72 @@ export function RookPanel({
               </div>
             )}
 
-            {(rookCancelling || rookQueuedSteering) && (
+            {rookCancelling && (
               <div className="rook-steering-status" role="status">
+                <span>Cancelling current run…</span>
+              </div>
+            )}
+
+            {compacting && (
+              <div
+                className="rook-steering-status rook-compacting"
+                role="status"
+              >
                 <span>
-                  {rookQueuedSteering
-                    ? rookQueuedSteering.mode === "steer"
-                      ? "Steering received — stopping current run before applying…"
-                      : "Follow-up queued — will send when current run settles…"
-                    : "Cancelling current run…"}
+                  {compacting === "retrying"
+                    ? "Retrying session compaction…"
+                    : "Compacting session context…"}
                 </span>
-                {rookQueuedSteering && (
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    onClick={() => setQueuedSteering(null)}
-                  >
-                    Clear
-                  </button>
-                )}
+              </div>
+            )}
+
+            {queuedPrompts.length > 0 && (
+              <div className="rook-queue-tray" aria-label="Queued prompts">
+                <div className="rook-queue-head">
+                  <span>
+                    [QUEUED // {queuedPrompts.length}]
+                    {queueHeld ? " · HELD" : ""}
+                  </span>
+                  <div>
+                    {queueHeld && (
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        onClick={() => setQueueHeld(false)}
+                      >
+                        Send next
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      onClick={() => {
+                        setQueuedPrompts([]);
+                        setQueueHeld(false);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <ol>
+                  {queuedPrompts.map((item) => (
+                    <li key={item.id}>
+                      <span>{item.text}</span>
+                      <button
+                        type="button"
+                        aria-label="Remove queued prompt"
+                        onClick={() =>
+                          setQueuedPrompts((items) =>
+                            items.filter((queued) => queued.id !== item.id),
+                          )
+                        }
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ol>
               </div>
             )}
 
@@ -1759,13 +1953,13 @@ export function RookPanel({
                     !event.nativeEvent.isComposing
                   ) {
                     event.preventDefault();
-                    submitPrompt(runId ? "steer" : undefined);
+                    submitPrompt();
                   }
                 }}
                 maxLength={64000}
                 placeholder={
-                  runId
-                    ? "Steer or queue next… (Enter)"
+                  rookBusy
+                    ? "Queue next prompt… (Enter)"
                     : rookMode === "build"
                       ? "Describe changes to build… (⌘L)"
                       : "Ask about this codebase… (⌘L)"
@@ -2760,18 +2954,18 @@ export function RookPanel({
                         <button
                           type="button"
                           className="button button-quiet"
-                          title="Wait for current run to finish, then send"
-                          onClick={() => submitPrompt("queue")}
+                          title="Send after the current run settles (Enter)"
+                          onClick={() => submitPrompt()}
                         >
                           Queue
                         </button>
                         <button
                           type="button"
                           className="button button-primary"
-                          title="Cancel current run and apply steering note"
-                          onClick={() => submitPrompt("steer")}
+                          title="Apply a steering note during the current run"
+                          onClick={() => submitPrompt(true)}
                         >
-                          Stop &amp; steer
+                          Steer
                         </button>
                       </>
                     )}
@@ -2808,7 +3002,7 @@ export function RookPanel({
                         ? "Send to Rook Build"
                         : "Send to Rook Ask"
                     }
-                    title="Send (Enter)"
+                    title={rookBusy ? "Queue (Enter)" : "Send (Enter)"}
                     disabled={
                       !session ||
                       (!currentModel && providerControlsAvailable) ||
@@ -2851,25 +3045,29 @@ export function RookPanel({
                   : "Read-only · cites workspace"}
               </span>
 
-              {contextUsage && contextUsage.percent !== undefined && (
-                <span
-                  className="rook-context-gauge"
-                  title={`Context memory: ${(contextUsage.tokens ?? 0).toLocaleString()} / ${(contextUsage.contextWindow ?? 0).toLocaleString()} tokens (${contextUsage.percent.toFixed(1)}%)`}
-                >
-                  <span className="rook-context-gauge-label">CTX</span>
-                  <span className="rook-context-gauge-track" aria-hidden="true">
+              {typeof contextUsage?.percent === "number" &&
+                Number.isFinite(contextUsage.percent) && (
+                  <span
+                    className="rook-context-gauge"
+                    title={`Context memory: ${(contextUsage.tokens ?? 0).toLocaleString()} / ${(contextUsage.contextWindow ?? 0).toLocaleString()} tokens (${contextUsage.percent.toFixed(1)}%)`}
+                  >
+                    <span className="rook-context-gauge-label">CTX</span>
                     <span
-                      className={`rook-context-gauge-fill${contextUsage.percent >= 85 ? " is-critical" : contextUsage.percent >= 70 ? " is-warn" : ""}`}
-                      style={{
-                        width: `${Math.min(100, Math.max(3, contextUsage.percent))}%`,
-                      }}
-                    />
+                      className="rook-context-gauge-track"
+                      aria-hidden="true"
+                    >
+                      <span
+                        className={`rook-context-gauge-fill${contextUsage.percent >= 85 ? " is-critical" : contextUsage.percent >= 70 ? " is-warn" : ""}`}
+                        style={{
+                          width: `${Math.min(100, Math.max(3, contextUsage.percent))}%`,
+                        }}
+                      />
+                    </span>
+                    <span className="rook-context-gauge-val">
+                      {Math.round(contextUsage.percent)}%
+                    </span>
                   </span>
-                  <span className="rook-context-gauge-val">
-                    {Math.round(contextUsage.percent)}%
-                  </span>
-                </span>
-              )}
+                )}
             </div>
             <div className="rook-footer-right">
               <span className="rook-shortcut-hint">↵ send · ⇧↵ newline</span>

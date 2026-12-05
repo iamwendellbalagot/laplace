@@ -141,6 +141,13 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
     getRecentProjects: vi.fn(async () => []),
     listProjectEntries: vi.fn(async () => ({ entries, truncated: false })),
     listProjectFiles: vi.fn(async () => ["README.md"]),
+    replaceProjectText: vi.fn(async () => ({
+      schemaVersion: 1,
+      operationId: "op",
+      replacedMatches: 0,
+      replacedFiles: 0,
+      skippedFiles: 0,
+    })),
     createProjectEntry: vi.fn(async (_id, relativePath, kind) => ({
       name: relativePath.split("/").at(-1) ?? relativePath,
       relativePath,

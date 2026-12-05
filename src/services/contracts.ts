@@ -190,6 +190,10 @@ export interface UiPreferences {
   explorerWidth?: number;
   bottomDrawerCollapsed?: boolean;
   bottomDrawerHeight?: number;
+  editorVimMode?: boolean;
+  editorRelativeLineNumbers?: boolean;
+  /** Sparse overrides keyed by shortcut id. `null` means the shortcut is unbound. */
+  keybindings?: Record<string, string | null>;
 }
 
 export interface PreferencesRequest {
@@ -892,6 +896,11 @@ export interface RookEvent {
   sessionId: string;
   message: Record<string, unknown>;
 }
+export interface RookTodoItem {
+  id: string;
+  title: string;
+  status: "pending" | "in_progress" | "completed";
+}
 export type RookPermissionChoice = "once" | "session" | "always" | "deny";
 
 export type ContextProvenance = "observed" | "inferred" | "developer_confirmed";
@@ -1313,6 +1322,7 @@ export interface SearchProjectRequest extends ProjectsRequest {
   caseSensitive: boolean;
   wholeWord: boolean;
   maxResults?: number;
+  gitOnly?: boolean;
 }
 
 export interface SearchMatch {
@@ -1334,6 +1344,14 @@ export interface SearchProjectResponse {
   totalMatches: number;
   searchedFiles: number;
   truncated: boolean;
+}
+
+export interface ReplaceProjectTextResponse {
+  schemaVersion: number;
+  operationId: string;
+  replacedMatches: number;
+  replacedFiles: number;
+  skippedFiles: number;
 }
 
 export type SecurityEngineStatus = "available" | "missing" | "unsupported";
