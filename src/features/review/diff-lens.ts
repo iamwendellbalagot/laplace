@@ -162,7 +162,7 @@ export function buildDiffLensPrompt(options: {
   return { prompt, truncated, includedHunks: sections.length };
 }
 
-function cleanJsonCandidate(raw: string): string {
+export function cleanJsonCandidate(raw: string): string {
   let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced?.[1]) {

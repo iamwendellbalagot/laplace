@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type { PullRequestContext } from "../../services/contracts";
 import { RookMarkdown } from "../rook/RookMarkdown";
+import { CodeReviewDialog } from "./CodeReviewDialog";
+import { changesetFromGitDiff } from "./code-review";
 import { draftPullRequestWithRook } from "./pull-request-drafter";
 
 interface StoredPullRequestDraft {
@@ -58,6 +60,7 @@ export function PullRequestComposer({
   const [saved, setSaved] = useState(false);
   const [draftSourceSignature, setDraftSourceSignature] = useState("");
   const [draftError, setDraftError] = useState<string>();
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const abortRef = useRef<AbortController | undefined>(undefined);
   const loadedHeadRef = useRef<string | undefined>(undefined);
@@ -276,6 +279,26 @@ export function PullRequestComposer({
           <h2>Draft pull request</h2>
         </div>
         <div className="rev-pr-head-actions">
+          {context && (
+            <button
+              type="button"
+              className="button button-primary anime-cta-chamfer"
+              disabled={
+                loading ||
+                drafting ||
+                publishing ||
+                context.commits.length === 0
+              }
+              title={
+                context.commits.length === 0
+                  ? `No commits on ${context.headBranch} ahead of ${context.baseBranch}`
+                  : `Review ${context.headBranch} against ${context.baseBranch}`
+              }
+              onClick={() => setReviewOpen(true)}
+            >
+              AI Review ↗
+            </button>
+          )}
           <button
             type="button"
             className="button button-quiet"
@@ -519,6 +542,15 @@ export function PullRequestComposer({
               available.
             </p>
           )}
+          <CodeReviewDialog
+            service={service}
+            projectId={projectId}
+            open={reviewOpen}
+            onDismiss={() => setReviewOpen(false)}
+            scopeKey={`pr:${context.headBranch}..${context.baseBranch}`}
+            scopeLabel={`PR ${context.headBranch} → ${context.baseBranch}`}
+            collect={async () => changesetFromGitDiff(context.diff)}
+          />
         </>
       ) : null}
     </main>

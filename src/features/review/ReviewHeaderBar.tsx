@@ -39,6 +39,7 @@ export function ReviewHeaderBar({
   onClearCompare,
   onRunDiffLens,
   onCancelDiffLens,
+  onOpenCodeReview,
   onCopySummary,
   onRefresh,
   onOpenQuality,
@@ -64,6 +65,7 @@ export function ReviewHeaderBar({
   onClearCompare: () => void;
   onRunDiffLens: () => void;
   onCancelDiffLens: () => void;
+  onOpenCodeReview: () => void;
   onCopySummary: () => void;
   onRefresh: () => void;
   onOpenQuality: () => void;
@@ -216,6 +218,19 @@ export function ReviewHeaderBar({
               {latestQualityStale ? "*" : ""} ↗
             </button>
           )}
+          <button
+            type="button"
+            className="button button-primary anime-cta-chamfer rev-compact-btn"
+            disabled={fileCount === 0 || actionPending || loading}
+            title={
+              fileCount === 0
+                ? "No uncommitted changes here. Review the whole branch from the PR tab."
+                : "Ask Rook whether these changes are good to go"
+            }
+            onClick={onOpenCodeReview}
+          >
+            AI Review ↗
+          </button>
           {lensRunning ? (
             <button
               type="button"

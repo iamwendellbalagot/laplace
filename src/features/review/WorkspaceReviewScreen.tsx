@@ -43,6 +43,8 @@ import {
   useDiffLensStore,
 } from "./diff-lens-runner";
 import { ReviewCommitTimeline } from "./ReviewCommitTimeline";
+import { CodeReviewDialog } from "./CodeReviewDialog";
+import { changesetFromHunks } from "./code-review";
 import { PullRequestComposer } from "./PullRequestComposer";
 import { BranchControl } from "./BranchControl";
 import {
@@ -188,6 +190,11 @@ export function WorkspaceReviewScreen({
     useState<WalkthroughFilter>("all");
   const [activeHunkIndex, setActiveHunkIndex] = useState(0);
   const [revealModifiedLine, setRevealModifiedLine] = useState<number>();
+  const [codeReviewOpen, setCodeReviewOpen] = useState(false);
+  const [reviewJump, setReviewJump] = useState<{
+    path: string;
+    line: number;
+  }>();
   const [cursorLine, setCursorLine] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -814,6 +821,33 @@ export function WorkspaceReviewScreen({
     service,
     workingBaseline,
   ]);
+
+  const collectReviewChangeset = useCallback(async () => {
+    const files: Array<{ path: string; hunks: DiffHunk[] }> = [];
+    for (const file of rawVisibleFiles) {
+      files.push({ path: file.path, hunks: await loadHunksForFile(file.path) });
+    }
+    return changesetFromHunks(files);
+  }, [loadHunksForFile, rawVisibleFiles]);
+
+  const openReviewDefect = useCallback(
+    (filePath: string, line: number | null) => {
+      if (!rawVisibleFiles.some((file) => file.path === filePath)) {
+        onOpenInEditor(filePath);
+        return;
+      }
+      setSelectedFile(filePath);
+      setReviewJump({ path: filePath, line: line ?? 1 });
+    },
+    [onOpenInEditor, rawVisibleFiles],
+  );
+
+  // Runs after the selected-file reset effect, so the jump line survives the file switch.
+  useEffect(() => {
+    if (reviewJump && reviewJump.path === selectedFile) {
+      setRevealModifiedLine(reviewJump.line);
+    }
+  }, [reviewJump, selectedFile]);
 
   const handleRunBatchDiffLens = useCallback(async () => {
     if (rawVisibleFiles.length === 0) return;
@@ -1659,12 +1693,33 @@ export function WorkspaceReviewScreen({
         onClearCompare={() => handleSelectScope("head")}
         onRunDiffLens={handleRunBatchDiffLens}
         onCancelDiffLens={handleCancelDiffLens}
+        onOpenCodeReview={() => setCodeReviewOpen(true)}
         onCopySummary={handleCopyBundle}
         onRefresh={() => {
           void loadReview(true);
           void loadCommits();
         }}
         onOpenQuality={onOpenQuality}
+      />
+
+      <CodeReviewDialog
+        service={service}
+        projectId={project.id}
+        open={codeReviewOpen}
+        onDismiss={() => setCodeReviewOpen(false)}
+        scopeKey={`delta:${activeLensScope}`}
+        scopeLabel={
+          isArchiveMode
+            ? (compareRange?.label ?? "Archive compare")
+            : workingBaseline === "last_review"
+              ? "Since checkpoint"
+              : "Working tree vs HEAD"
+        }
+        collect={collectReviewChangeset}
+        onOpenDefect={(defect) => {
+          setCodeReviewOpen(false);
+          openReviewDefect(defect.filePath, defect.line);
+        }}
       />
 
       {prSelected && (
