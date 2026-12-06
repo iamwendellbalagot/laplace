@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Hardened `../rook` native runtime (`src/runtime/`) with `/skill-name` command expansion, `systemPromptOptions.skills` wiring, bounded parallel read-only tool batching (concurrency 6, preserving `toolResult` order), TypeBox argument validation before `tool.execute`, proactive 85% threshold compaction, and `cacheRetention: "short"` forwarding (`npm run typecheck`, `npm run build`, `npm run test:harness` — 15 files / 92 passed, `runtime-hardening.test.ts` & `fs-tools.test.ts` & `bash-tool.test.ts` — 21 passed, 1 skipped).
+
 - Completed: Wired Rook Native Tools v2 & prompt-cache telemetry into Rook Dock (`../rook` native `fs-tools.ts` / `bash-tool.ts` / `agent-loop.ts`, plus Laplace `src/state/rook-store.ts`, `src/features/rook/rook-markdown.ts`, `src/features/rook/RookPanel.tsx`, `src/App.tsx`, `src/styles.css`, `src/features/rook/rook-markdown.test.ts`):
   - Added `firstChangedLine`, `fullOutputPath`, `cacheReadTokens`, and `cacheWriteTokens` handling to `RookChatTool`, `RookResponseStats`, `pickRookToolDetails`, and `App.tsx`.
   - Added `Open <file>:<line> ↗` jump button in expanded `RookToolDetail` for `read`/`edit`/`write` cards, truncated log path display + `Copy log path` action for `bash` cards, and `cache N%` readout in `formatResponseStats`.
