@@ -2241,6 +2241,14 @@ export function App({ service, browserPreview = false }: AppProps) {
             typeof agentEvent.outputTokens === "number"
               ? agentEvent.outputTokens
               : 0;
+          const cacheReadTokens =
+            typeof agentEvent.cacheReadTokens === "number"
+              ? agentEvent.cacheReadTokens
+              : 0;
+          const cacheWriteTokens =
+            typeof agentEvent.cacheWriteTokens === "number"
+              ? agentEvent.cacheWriteTokens
+              : 0;
           updateAssistant(runId, (message) => {
             const stats = message.stats ?? {
               startedAt: Date.now(),
@@ -2252,6 +2260,18 @@ export function App({ service, browserPreview = false }: AppProps) {
                 ...stats,
                 inputTokens: (stats.inputTokens ?? 0) + inputTokens,
                 outputTokens: (stats.outputTokens ?? 0) + outputTokens,
+                ...(cacheReadTokens > 0 || stats.cacheReadTokens !== undefined
+                  ? {
+                      cacheReadTokens:
+                        (stats.cacheReadTokens ?? 0) + cacheReadTokens,
+                    }
+                  : {}),
+                ...(cacheWriteTokens > 0 || stats.cacheWriteTokens !== undefined
+                  ? {
+                      cacheWriteTokens:
+                        (stats.cacheWriteTokens ?? 0) + cacheWriteTokens,
+                    }
+                  : {}),
               },
             };
           });

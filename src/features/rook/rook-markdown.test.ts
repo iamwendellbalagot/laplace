@@ -3,6 +3,7 @@ import {
   appendSegmentTextDelta,
   completeSegmentText,
   extractReadFileFromToolSummary,
+  extractToolJumpPath,
   extractTouchedFileFromToolSummary,
   finishSegmentTool,
   formatResponseStats,
@@ -12,6 +13,7 @@ import {
   parseRookInlineSegments,
   parseRookMarkdown,
   parseTaskReceiptSummary,
+  pickRookToolDetails,
   segmentsForMessage,
   upsertSegmentTool,
   type RookTimelineSegment,
@@ -215,11 +217,42 @@ describe("rook-markdown", () => {
     expect(
       formatResponseStats({
         startedAt: 0,
+        inputTokens: 10_000,
+        outputTokens: 500,
+        cacheReadTokens: 7_500,
+      }),
+    ).toBe("in 10.0k · out 500 · cache 75%");
+    expect(
+      formatResponseStats({
+        startedAt: 0,
         contextPercent: null,
         contextTokens: null,
         elapsedMs: 800,
       }),
     ).toBe("0.8s");
+  });
+
+  it("copies firstChangedLine and fullOutputPath via pickRookToolDetails", () => {
+    expect(
+      pickRookToolDetails({
+        type: "tool_finished",
+        diff: "--- a/x.ts\n+++ b/x.ts",
+        addedLines: 3,
+        removedLines: 1,
+        firstChangedLine: 42,
+        fullOutputPath: "/tmp/rook-bash-123.log",
+        truncated: true,
+      }),
+    ).toEqual({
+      diff: "--- a/x.ts\n+++ b/x.ts",
+      addedLines: 3,
+      removedLines: 1,
+      firstChangedLine: 42,
+      fullOutputPath: "/tmp/rook-bash-123.log",
+      truncated: true,
+    });
+    expect(extractToolJumpPath("edit", "src/App.tsx")).toBe("src/App.tsx");
+    expect(extractToolJumpPath("bash", "npm test")).toBeNull();
   });
 
   it("excludes tool time from tok/s and formats long runs in minutes", () => {

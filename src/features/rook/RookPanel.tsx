@@ -33,6 +33,7 @@ import {
 } from "../runs/stack-trace";
 import { CustomProviderDialog } from "./CustomProviderDialog";
 import {
+  extractToolJumpPath,
   formatResponseStats,
   formatToolDuration,
   hasPendingTouchedDiff,
@@ -62,12 +63,17 @@ function rookSessionTitle(session: RookSessionSummary) {
 function RookToolRow({
   tool,
   variant,
+  projectPath,
+  onOpenFileRef,
 }: {
   tool: RookChatTool;
   variant: "docked" | "expanded";
+  projectPath?: string;
+  onOpenFileRef?: (relPath: string, line?: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   const docked = variant === "docked";
+  const jumpPath = extractToolJumpPath(tool.name, tool.summary ?? "", projectPath);
   const icon =
     tool.status === "running"
       ? "◌"
@@ -119,17 +125,48 @@ function RookToolRow({
           <span aria-hidden="true">{open ? "▾" : "▸"}</span>
         </span>
       </button>
-      {open && <RookToolDetail tool={tool} />}
+      {open && (
+        <RookToolDetail
+          tool={tool}
+          jumpPath={jumpPath}
+          onOpenFileRef={onOpenFileRef}
+        />
+      )}
     </div>
   );
 }
 
-function RookToolDetail({ tool }: { tool: RookChatTool }) {
+function RookToolDetail({
+  tool,
+  jumpPath,
+  onOpenFileRef,
+}: {
+  tool: RookChatTool;
+  jumpPath?: string | null;
+  onOpenFileRef?: (relPath: string, line?: number) => void;
+}) {
+  const [copiedLog, setCopiedLog] = useState(false);
   const hasContent = Boolean(
-    tool.detail || tool.diff || tool.output || tool.error,
+    tool.detail ||
+      tool.diff ||
+      tool.output ||
+      tool.error ||
+      tool.fullOutputPath ||
+      jumpPath,
   );
   return (
     <div className="rook-tool-detail">
+      {jumpPath && onOpenFileRef && (
+        <div className="rook-tool-actions-row">
+          <button
+            type="button"
+            className="rook-tool-action-btn"
+            onClick={() => onOpenFileRef(jumpPath, tool.firstChangedLine ?? 1)}
+          >
+            {`Open ${jumpPath}${tool.firstChangedLine ? `:${tool.firstChangedLine}` : ""} ↗`}
+          </button>
+        </div>
+      )}
       {tool.detail && <pre className="rook-tool-code">{tool.detail}</pre>}
       {tool.diff && (
         <pre className="rook-tool-diff">
@@ -151,8 +188,28 @@ function RookToolDetail({ tool }: { tool: RookChatTool }) {
       )}
       {tool.output && <pre className="rook-tool-output">{tool.output}</pre>}
       {tool.error && <p className="rook-tool-error-text">{tool.error}</p>}
-      {tool.truncated && (
-        <p className="rook-tool-note">Output truncated for display.</p>
+      {(tool.truncated || tool.fullOutputPath) && (
+        <div className="rook-tool-actions-row">
+          <span className="rook-tool-note">
+            {tool.fullOutputPath
+              ? `Truncated · full log: ${tool.fullOutputPath}`
+              : "Output truncated for display."}
+          </span>
+          {tool.fullOutputPath && (
+            <button
+              type="button"
+              className="rook-tool-action-btn"
+              onClick={() => {
+                void navigator.clipboard
+                  ?.writeText(tool.fullOutputPath!)
+                  .then(() => setCopiedLog(true))
+                  .catch(() => {});
+              }}
+            >
+              {copiedLog ? "Copied path ✓" : "Copy log path"}
+            </button>
+          )}
+        </div>
       )}
       {!hasContent && (
         <p className="rook-tool-note">
@@ -1741,6 +1798,8 @@ export function RookPanel({
                                   key={tool.id}
                                   tool={tool}
                                   variant={variant}
+                                  projectPath={activeProject.path}
+                                  onOpenFileRef={openRookFileRef}
                                 />
                               ))}
                             </div>

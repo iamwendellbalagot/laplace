@@ -298,6 +298,25 @@ export function hasPendingTouchedDiff(
   return touchedFiles.some((file) => dirtySet.has(file));
 }
 
+/** Extract normalized workspace file path for read/edit/write tool cards. */
+export function extractToolJumpPath(
+  toolName: string,
+  summary: string,
+  projectPath?: string,
+): string | null {
+  if (
+    toolName !== "edit" &&
+    toolName !== "write" &&
+    toolName !== "read" &&
+    toolName !== "read_file" &&
+    toolName !== "view" &&
+    toolName !== "open"
+  ) {
+    return null;
+  }
+  return extractToolFilePath(summary, projectPath);
+}
+
 export type RookSegmentTool = {
   id: string;
   name: string;
@@ -311,6 +330,8 @@ export type RookSegmentTool = {
   output?: string;
   error?: string;
   durationMs?: number;
+  firstChangedLine?: number;
+  fullOutputPath?: string;
   truncated?: boolean;
 };
 
@@ -431,6 +452,18 @@ export function formatResponseStats(stats: RookResponseStats): string {
   if (stats.outputTokens !== undefined)
     parts.push(`out ${formatCount(stats.outputTokens)}`);
   if (
+    typeof stats.cacheReadTokens === "number" &&
+    stats.cacheReadTokens > 0 &&
+    typeof stats.inputTokens === "number" &&
+    stats.inputTokens > 0
+  ) {
+    const cachePct = Math.min(
+      100,
+      Math.round((stats.cacheReadTokens / stats.inputTokens) * 100),
+    );
+    parts.push(`cache ${cachePct}%`);
+  }
+  if (
     typeof stats.contextPercent === "number" &&
     Number.isFinite(stats.contextPercent)
   ) {
@@ -467,6 +500,10 @@ export function pickRookToolDetails(
     details.removedLines = event.removedLines;
   if (typeof event.durationMs === "number")
     details.durationMs = event.durationMs;
+  if (typeof event.firstChangedLine === "number")
+    details.firstChangedLine = event.firstChangedLine;
+  if (typeof event.fullOutputPath === "string")
+    details.fullOutputPath = event.fullOutputPath;
   if (event.truncated === true) details.truncated = true;
   return details;
 }

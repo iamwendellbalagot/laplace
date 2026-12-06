@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Wired Rook Native Tools v2 & prompt-cache telemetry into Rook Dock (`../rook` native `fs-tools.ts` / `bash-tool.ts` / `agent-loop.ts`, plus Laplace `src/state/rook-store.ts`, `src/features/rook/rook-markdown.ts`, `src/features/rook/RookPanel.tsx`, `src/App.tsx`, `src/styles.css`, `src/features/rook/rook-markdown.test.ts`):
+  - Added `firstChangedLine`, `fullOutputPath`, `cacheReadTokens`, and `cacheWriteTokens` handling to `RookChatTool`, `RookResponseStats`, `pickRookToolDetails`, and `App.tsx`.
+  - Added `Open <file>:<line> ↗` jump button in expanded `RookToolDetail` for `read`/`edit`/`write` cards, truncated log path display + `Copy log path` action for `bash` cards, and `cache N%` readout in `formatResponseStats`.
+  - Verified Rook (`npm run typecheck`, `npm run build`, `npm run test:harness` — 15 files / 92 passed, `fs-tools.test.ts` & `bash-tool.test.ts` — 17 passed, 1 skipped) and Laplace (`npx tsc --noEmit`, `npx vite build`, `npx vitest run src/features/rook/` — 16 passed, `git diff --check`).
+
 - Completed: Replaced `@earendil-works/pi-coding-agent` in `../rook` with a native Rook runtime (`../rook/src/runtime/`) built on `@earendil-works/pi-ai` (strictly isolated behind `pi-ai-adapter.ts` for future `pi-ai` replacement) and `@earendil-works/pi-mcp`, dropping `pi-codemode` (`quickjs-wasi`) and 23 other transitive packages (~30.2 MB reduction in staged `@earendil-works/*` footprint) with zero Laplace code changes required:
   - Preserved the full Rook stdio JSON-RPC protocol, `AgentEvent` contract, and `~/.pi/agent/{models,auth,mcp}.json` + `.pi/mcp.json` compatibility.
   - Verified Rook (`npm run typecheck`, `npm run build`, `npm run smoke`, `npm run test:harness` — 15/15 files, `workspace-models.test.ts`, `bash-tool.test.ts`) and Laplace (`cargo test rook_` — 13/13 passed; `npx vitest run src/features/rook/` — 15/15 passed; packed `rook` tarball CLI smoke & bundle size check).

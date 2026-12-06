@@ -35,6 +35,8 @@ export type RookChatTool = {
   output?: string;
   error?: string;
   durationMs?: number;
+  firstChangedLine?: number;
+  fullOutputPath?: string;
   truncated?: boolean;
 };
 
@@ -43,6 +45,8 @@ export type RookResponseStats = {
   model?: string;
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   contextTokens?: number | null;
   contextWindow?: number;
   contextPercent?: number | null;
