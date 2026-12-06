@@ -32,6 +32,7 @@ import {
   serializeRookContextChips,
 } from "../runs/stack-trace";
 import { CustomProviderDialog } from "./CustomProviderDialog";
+import { RookAutoApproveModal } from "./RookAutoApproveModal";
 import {
   extractToolJumpPath,
   formatResponseStats,
@@ -505,6 +506,8 @@ export function RookPanel({
   );
 
   const [autoApproveConfirmOpen, setAutoApproveConfirmOpen] = useState(false);
+  const [autoApprovePending, setAutoApprovePending] = useState(false);
+  const [autoApproveError, setAutoApproveError] = useState<string>();
   const [worktreeCompareOpen, setWorktreeCompareOpen] = useState(false);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
   const [discardWorktreeConfirm, setDiscardWorktreeConfirm] = useState(false);
@@ -1164,6 +1167,7 @@ export function RookPanel({
   async function handleToggleAutoApprove() {
     if (!activeProject) return;
     if (!autoApprove) {
+      setAutoApproveError(undefined);
       setAutoApproveConfirmOpen(true);
     } else {
       try {
@@ -1176,13 +1180,19 @@ export function RookPanel({
   }
 
   async function confirmEnableAutoApprove() {
-    if (!activeProject) return;
+    if (!activeProject || autoApprovePending) return;
+    setAutoApprovePending(true);
+    setAutoApproveError(undefined);
     try {
       await service.setRookAutoApprove(activeProject.id, true);
       setAutoApprove(true);
       setAutoApproveConfirmOpen(false);
     } catch (failure) {
-      setError(errorMessage(failure, "Could not enable auto-approve."));
+      setAutoApproveError(
+        errorMessage(failure, "Could not enable auto-approve."),
+      );
+    } finally {
+      setAutoApprovePending(false);
     }
   }
 
@@ -4191,91 +4201,17 @@ export function RookPanel({
         </Dialog.Root>
       )}
 
-      <Dialog.Root
+      <RookAutoApproveModal
         open={autoApproveConfirmOpen}
-        onOpenChange={setAutoApproveConfirmOpen}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="palette-overlay" />
-          <Dialog.Content className="anime-modal rook-auto-approve-modal">
-            <div className="anime-modal-frame">
-              <header className="anime-modal-header">
-                <span className="eyebrow">ROOK BUILD // SAFETY PROTOCOL</span>
-                <Dialog.Title className="anime-modal-title">
-                  Enable Auto-Approve Mode?
-                </Dialog.Title>
-              </header>
-              <div className="anime-modal-body">
-                <p>
-                  Auto-approve allows Rook Build to execute safe read-only
-                  operations, package builds, typechecks, tests, and workspace
-                  file modifications without prompting for individual
-                  permissions.
-                </p>
-                <div
-                  className="anime-modal-callout alert-warning"
-                  style={{
-                    marginTop: "12px",
-                    border: "1px solid var(--border)",
-                    padding: "10px",
-                    background: "var(--surface-hover)",
-                  }}
-                >
-                  <strong style={{ display: "block", marginBottom: "6px" }}>
-                    NON-BYPASSABLE SAFETY FLOOR ACTIVE:
-                  </strong>
-                  <ul
-                    style={{
-                      margin: "0",
-                      paddingLeft: "18px",
-                      fontSize: "12px",
-                      lineHeight: "1.5",
-                    }}
-                  >
-                    <li>
-                      Destructive commands (<code>git reset --hard</code>,{" "}
-                      <code>git restore</code>, <code>rm -rf</code>,{" "}
-                      <code>git push -f</code>) always require explicit
-                      approval.
-                    </li>
-                    <li>
-                      Sensitive credentials (<code>.env</code>, keys, SSH
-                      credentials) cannot be auto-approved.
-                    </li>
-                    <li>
-                      External writes outside the project root always prompt.
-                    </li>
-                  </ul>
-                </div>
-              </div>
-              <footer
-                className="anime-modal-footer"
-                style={{
-                  display: "flex",
-                  justifyContent: "flex-end",
-                  gap: "8px",
-                  marginTop: "16px",
-                }}
-              >
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  onClick={() => setAutoApproveConfirmOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="button button-primary"
-                  onClick={() => void confirmEnableAutoApprove()}
-                >
-                  Enable Auto-Approve
-                </button>
-              </footer>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+        pending={autoApprovePending}
+        error={autoApproveError}
+        onCancel={() => {
+          if (autoApprovePending) return;
+          setAutoApproveError(undefined);
+          setAutoApproveConfirmOpen(false);
+        }}
+        onConfirm={() => void confirmEnableAutoApprove()}
+      />
     </section>
   );
 }

@@ -2562,21 +2562,6 @@ kbd,
    Rook Provider Setup Modal (.rook-setup-dialog)
    ========================================================================== */
 
-.rook-auto-approve-modal {
-  position: fixed !important;
-  z-index: 1001 !important;
-  top: 50% !important;
-  left: 50% !important;
-  transform: translate(-50%, -50%) !important;
-  padding: 0 !important;
-  border: 0 !important;
-  background: transparent !important;
-  color: var(--text) !important;
-  max-width: calc(100vw - 32px) !important;
-  max-height: calc(100vh - 48px) !important;
-  overflow: visible !important;
-}
-
 .rook-setup-body {
   flex: 1;
   min-height: 0;
@@ -13539,4 +13524,60 @@ dialog.anime-modal::backdrop {
 }
 .project-trust-modal .button {
   font: 600 10.5px/1 var(--mono);
+}
+.rook-auto-approve-dialog .anime-modal-frame.is-warning {
+  width: min(540px, calc(100vw - 32px));
+}
+.rook-auto-approve-dialog .close-window-title {
+  font: 600 14px/1.3 var(--mono);
+  letter-spacing: 0;
+}
+.rook-auto-approve-dialog .close-window-desc {
+  font: 11px/1.6 var(--mono);
+}
+.rook-auto-approve-dialog .button {
+  font: 600 10.5px/1 var(--mono);
+}
+.rook-auto-approve-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--amber);
+  border-radius: 2px;
+  background: var(--canvas);
+}
+.rook-auto-approve-callout-head {
+  color: var(--amber);
+  font: 600 10px/1.2 var(--mono);
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
+.rook-auto-approve-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rook-auto-approve-rules li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-secondary);
+  font: 11px/1.5 var(--mono);
+}
+.rook-auto-approve-rules li .window-close-file-dot {
+  margin-top: 6px;
+}
+.rook-auto-approve-rules code {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--text);
+  font: 10.5px/1.2 var(--mono);
 }
