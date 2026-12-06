@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Rewrote `README.md` with the Laplace app icon (`src-tauri/icons/128x128@2x.png`), verified capability/repo overview, Apple Silicon download & Gatekeeper instructions, development/test commands, local `.app`/`.dmg` packaging steps, and CI/release workflow documentation. Verified Prettier formatting and `git diff --check`.
+
 - Completed: Made `.github/workflows/release-matrix.yml` manual (`workflow_dispatch` only), replaced `.github/workflows/ci.yml` with `.github/workflows/build.yml` for fast checks on `main` pushes and PRs (`ubuntu-latest`: Prettier lint, `tsc --noEmit`, `vitest run`, `vite build`, and `cargo fmt --check`, skipping slow macOS Rust/Tauri compilation). Verified Prettier formatting, YAML parsing, and `git diff --check`.
 
 - Completed: Fixed `scripts/stage-rook-runtime.mjs` to strip `devDependencies` from the unpacked `rook-agent` staging copy before `npm install --omit=dev` (avoiding npm 10.9.x Arborist `edgesOut` crashes on dev peer graphs under Node `22.19.0`). Verified with Prettier, `node scripts/stage-rook-runtime.mjs --rook-version 0.1.7`, and `git diff --check`.
