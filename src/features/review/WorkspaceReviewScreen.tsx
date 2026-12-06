@@ -44,6 +44,7 @@ import {
 } from "./diff-lens-runner";
 import { ReviewCommitTimeline } from "./ReviewCommitTimeline";
 import { CodeReviewDialog } from "./CodeReviewDialog";
+import { codeReviewKey, useCodeReviewStore } from "./code-review-runner";
 import { changesetFromHunks } from "./code-review";
 import { PullRequestComposer } from "./PullRequestComposer";
 import { BranchControl } from "./BranchControl";
@@ -720,6 +721,13 @@ export function WorkspaceReviewScreen({
     : undefined;
   const allLensEntries = useDiffLensStore((s) => s.entries);
   const activeLensEntry = lensMapKey ? allLensEntries[lensMapKey] : undefined;
+  const activeCodeReviewKey = codeReviewKey(
+    project.id,
+    `delta:${activeLensScope}`,
+  );
+  const activeCodeReviewEntry = useCodeReviewStore(
+    (s) => s.entries[activeCodeReviewKey],
+  );
   const activeLensStale = Boolean(
     activeLensEntry?.result &&
       activeDigest &&
@@ -1683,6 +1691,7 @@ export function WorkspaceReviewScreen({
         loading={loading}
         actionPending={actionPending || branchPending}
         lensEntry={activeLensEntry}
+        codeReviewEntry={activeCodeReviewEntry}
         batchLensProgress={batchLensProgress}
         latestQualityRun={latestQualityRun}
         latestQualityStale={latestQualityStale}

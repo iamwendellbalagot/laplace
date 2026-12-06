@@ -7,6 +7,11 @@ import type {
 } from "../../services/contracts";
 import { RookMarkdown } from "../rook/RookMarkdown";
 import { CodeReviewDialog } from "./CodeReviewDialog";
+import { codeReviewKey, useCodeReviewStore } from "./code-review-runner";
+import {
+  getCodeReviewButtonPresentation,
+  useReviewClockTick,
+} from "./CodeReviewProgressPanel";
 import { changesetFromGitDiff } from "./code-review";
 import { draftPullRequestWithRook } from "./pull-request-drafter";
 
@@ -74,6 +79,28 @@ export function PullRequestComposer({
   const [draftError, setDraftError] = useState<string>();
   const [reviewOpen, setReviewOpen] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const prReviewKey = context
+    ? codeReviewKey(
+        projectId,
+        `pr:${context.headBranch}..${context.baseBranch}`,
+      )
+    : "";
+  const prReviewEntry = useCodeReviewStore((s) =>
+    prReviewKey ? s.entries[prReviewKey] : undefined,
+  );
+  const prReviewBusy =
+    prReviewEntry?.status === "collecting" ||
+    prReviewEntry?.status === "running";
+  const prReviewNow = useReviewClockTick(prReviewBusy);
+  const prReviewButton = getCodeReviewButtonPresentation(
+    prReviewEntry,
+    prReviewNow,
+    context
+      ? context.commits.length === 0
+        ? `No commits on ${context.headBranch} ahead of ${context.baseBranch}`
+        : `Review ${context.headBranch} against ${context.baseBranch}`
+      : "Review PR changes",
+  );
   const abortRef = useRef<AbortController | undefined>(undefined);
   const loadedHeadRef = useRef<string | undefined>(undefined);
   const savedBaseRef = useRef<string | undefined>(undefined);
@@ -294,21 +321,20 @@ export function PullRequestComposer({
           {context && (
             <button
               type="button"
-              className="button button-primary anime-cta-chamfer"
+              className={`button button-primary anime-cta-chamfer${prReviewButton.toneClass ? ` ${prReviewButton.toneClass}` : ""}`}
               disabled={
                 loading ||
                 drafting ||
                 publishing ||
                 context.commits.length === 0
               }
-              title={
-                context.commits.length === 0
-                  ? `No commits on ${context.headBranch} ahead of ${context.baseBranch}`
-                  : `Review ${context.headBranch} against ${context.baseBranch}`
-              }
+              title={prReviewButton.title}
               onClick={() => setReviewOpen(true)}
             >
-              AI Review ↗
+              {prReviewButton.busy && (
+                <span className="rev-review-pulse" aria-hidden="true" />
+              )}
+              {prReviewButton.label}
             </button>
           )}
           <button

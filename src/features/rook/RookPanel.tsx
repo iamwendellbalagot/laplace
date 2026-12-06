@@ -19,8 +19,13 @@ import {
 } from "../review/code-review";
 import {
   cancelCodeReview,
+  codeReviewKey,
   useCodeReviewStore,
 } from "../review/code-review-runner";
+import {
+  formatReviewClock,
+  useReviewClockTick,
+} from "../review/CodeReviewProgressPanel";
 import { triggerTurnInterrogation } from "../review/post-build-interrogation";
 import {
   formatFailureContextExcerpt,
@@ -129,6 +134,12 @@ export function RookPanel({
   const rookStartupError = useRookStore((s) => s.startupError);
   const conversationError = useRookStore((s) => s.error);
   const messages = useRookStore((s) => s.messages);
+  const anyAutoReviewBusy = messages.some(
+    (m) =>
+      m.autoReview?.status === "collecting" ||
+      m.autoReview?.status === "running",
+  );
+  const reviewClockNow = useReviewClockTick(anyAutoReviewBusy);
   const jumpToLocationRef = useRef(onJumpToLocation);
   const previewRookPatchRef = useRef(onPreviewRookPatch);
   jumpToLocationRef.current = onJumpToLocation;
@@ -1805,6 +1816,11 @@ export function RookPanel({
                     (() => {
                       const ar = message.autoReview;
                       const expanded = Boolean(expandedAutoReviews[index]);
+                      const liveEntry =
+                        codeReviewEntries[
+                          codeReviewKey(activeProject.id, ar.scopeKey)
+                        ];
+                      const liveProgress = liveEntry?.progress ?? null;
                       const busyReview =
                         ar.status === "collecting" || ar.status === "running";
                       const result = ar.result;
@@ -1824,9 +1840,11 @@ export function RookPanel({
                                 ? "is-caution"
                                 : "is-fix";
                       const badgeText = busyReview
-                        ? ar.status === "collecting"
-                          ? "[INTERROGATE // collecting…]"
-                          : "[INTERROGATE // adversarial check…]"
+                        ? liveProgress
+                          ? `[INTERROGATE // ${liveProgress.phaseLabel}]`
+                          : ar.status === "collecting"
+                            ? "[INTERROGATE // collecting…]"
+                            : "[INTERROGATE // adversarial check…]"
                         : ar.status === "empty"
                           ? "[INTERROGATE // NO CHANGES]"
                           : ar.status === "error"
@@ -1845,10 +1863,28 @@ export function RookPanel({
                           : ("working" as const);
                       const scopeTag = ar.scopeLabel ?? "";
                       const summaryText = busyReview
-                        ? `Running adversarial evidence-only review${scopeTag ? ` (${scopeTag})` : ""}…`
+                        ? liveProgress
+                          ? `${scopeTag ? `[${scopeTag}] ` : ""}${liveProgress.detail}`
+                          : `Running adversarial evidence-only review${scopeTag ? ` (${scopeTag})` : ""}…`
                         : ar.status === "empty" || ar.status === "error"
                           ? (ar.error ?? "Interrogation failed.")
                           : `${scopeTag ? `[${scopeTag}] ` : ""}${result?.summary || `${result?.fileCount ?? 0} files inspected`}`;
+                      const liveMetaTag =
+                        busyReview && liveProgress
+                          ? [
+                              formatReviewClock(
+                                reviewClockNow - liveProgress.startedAt,
+                              ),
+                              liveProgress.turns > 0
+                                ? `T${liveProgress.turns}`
+                                : null,
+                              liveProgress.toolCalls > 0
+                                ? `${liveProgress.toolCalls} tool${liveProgress.toolCalls === 1 ? "" : "s"}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : "";
                       const countTag =
                         result && result.defects.length > 0
                           ? `${expanded ? "▾ Hide" : `▸ ${result.defects.length} finding${result.defects.length === 1 ? "" : "s"}`}`
@@ -1857,6 +1893,10 @@ export function RookPanel({
                               ? "▾ Hide"
                               : "▸ Details"
                             : "";
+                      const liveActivities =
+                        busyReview && liveProgress
+                          ? liveProgress.activities.slice(-3)
+                          : [];
                       return (
                         <div className={`rook-auto-review-strip ${tone}`}>
                           <button
@@ -1875,6 +1915,8 @@ export function RookPanel({
                               {badgeText}
                             </span>
                             <span className="rook-auto-review-chevron">
+                              {liveMetaTag}
+                              {liveMetaTag && countTag ? " · " : ""}
                               {ar.autoFixAttempt > 0 && "1× fixed · "}
                               {countTag}
                             </span>
@@ -1882,6 +1924,28 @@ export function RookPanel({
                           <p className="rook-auto-review-summary">
                             {summaryText}
                           </p>
+                          {liveActivities.length > 0 && (
+                            <ul className="rook-auto-review-trace">
+                              {liveActivities.map((item) => (
+                                <li
+                                  key={item.id}
+                                  className={`is-${item.status}`}
+                                >
+                                  <span className="rook-auto-review-trace-tool">
+                                    {item.status === "running"
+                                      ? "◌"
+                                      : item.status === "ok"
+                                        ? "✓"
+                                        : "✗"}{" "}
+                                    {item.name}
+                                  </span>
+                                  <span className="rook-auto-review-trace-summary">
+                                    {item.summary}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                           {(busyReview || mustFix.length > 0 || session) && (
                             <div className="rook-auto-review-actions">
                               {busyReview && (

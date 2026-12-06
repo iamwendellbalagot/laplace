@@ -5,6 +5,11 @@ import type {
   WorkspaceReviewSnapshot,
 } from "../../services/contracts";
 import type { DiffLensEntry } from "./diff-lens-runner";
+import type { CodeReviewEntry } from "./code-review-runner";
+import {
+  getCodeReviewButtonPresentation,
+  useReviewClockTick,
+} from "./CodeReviewProgressPanel";
 import type { ReviewCompareRange } from "./review-domain";
 
 export type ReviewScopeMode = "head" | "last_review" | "history";
@@ -31,6 +36,7 @@ export function ReviewHeaderBar({
   loading,
   actionPending,
   lensEntry,
+  codeReviewEntry,
   batchLensProgress,
   latestQualityRun,
   latestQualityStale,
@@ -56,6 +62,7 @@ export function ReviewHeaderBar({
   loading: boolean;
   actionPending: boolean;
   lensEntry?: DiffLensEntry;
+  codeReviewEntry?: CodeReviewEntry;
   batchLensProgress?: ReviewBatchLensProgress | null;
   latestQualityRun?: QualityRun | null;
   latestQualityStale?: boolean;
@@ -73,6 +80,17 @@ export function ReviewHeaderBar({
   const isBatchRunning = Boolean(batchLensProgress?.running);
   const isSingleRunning = lensEntry?.status === "running";
   const lensRunning = isBatchRunning || isSingleRunning;
+  const codeReviewBusy =
+    codeReviewEntry?.status === "collecting" ||
+    codeReviewEntry?.status === "running";
+  const reviewNow = useReviewClockTick(codeReviewBusy);
+  const reviewButton = getCodeReviewButtonPresentation(
+    codeReviewEntry,
+    reviewNow,
+    fileCount === 0
+      ? "No uncommitted changes here. Review the whole branch from the PR tab."
+      : "Ask Rook whether these changes are good to go",
+  );
   const isArchive = scopeMode === "history" && Boolean(compareRange);
   const beaconTone = prSelected
     ? "is-active"
@@ -220,16 +238,15 @@ export function ReviewHeaderBar({
           )}
           <button
             type="button"
-            className="button button-primary anime-cta-chamfer rev-compact-btn"
+            className={`button button-primary anime-cta-chamfer rev-compact-btn${reviewButton.toneClass ? ` ${reviewButton.toneClass}` : ""}`}
             disabled={fileCount === 0 || actionPending || loading}
-            title={
-              fileCount === 0
-                ? "No uncommitted changes here. Review the whole branch from the PR tab."
-                : "Ask Rook whether these changes are good to go"
-            }
+            title={reviewButton.title}
             onClick={onOpenCodeReview}
           >
-            AI Review ↗
+            {reviewButton.busy && (
+              <span className="rev-review-pulse" aria-hidden="true" />
+            )}
+            {reviewButton.label}
           </button>
           {lensRunning ? (
             <button

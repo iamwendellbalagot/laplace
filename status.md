@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Upgraded AI Review UX with live inspection telemetry, elapsed clock, ambient status buttons, and activity tracing (`src/features/review/{code-review-runner,code-review-runner.test,CodeReviewProgressPanel,CodeReviewProgressPanel.test,CodeReviewDialog,ReviewHeaderBar,WorkspaceReviewScreen,PullRequestComposer,post-build-interrogation,review.css}`, `src/features/rook/RookPanel.tsx`, `src/styles/shell-editor-base.css`):
+  - Enriched `CodeReviewEntry` in `code-review-runner.ts` with `CodeReviewProgress` (`collecting` -> `starting` -> `thinking`/`tooling`/`compacting` -> `drafting` -> `parsing` -> `done`/`error`), capturing `model_request_started`, `tool_started`/`tool_finished`, `subagent_*`, `compaction`, `usage`, and streamed `text_delta` progress while reading files into `readFiles`.
+  - Added `CodeReviewProgressPanel` inside `CodeReviewDialog` showing the 4-stage pipeline (`01 SCOPE` -> `02 SESSION` -> `03 INSPECT` -> `04 VERDICT`), live elapsed clock, heartbeat freshness indicator (`active Xs ago` / `model quiet`), telemetry counters, auto-scrolling live tool trace, and collapsible post-run/auto-open failure inspection trace.
+  - Added ambient progress/verdict indicators on the `ReviewHeaderBar` and `PullRequestComposer` `AI Review` buttons, plus live phase/elapsed/recent-tool trace inside `RookPanel`'s `[INTERROGATE]` strip.
+  - **Verified:** Prettier formatting check on changed files, `pnpm typecheck`, and focused `vitest run` (`code-review-runner.test.ts`, `CodeReviewProgressPanel.test.tsx`, `code-review.test.ts`, `post-build-interrogation.test.ts` — 4 files / 17 passed).
+
 - Completed: Updated `agents.md` with clear, focused testing rules (create/run only tests necessary for the changed behavior; no full suites, UI tests, or automated native-app tests unless requested) plus architecture, Tauri command macro placement, CSS cascade partial, Rook IPC, Apple Silicon, and anime technical console UI guidance.
 
 - Completed: Phase 3 internal modularization across CSS, React, and Rust (`src/styles/`, `src/features/rook/`, `src/features/shell/`, `src/App.tsx`, `src-tauri/src/{security,context,review,quality}/`):

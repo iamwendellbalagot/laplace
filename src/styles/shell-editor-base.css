@@ -1879,6 +1879,43 @@ kbd,
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
+.rook-auto-review-trace {
+  margin: 0;
+  padding: 4px 6px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border: 1px solid var(--border-soft);
+  background: var(--canvas);
+  font: 10px/1.35 var(--mono);
+}
+.rook-auto-review-trace li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.rook-auto-review-trace li.is-running .rook-auto-review-trace-tool {
+  color: var(--cyan);
+}
+.rook-auto-review-trace li.is-ok .rook-auto-review-trace-tool {
+  color: var(--green);
+}
+.rook-auto-review-trace li.is-error .rook-auto-review-trace-tool {
+  color: var(--red);
+}
+.rook-auto-review-trace-tool {
+  flex-shrink: 0;
+}
+.rook-auto-review-trace-summary {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .rook-auto-review-actions {
   display: flex;
   flex-wrap: wrap;

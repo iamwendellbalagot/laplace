@@ -296,10 +296,15 @@ export async function triggerTurnInterrogation(options: {
     autoFixAttempt: attempt,
   });
 
+  let syncedStatus: "collecting" | "running" = "collecting";
   const unsubscribe = useCodeReviewStore.subscribe((state) => {
     const entry = state.entries[reviewKey];
     if (!entry) return;
-    if (entry.status === "collecting" || entry.status === "running") {
+    if (
+      (entry.status === "collecting" || entry.status === "running") &&
+      entry.status !== syncedStatus
+    ) {
+      syncedStatus = entry.status;
       setAutoReview({
         scopeKey,
         scopeLabel: resolvedLabel,

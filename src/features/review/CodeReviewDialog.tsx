@@ -18,6 +18,7 @@ import {
   runCodeReview,
   useCodeReviewStore,
 } from "./code-review-runner";
+import { CodeReviewProgressPanel } from "./CodeReviewProgressPanel";
 
 const VERDICT_STYLE: Record<
   CodeReviewVerdict,
@@ -279,6 +280,18 @@ export function CodeReviewDialog({
   const status = entry?.status ?? "idle";
   const busy = status === "collecting" || status === "running";
   const result = entry?.result ?? null;
+  const activeModelLabel = useMemo(() => {
+    if (effectiveOverride) {
+      return (
+        selectableModels.find(
+          (model) =>
+            model.provider === effectiveOverride.provider &&
+            model.id === effectiveOverride.id,
+        )?.name ?? `${effectiveOverride.provider}/${effectiveOverride.id}`
+      );
+    }
+    return currentModel?.name ?? null;
+  }, [currentModel?.name, effectiveOverride, selectableModels]);
   const mustFixDefects = result
     ? result.defects.filter((d) => d.severity === "must_fix")
     : [];
@@ -380,18 +393,12 @@ export function CodeReviewDialog({
                 : "No check evidence"}
             </span>
           </div>
-          {status === "collecting" && (
-            <p className="rev-review-status" role="status">
-              <span className="tools-draft-pulse" aria-hidden="true" />{" "}
-              Collecting changed files…
-            </p>
-          )}
-          {status === "running" && (
-            <p className="rev-review-status" role="status">
-              <span className="tools-draft-pulse" aria-hidden="true" /> ROOK
-              INSPECTING // reading changes and the code around them
-            </p>
-          )}
+          <CodeReviewProgressPanel
+            status={status}
+            progress={entry?.progress}
+            modelLabel={activeModelLabel}
+            error={entry?.error}
+          />
           {entry?.error && (
             <p className="inline-error" role="alert">
               {entry.error}
