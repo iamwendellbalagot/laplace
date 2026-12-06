@@ -4724,22 +4724,6 @@ kbd,
   color: var(--green);
   font-style: normal;
 }
-.native-check-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
-.native-check-row [role="status"] {
-  color: var(--muted);
-  font: 11px/1.6 var(--mono);
-  overflow-wrap: anywhere;
-}
-.event-confirmation {
-  color: var(--green) !important;
-  font: 10px/1.6 var(--mono) !important;
-  overflow-wrap: anywhere;
-}
 .inline-error {
   padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--red) 40%, var(--border));
@@ -5064,10 +5048,6 @@ kbd,
   }
   .preference-control {
     align-self: flex-end;
-  }
-  .native-check-row {
-    align-items: flex-start;
-    flex-direction: column;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -277,28 +277,6 @@ pub(crate) struct DeleteContextAnnotationRequest {
     target_key: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SaveContextPinnedLinkRequest {
-    schema_version: u16,
-    operation_id: String,
-    project_id: String,
-    source_path: String,
-    target_path: String,
-    relation_kind: String,
-    #[serde(default)]
-    note: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DeleteContextPinnedLinkRequest {
-    schema_version: u16,
-    operation_id: String,
-    project_id: String,
-    link_id: String,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct RawImport {
     pub(crate) specifier: String,
@@ -2619,6 +2597,7 @@ pub(crate) async fn delete_context_annotation_with_pool(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn save_context_pinned_link_with_pool(
     pool: &SqlitePool,
     root: &Path,
@@ -2706,28 +2685,6 @@ pub(crate) async fn save_context_pinned_link_with_pool(
         created_at: now,
         updated_at: now,
     })
-}
-
-pub(crate) async fn delete_context_pinned_link_with_pool(
-    pool: &SqlitePool,
-    root: &Path,
-    link_id: &str,
-    operation_id: &str,
-) -> Result<(), IpcError> {
-    let workspace_key = root.to_string_lossy().into_owned();
-    sqlx::query("DELETE FROM context_pinned_links WHERE project_id = ? AND id = ?")
-        .bind(&workspace_key)
-        .bind(link_id)
-        .execute(pool)
-        .await
-        .map_err(|_| {
-            terminal_error(
-                "context_db_write_failed",
-                "Confirmed relationship could not be removed.",
-                operation_id,
-            )
-        })?;
-    Ok(())
 }
 
 fn canonical_project_root(project_id: &str, operation_id: &str) -> Result<PathBuf, IpcError> {
@@ -2935,54 +2892,6 @@ pub(crate) async fn delete_context_annotation(
         &request.operation_id,
     )
     .await
-}
-
-#[tauri::command]
-pub(crate) async fn save_context_pinned_link(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DomainDatabase>,
-    request: SaveContextPinnedLinkRequest,
-) -> Result<ContextPinnedLinkRecord, IpcError> {
-    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
-    {
-        return Err(terminal_error(
-            "invalid_context_request",
-            "The pinned relationship request is invalid.",
-            &request.operation_id,
-        ));
-    }
-    let root = canonical_project_root(&request.project_id, &request.operation_id)?;
-    let pool = open_domain_database(&app, &db).await?;
-    save_context_pinned_link_with_pool(
-        &pool,
-        &root,
-        &request.source_path,
-        &request.target_path,
-        &request.relation_kind,
-        &request.note,
-        &request.operation_id,
-    )
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn delete_context_pinned_link(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DomainDatabase>,
-    request: DeleteContextPinnedLinkRequest,
-) -> Result<(), IpcError> {
-    if request.schema_version != IPC_SCHEMA_VERSION || !validate_operation_id(&request.operation_id)
-    {
-        return Err(terminal_error(
-            "invalid_context_request",
-            "The pinned relationship delete request is invalid.",
-            &request.operation_id,
-        ));
-    }
-    let root = canonical_project_root(&request.project_id, &request.operation_id)?;
-    let pool = open_domain_database(&app, &db).await?;
-    delete_context_pinned_link_with_pool(&pool, &root, &request.link_id, &request.operation_id)
-        .await
 }
 
 #[cfg(test)]

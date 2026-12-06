@@ -248,81 +248,6 @@ describe("TauriAppService", () => {
     });
   });
 
-  it("routes Change review, approval, and guarded integration commands over native IPC", async () => {
-    mocks.invoke
-      .mockResolvedValueOnce({
-        change: {
-          id: "ch-1",
-          projectId: "/work/project",
-          objective: "Ship review",
-          status: "in_review",
-          createdAt: 1,
-          updatedAt: 2,
-        },
-        branch: "main",
-        headRevision: "abc123",
-        sourceDigest: "def456",
-        changedFiles: [],
-        gitOperationInProgress: false,
-        hasFreshPassingCheck: true,
-        approvalValid: false,
-        approvalStaleReason: null,
-        comments: [],
-        latestDecision: null,
-        latestAttempt: null,
-      })
-      .mockResolvedValueOnce({
-        id: "int-1",
-        changeId: "ch-1",
-        projectId: "/work/project",
-        baseHead: "abc123",
-        approvedSourceDigest: "def456",
-        commitMessage: "Ship review",
-        selectedPaths: ["src/App.tsx"],
-        status: "prepared",
-        commitSha: null,
-        errorDetail: null,
-        createdAt: 1,
-        updatedAt: 1,
-      });
-    const service = new TauriAppService();
-
-    await expect(
-      service.getChangeReview("/work/project", "ch-1"),
-    ).resolves.toMatchObject({ sourceDigest: "def456" });
-    await expect(
-      service.prepareChangeIntegration(
-        "/work/project",
-        "ch-1",
-        ["src/App.tsx"],
-        "Ship review",
-      ),
-    ).resolves.toMatchObject({ status: "prepared" });
-
-    expect(mocks.invoke).toHaveBeenNthCalledWith(1, "get_change_review", {
-      request: {
-        schemaVersion: 1,
-        operationId: expect.any(String),
-        projectId: "/work/project",
-        changeId: "ch-1",
-      },
-    });
-    expect(mocks.invoke).toHaveBeenNthCalledWith(
-      2,
-      "prepare_change_integration",
-      {
-        request: {
-          schemaVersion: 1,
-          operationId: expect.any(String),
-          projectId: "/work/project",
-          changeId: "ch-1",
-          selectedPaths: ["src/App.tsx"],
-          commitMessage: "Ship review",
-        },
-      },
-    );
-  });
-
   it("lists and runs project recipes with optional change linkage", async () => {
     mocks.invoke
       .mockResolvedValueOnce([
@@ -788,18 +713,6 @@ describe("TauriAppService", () => {
     await service.writeTerminal("terminal1", "/work/project", "hello");
     await service.stopTerminal("terminal1", "/work/project");
     await service.trustWorkspace("/work/project");
-    mocks.invoke
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce({ id: "change1" })
-      .mockResolvedValueOnce({ id: "change1" });
-    await service.listChanges("/work/project");
-    await service.createChange("/work/project", "Add a feature");
-    await service.updateChange(
-      "/work/project",
-      "change1",
-      "Add a feature",
-      "active",
-    );
     expect(mocks.invoke).toHaveBeenCalledWith("git_status", {
       request: {
         schemaVersion: 1,
@@ -820,22 +733,8 @@ describe("TauriAppService", () => {
     });
   });
 
-  it("normalizes structured Change and Rook startup failures", async () => {
+  it("normalizes structured Rook startup failures", async () => {
     const service = new TauriAppService();
-    mocks.invoke.mockRejectedValueOnce({
-      schemaVersion: 1,
-      code: "change_transition_invalid",
-      message: "This Change status transition is not allowed.",
-      operationId: "change-op",
-      retryable: false,
-    });
-    await expect(
-      service.updateChange("/work/project", "c1", "Change", "integrated"),
-    ).rejects.toMatchObject({
-      code: "change_transition_invalid",
-      message: "This Change status transition is not allowed.",
-    });
-
     mocks.invoke.mockRejectedValueOnce({
       schemaVersion: 1,
       code: "rook_unavailable",
@@ -1149,13 +1048,6 @@ describe("TauriAppService", () => {
       "src/a.ts",
       "Handles token rotation",
     );
-    await service.saveContextPinnedLink(
-      "/work/project",
-      "src/a.ts",
-      "tests/a.test.ts",
-      "tests",
-      "Verified test",
-    );
     await service.cancelContextIndex("/work/project");
 
     expect(mocks.invoke).toHaveBeenNthCalledWith(1, "get_file_context", {
@@ -1193,22 +1085,7 @@ describe("TauriAppService", () => {
         summary: "Handles token rotation",
       },
     });
-    expect(mocks.invoke).toHaveBeenNthCalledWith(
-      5,
-      "save_context_pinned_link",
-      {
-        request: {
-          schemaVersion: 1,
-          operationId: expect.any(String),
-          projectId: "/work/project",
-          sourcePath: "src/a.ts",
-          targetPath: "tests/a.test.ts",
-          relationKind: "tests",
-          note: "Verified test",
-        },
-      },
-    );
-    expect(mocks.invoke).toHaveBeenNthCalledWith(6, "cancel_context_index", {
+    expect(mocks.invoke).toHaveBeenNthCalledWith(5, "cancel_context_index", {
       request: {
         schemaVersion: 1,
         operationId: expect.any(String),

@@ -20,7 +20,6 @@ import {
 import laplaceLogo from "./assets/brand/laplace-logo.png";
 import { AppServiceError, type AppService } from "./services/app-service";
 import type {
-  AppEvent,
   EditorDiagnostic,
   ProjectSummary,
   ProjectSymbolEntry,
@@ -128,6 +127,7 @@ import {
   type DeepReviewAssessment,
 } from "./features/security/security-review";
 import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
+import { DiscardTabConfirmModal } from "./features/shell/DiscardTabConfirmModal";
 import { ProjectTrustModal } from "./features/shell/ProjectTrustModal";
 import {
   CommandPalette,
@@ -414,7 +414,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   const lastSyncedAt = useWorkspaceStore((s) => s.lastSyncedAt);
   const executions = useWorkspaceStore((s) => s.executions);
   const projectRecipes = useWorkspaceStore((s) => s.projectRecipes);
-  const verifyChangeId = useWorkspaceStore((s) => s.verifyChangeId);
   const reviewInitialSelectedPaths = useWorkspaceStore(
     (s) => s.reviewInitialSelectedPaths,
   );
@@ -436,7 +435,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   const setProjectError = useWorkspaceStore((s) => s.setProjectError);
   const bumpSyncVersion = useWorkspaceStore((s) => s.bumpSyncVersion);
   const setLastSyncedAt = useWorkspaceStore((s) => s.setLastSyncedAt);
-  const setChanges = useWorkspaceStore((s) => s.setChanges);
   const setExecutions = useWorkspaceStore((s) => s.setExecutions);
   const setProjectRecipes = useWorkspaceStore((s) => s.setProjectRecipes);
   const setReviewTarget = useWorkspaceStore((s) => s.setReviewTarget);
@@ -510,6 +508,11 @@ export function App({ service, browserPreview = false }: AppProps) {
     string | null
   >(null);
   const [closeWindowError, setCloseWindowError] = useState<string>();
+  const [pendingCloseTab, setPendingCloseTab] = useState<{
+    document: EditorDocument;
+    groupId?: string;
+  } | null>(null);
+  const [closeTabError, setCloseTabError] = useState<string>();
   const [trustModal, setTrustModal] = useState<{
     reason?: string;
     onApproved?: () => void;
@@ -542,10 +545,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   const [rookDevSettings, setRookDevSettings] =
     useState<import("./services/contracts").RookDevSettings>();
   const [rookDevError, setRookDevError] = useState<string>();
-  const [nativeResult, setNativeResult] = useState<string>();
-  const [nativeError, setNativeError] = useState<AppServiceError>();
-  const [nativeEvent, setNativeEvent] = useState<AppEvent>();
-  const [nativePending, setNativePending] = useState(false);
   const [finderMode, setFinderMode] = useState<FinderMode | null>(null);
   const [revealTarget, setRevealTarget] = useState<{
     key: string;
@@ -696,7 +695,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   useEffect(() => {
     if (browserPreview) return;
     let mounted = true;
-    let unlisten: (() => void) | undefined;
     void service
       .getPreferences()
       .then((loaded) => {
@@ -745,29 +743,8 @@ export function App({ service, browserPreview = false }: AppProps) {
       .catch(() => {
         if (mounted) setProjectError("Recent projects could not be loaded.");
       });
-    void service
-      .listen((event) => {
-        if (mounted) setNativeEvent(event);
-      })
-      .then((stop) => {
-        if (mounted) unlisten = stop;
-        else stop();
-      })
-      .catch(() => {
-        if (mounted) {
-          setNativeError(
-            new AppServiceError(
-              "event_listener_unavailable",
-              "The native event listener could not be started.",
-              "",
-              true,
-            ),
-          );
-        }
-      });
     return () => {
       mounted = false;
-      unlisten?.();
     };
   }, [
     browserPreview,
@@ -891,33 +868,31 @@ export function App({ service, browserPreview = false }: AppProps) {
         (rel) => !existingKeys.has(`${projectId}\0${rel}`),
       );
 
-      const [listing, trusted, changes, execs, recipes, cleanReads] =
-        await Promise.all([
-          service
-            .listProjectEntries(projectId, targetWindow.projectDirectory)
-            .catch(() => ({ entries: [], truncated: false })),
-          service.getWorkspaceTrust(projectId).catch(() => false),
-          service.listChanges(projectId).catch(() => []),
-          service.listExecutions(projectId).catch(() => []),
-          service.listProjectRecipes(projectId).catch(() => []),
-          Promise.all(
-            cleanPaths.map(async (relPath) => {
-              const read = await service
-                .readProjectFile(projectId, relPath)
-                .catch(() => null);
-              if (!read || read.kind !== "text" || read.content === null) {
-                return null;
-              }
-              return {
-                key: `${projectId}\0${relPath}`,
-                projectId,
-                path: relPath,
-                content: read.content,
-                savedContent: read.content,
-              } satisfies EditorDocument;
-            }),
-          ),
-        ]);
+      const [listing, trusted, execs, recipes, cleanReads] = await Promise.all([
+        service
+          .listProjectEntries(projectId, targetWindow.projectDirectory)
+          .catch(() => ({ entries: [], truncated: false })),
+        service.getWorkspaceTrust(projectId).catch(() => false),
+        service.listExecutions(projectId).catch(() => []),
+        service.listProjectRecipes(projectId).catch(() => []),
+        Promise.all(
+          cleanPaths.map(async (relPath) => {
+            const read = await service
+              .readProjectFile(projectId, relPath)
+              .catch(() => null);
+            if (!read || read.kind !== "text" || read.content === null) {
+              return null;
+            }
+            return {
+              key: `${projectId}\0${relPath}`,
+              projectId,
+              path: relPath,
+              content: read.content,
+              savedContent: read.content,
+            } satisfies EditorDocument;
+          }),
+        ),
+      ]);
 
       if (windowSwitchEpochRef.current !== epoch) return;
 
@@ -934,7 +909,6 @@ export function App({ service, browserPreview = false }: AppProps) {
 
       setProjectEntries(listing.entries, listing.truncated);
       setWorkspaceTrusted(trusted);
-      setChanges(changes);
       setExecutions(execs);
       setProjectRecipes(recipes);
 
@@ -1137,21 +1111,18 @@ export function App({ service, browserPreview = false }: AppProps) {
         .openProjectWindow(project, page);
       transitionRookAndMemory(previousWindowId, project.id);
 
-      const [listing, trusted, changes, execs, recipes, continuity] =
-        await Promise.all([
-          service.listProjectEntries(project.id),
-          service.getWorkspaceTrust(project.id).catch(() => false),
-          service.listChanges(project.id).catch(() => []),
-          service.listExecutions(project.id).catch(() => []),
-          service.listProjectRecipes(project.id).catch(() => []),
-          service.loadWorkspaceContinuity(project.id).catch(() => null),
-        ]);
+      const [listing, trusted, execs, recipes, continuity] = await Promise.all([
+        service.listProjectEntries(project.id),
+        service.getWorkspaceTrust(project.id).catch(() => false),
+        service.listExecutions(project.id).catch(() => []),
+        service.listProjectRecipes(project.id).catch(() => []),
+        service.loadWorkspaceContinuity(project.id).catch(() => null),
+      ]);
 
       if (windowSwitchEpochRef.current !== epoch) return;
 
       setWorkspaceTrusted(trusted);
       if (!trusted) void requestWorkspaceTrust();
-      setChanges(changes);
       setExecutions(execs);
       setProjectRecipes(recipes);
       setProjectEntries(listing.entries, listing.truncated);
@@ -2809,15 +2780,6 @@ export function App({ service, browserPreview = false }: AppProps) {
     navigateTracked("changes");
   }
 
-  async function promoteEditsToChange(
-    objective: string,
-    selectedPaths: string[],
-  ) {
-    if (!activeProject) return;
-    void objective;
-    openWorkspaceReview(selectedPaths, "head");
-  }
-
   function openInlinePatchForDocument(
     doc: EditorDocument,
     proposedContent?: string,
@@ -2887,7 +2849,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   async function promoteInlinePatchToChange(nextContent: string) {
     if (!activeProject || !inlinePatch) return;
     const targetPath = inlinePatch.path;
-    const objective = inlinePatch.suggestedObjective ?? `Update ${targetPath}`;
     if (nextContent !== inlinePatch.baseContent) {
       setInlinePatchSaving(true);
       setInlinePatchError(undefined);
@@ -2926,7 +2887,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
     setInlinePatch(null);
     bumpSyncVersion();
-    await promoteEditsToChange(objective, [targetPath]);
+    await openWorkspaceReview([targetPath], "head");
   }
 
   function updateDocument(key: string, content: string) {
@@ -3070,6 +3031,40 @@ export function App({ service, browserPreview = false }: AppProps) {
     }
   }
 
+  function finalizeCloseDocument(document: EditorDocument) {
+    const {
+      documents: currentDocuments,
+      editorLayout: currentLayout,
+      focusedGroupId: currentFocusId,
+    } = useWorkspaceStore.getState();
+    const remaining = currentDocuments.filter(
+      (item) => item.key !== document.key,
+    );
+    setDocuments(remaining);
+    if (!browserPreview) {
+      void service
+        .deleteEditorDraft(document.projectId, document.path)
+        .catch(() => undefined);
+    }
+    const cleanedLayout = removeDocumentFromLayout(currentLayout, document.key);
+    setEditorLayout(cleanedLayout);
+    const focused =
+      findEditorGroup(cleanedLayout, currentFocusId) ??
+      listEditorGroups(cleanedLayout)[0];
+    const next = remaining.find((item) => item.key === focused?.activeTabKey);
+    setActiveDocumentKey(next?.key);
+    setSelectedFile(
+      next?.path,
+      next
+        ? {
+            kind: "text",
+            sizeBytes: new TextEncoder().encode(next.savedContent).length,
+            content: next.savedContent,
+          }
+        : undefined,
+    );
+  }
+
   function closeDocument(document: EditorDocument, groupId?: string) {
     const { editorLayout: currentLayout, focusedGroupId: currentFocusId } =
       useWorkspaceStore.getState();
@@ -3107,36 +3102,34 @@ export function App({ service, browserPreview = false }: AppProps) {
       }
     }
 
-    if (
-      document.content !== document.savedContent &&
-      !window.confirm(`Discard unsaved changes to ${document.path}?`)
-    ) {
+    if (document.content !== document.savedContent) {
+      setCloseTabError(undefined);
+      setPendingCloseTab({ document, groupId });
       return;
     }
-    const remaining = documents.filter((item) => item.key !== document.key);
-    setDocuments(remaining);
-    if (!browserPreview) {
-      void service
-        .deleteEditorDraft(document.projectId, document.path)
-        .catch(() => undefined);
+    finalizeCloseDocument(document);
+  }
+
+  async function confirmSaveAndCloseTab() {
+    if (!pendingCloseTab) return;
+    const latestDoc =
+      documents.find((d) => d.key === pendingCloseTab.document.key) ??
+      pendingCloseTab.document;
+    const saved = await saveDocuments([latestDoc]);
+    if (!saved) {
+      setCloseTabError("Unsaved changes could not be written to disk.");
+      return;
     }
-    const cleanedLayout = removeDocumentFromLayout(currentLayout, document.key);
-    setEditorLayout(cleanedLayout);
-    const focused =
-      findEditorGroup(cleanedLayout, currentFocusId) ??
-      listEditorGroups(cleanedLayout)[0];
-    const next = remaining.find((item) => item.key === focused?.activeTabKey);
-    setActiveDocumentKey(next?.key);
-    setSelectedFile(
-      next?.path,
-      next
-        ? {
-            kind: "text",
-            sizeBytes: new TextEncoder().encode(next.savedContent).length,
-            content: next.savedContent,
-          }
-        : undefined,
-    );
+    finalizeCloseDocument(latestDoc);
+    setPendingCloseTab(null);
+    setCloseTabError(undefined);
+  }
+
+  function confirmDiscardAndCloseTab() {
+    if (!pendingCloseTab) return;
+    finalizeCloseDocument(pendingCloseTab.document);
+    setPendingCloseTab(null);
+    setCloseTabError(undefined);
   }
 
   useEffect(() => {
@@ -3458,29 +3451,6 @@ export function App({ service, browserPreview = false }: AppProps) {
       );
     } finally {
       setSavingPreferences(false);
-    }
-  }
-
-  async function testNativeConnection() {
-    setNativePending(true);
-    setNativeError(undefined);
-    setNativeResult(undefined);
-    try {
-      const response = await service.ping();
-      setNativeResult(response.message);
-    } catch (error) {
-      setNativeError(
-        error instanceof AppServiceError
-          ? error
-          : new AppServiceError(
-              "native_unavailable",
-              "The native command failed. Retry the connection check.",
-              "",
-              true,
-            ),
-      );
-    } finally {
-      setNativePending(false);
     }
   }
 
@@ -3997,9 +3967,6 @@ export function App({ service, browserPreview = false }: AppProps) {
           }
         }}
         onWorkspaceMutated={async () => {
-          setChanges(
-            await service.listChanges(activeProject.id).catch(() => []),
-          );
           await syncWorkspaceFromDisk(activeProject.id);
         }}
       />
@@ -4140,11 +4107,6 @@ export function App({ service, browserPreview = false }: AppProps) {
             );
           }
         }}
-        nativeResult={nativeResult}
-        nativeError={nativeError}
-        nativeEvent={nativeEvent}
-        nativePending={nativePending}
-        onTestNative={testNativeConnection}
         browserPreview={browserPreview}
       />
     );
@@ -4348,7 +4310,6 @@ export function App({ service, browserPreview = false }: AppProps) {
       onEditorGitStatusChange={setEditorGitStatus}
       onJumpToLocation={jumpToLocation}
       onAttachContextChipToRook={attachContextChipToRook}
-      onPromoteEditsToChange={promoteEditsToChange}
       onOpenWorkspaceReview={openWorkspaceReview}
       workspaceTrusted={workspaceTrusted}
       onTrustWorkspace={() => requestWorkspaceTrust()}
@@ -4380,7 +4341,6 @@ export function App({ service, browserPreview = false }: AppProps) {
       onCloseDocument={closeDocument}
       executions={executions}
       projectRecipes={projectRecipes}
-      verifyChangeId={verifyChangeId}
       onRunCheck={async (program, args, changeId) => {
         if (!activeProject) return;
         const execution = await service.runCheck(
@@ -4881,6 +4841,19 @@ export function App({ service, browserPreview = false }: AppProps) {
         onConfirmClose={confirmCloseCleanWindow}
         onKeepChanges={() => void confirmKeepAndCloseWindow()}
         onDiscard={confirmDiscardAndCloseWindow}
+      />
+
+      <DiscardTabConfirmModal
+        open={pendingCloseTab !== null}
+        filePath={pendingCloseTab?.document.path ?? ""}
+        saving={savingFiles}
+        error={closeTabError}
+        onCancel={() => {
+          setPendingCloseTab(null);
+          setCloseTabError(undefined);
+        }}
+        onSaveAndClose={() => void confirmSaveAndCloseTab()}
+        onDiscard={confirmDiscardAndCloseTab}
       />
 
       {activeProject && (

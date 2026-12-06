@@ -74,19 +74,6 @@ enum ChangeStatus {
     Abandoned,
 }
 
-impl ChangeStatus {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Draft => "draft",
-            Self::Active => "active",
-            Self::InReview => "in_review",
-            Self::Approved => "approved",
-            Self::Integrated => "integrated",
-            Self::Abandoned => "abandoned",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct ChangeRecord {
@@ -96,17 +83,6 @@ struct ChangeRecord {
     status: ChangeStatus,
     created_at: i64,
     updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ChangeRequest {
-    schema_version: u16,
-    operation_id: String,
-    project_id: String,
-    change_id: Option<String>,
-    objective: Option<String>,
-    status: Option<ChangeStatus>,
 }
 
 #[derive(Default)]
@@ -1542,200 +1518,6 @@ async fn open_domain_database(
     Ok(pool)
 }
 
-#[tauri::command]
-async fn list_changes(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DomainDatabase>,
-    request: ChangeRequest,
-) -> Result<Vec<ChangeRecord>, IpcError> {
-    validate_change_request(&request)?;
-    let pool = open_domain_database(&app, &db).await?;
-    let rows = sqlx::query("SELECT id, project_id, objective, status, created_at, updated_at FROM changes WHERE project_id = ? ORDER BY updated_at DESC")
-        .bind(request.project_id).fetch_all(&pool).await.map_err(|_| terminal_error("change_list_failed", "Changes could not be loaded.", &request.operation_id))?;
-    rows.into_iter()
-        .map(|row| parse_change_row(&row, &request.operation_id))
-        .collect()
-}
-
-#[tauri::command]
-async fn create_change(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DomainDatabase>,
-    request: ChangeRequest,
-) -> Result<ChangeRecord, IpcError> {
-    validate_change_request(&request)?;
-    let objective = request.objective.as_deref().unwrap_or("").trim();
-    if objective.is_empty() || objective.len() > 500 {
-        return Err(terminal_error(
-            "change_objective_invalid",
-            "A Change objective must be 1–500 UTF-8 bytes.",
-            &request.operation_id,
-        ));
-    }
-    let project = fs::canonicalize(&request.project_id).map_err(|_| {
-        terminal_error(
-            "workspace_unavailable",
-            "The workspace is no longer available.",
-            &request.operation_id,
-        )
-    })?;
-    let project_id = project.to_string_lossy().into_owned();
-    let id = crypto_operation_id();
-    let now = now_ms();
-    let pool = open_domain_database(&app, &db).await?;
-    let mut tx = pool.begin().await.map_err(|_| {
-        terminal_error(
-            "change_write_failed",
-            "The Change could not be created.",
-            &request.operation_id,
-        )
-    })?;
-    sqlx::query("INSERT INTO changes (id, project_id, objective, status, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?)").bind(&id).bind(&project_id).bind(objective).bind(now).bind(now).execute(&mut *tx).await.map_err(|_| terminal_error("change_write_failed", "The Change could not be created.", &request.operation_id))?;
-    sqlx::query("INSERT INTO change_activity (change_id, kind, detail, created_at) VALUES (?, 'created', ?, ?)").bind(&id).bind(objective).bind(now).execute(&mut *tx).await.map_err(|_| terminal_error("change_write_failed", "The Change activity could not be recorded.", &request.operation_id))?;
-    tx.commit().await.map_err(|_| {
-        terminal_error(
-            "change_write_failed",
-            "The Change could not be saved.",
-            &request.operation_id,
-        )
-    })?;
-    Ok(ChangeRecord {
-        id,
-        project_id,
-        objective: objective.to_owned(),
-        status: ChangeStatus::Draft,
-        created_at: now,
-        updated_at: now,
-    })
-}
-
-#[tauri::command]
-async fn update_change(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DomainDatabase>,
-    request: ChangeRequest,
-) -> Result<ChangeRecord, IpcError> {
-    validate_change_request(&request)?;
-    let id = request.change_id.as_deref().ok_or_else(|| {
-        terminal_error(
-            "change_id_required",
-            "A Change ID is required.",
-            &request.operation_id,
-        )
-    })?;
-    let pool = open_domain_database(&app, &db).await?;
-    let row = sqlx::query("SELECT id, project_id, objective, status, created_at, updated_at FROM changes WHERE id = ? AND project_id = ?").bind(id).bind(&request.project_id).fetch_optional(&pool).await.map_err(|_| terminal_error("change_read_failed", "The Change could not be loaded.", &request.operation_id))?.ok_or_else(|| terminal_error("change_missing", "This Change no longer exists in the workspace.", &request.operation_id))?;
-    let current = parse_change_row(&row, &request.operation_id)?;
-    let objective = request
-        .objective
-        .as_deref()
-        .unwrap_or(&current.objective)
-        .trim();
-    if objective.is_empty() || objective.len() > 500 {
-        return Err(terminal_error(
-            "change_objective_invalid",
-            "A Change objective must be 1–500 UTF-8 bytes.",
-            &request.operation_id,
-        ));
-    }
-    let next = request.status.unwrap_or(current.status.clone());
-    if !valid_change_transition(&current.status, &next) {
-        return Err(terminal_error(
-            "change_transition_invalid",
-            "This Change status transition is not allowed.",
-            &request.operation_id,
-        ));
-    }
-    let now = now_ms();
-    let mut tx = pool.begin().await.map_err(|_| {
-        terminal_error(
-            "change_write_failed",
-            "The Change could not be updated.",
-            &request.operation_id,
-        )
-    })?;
-    sqlx::query("UPDATE changes SET objective = ?, status = ?, updated_at = ? WHERE id = ?")
-        .bind(objective)
-        .bind(next.as_str())
-        .bind(now)
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| {
-            terminal_error(
-                "change_write_failed",
-                "The Change could not be updated.",
-                &request.operation_id,
-            )
-        })?;
-    if objective != current.objective || next != current.status {
-        let detail = format!("{} | {}", next.as_str(), objective);
-        sqlx::query("INSERT INTO change_activity (change_id, kind, detail, created_at) VALUES (?, 'updated', ?, ?)").bind(id).bind(detail).bind(now).execute(&mut *tx).await.map_err(|_| terminal_error("change_write_failed", "The Change activity could not be recorded.", &request.operation_id))?;
-    }
-    tx.commit().await.map_err(|_| {
-        terminal_error(
-            "change_write_failed",
-            "The Change could not be saved.",
-            &request.operation_id,
-        )
-    })?;
-    Ok(ChangeRecord {
-        id: current.id,
-        project_id: current.project_id,
-        objective: objective.to_owned(),
-        status: next,
-        created_at: current.created_at,
-        updated_at: now,
-    })
-}
-
-#[tauri::command]
-async fn reopen_change_review(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DomainDatabase>,
-    request: ChangeRequest,
-) -> Result<ChangeRecord, IpcError> {
-    let mut reopen = request;
-    reopen.status = Some(ChangeStatus::InReview);
-    update_change(app, db, reopen).await
-}
-
-fn validate_change_request(request: &ChangeRequest) -> Result<(), IpcError> {
-    if request.schema_version != IPC_SCHEMA_VERSION
-        || !validate_operation_id(&request.operation_id)
-        || request.project_id.is_empty()
-    {
-        return Err(terminal_error(
-            "invalid_change_request",
-            "The Change request is invalid.",
-            &request.operation_id,
-        ));
-    }
-    Ok(())
-}
-
-fn valid_change_transition(from: &ChangeStatus, to: &ChangeStatus) -> bool {
-    if from == to {
-        return true;
-    }
-    matches!(
-        (from, to),
-        (
-            ChangeStatus::Draft,
-            ChangeStatus::Active | ChangeStatus::Abandoned
-        ) | (
-            ChangeStatus::Active,
-            ChangeStatus::InReview | ChangeStatus::Abandoned
-        ) | (
-            ChangeStatus::InReview,
-            ChangeStatus::Active | ChangeStatus::Approved | ChangeStatus::Abandoned
-        ) | (
-            ChangeStatus::Approved,
-            ChangeStatus::InReview | ChangeStatus::Integrated | ChangeStatus::Abandoned
-        )
-    )
-}
-
 fn parse_change_row(
     row: &sqlx::sqlite::SqliteRow,
     operation_id: &str,
@@ -1843,8 +1625,6 @@ pub fn run() {
             context::cancel_context_index,
             context::save_context_annotation,
             context::delete_context_annotation,
-            context::save_context_pinned_link,
-            context::delete_context_pinned_link,
             get_workspace_trust,
             security::get_security_capabilities,
             quality::get_quality_capabilities,
@@ -1867,20 +1647,13 @@ pub fn run() {
             untrust_workspace,
             get_rook_auto_approve,
             set_rook_auto_approve,
-            list_changes,
-            create_change,
-            update_change,
-            reopen_change_review,
-            review::get_change_review,
             review::get_workspace_review,
             review::read_git_file_diff_pair,
             review::get_git_file_blame,
             review::list_review_commits,
             review::list_git_ref_diff_files,
-            review::save_review_checkpoint,
             review::save_workspace_checkpoint,
             review::delete_workspace_checkpoint,
-            review::add_review_comment,
             review::add_workspace_review_comment,
             review::toggle_review_comment_resolved,
             review::revert_workspace_file,
@@ -1888,10 +1661,6 @@ pub fn run() {
             review::commit_workspace_review,
             review::get_git_identity,
             review::set_git_identity,
-            review::approve_change_review,
-            review::request_change_revision,
-            review::prepare_change_integration,
-            review::execute_change_integration,
             pull_request::get_pull_request_context,
             pull_request::create_draft_pull_request,
             impact::get_workspace_impact_report,
@@ -1927,7 +1696,6 @@ pub fn run() {
             capabilities::get_mcp_runtime_status,
             capabilities::run_mcp_server_action,
             capabilities::acknowledge_workspace_capabilities,
-            capabilities::record_capability_activity,
             capabilities::save_skill,
             capabilities::delete_skill,
             capabilities::import_external_skill,
@@ -2063,87 +1831,6 @@ mod plan06_tests {
                 "invalid_worktree_request"
             );
         }
-    }
-
-    #[test]
-    fn change_status_machine_rejects_skipped_review_and_terminal_reopening() {
-        assert!(valid_change_transition(
-            &ChangeStatus::Draft,
-            &ChangeStatus::Active
-        ));
-        assert!(!valid_change_transition(
-            &ChangeStatus::Draft,
-            &ChangeStatus::Integrated
-        ));
-        assert!(valid_change_transition(
-            &ChangeStatus::Active,
-            &ChangeStatus::InReview
-        ));
-        assert!(!valid_change_transition(
-            &ChangeStatus::Integrated,
-            &ChangeStatus::Active
-        ));
-        assert!(!valid_change_transition(
-            &ChangeStatus::Abandoned,
-            &ChangeStatus::Draft
-        ));
-    }
-}
-
-#[cfg(test)]
-mod plan07_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn sqlite_change_migration_persists_records_and_enforces_transition_rule() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        MIGRATOR.run(&pool).await.unwrap();
-        sqlx::query("INSERT INTO changes (id, project_id, objective, status, created_at, updated_at) VALUES ('c1', '/p', 'test', 'draft', 1, 1)").execute(&pool).await.unwrap();
-        let row = sqlx::query("SELECT id, project_id, objective, status, created_at, updated_at FROM changes WHERE id = 'c1'").fetch_one(&pool).await.unwrap();
-        let change = parse_change_row(&row, "test-op").unwrap();
-        assert_eq!(change.status, ChangeStatus::Draft);
-        assert!(valid_change_transition(
-            &change.status,
-            &ChangeStatus::Active
-        ));
-        assert!(!valid_change_transition(
-            &change.status,
-            &ChangeStatus::Integrated
-        ));
-        pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn change_activity_and_status_update_are_transactional() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        MIGRATOR.run(&pool).await.unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("INSERT INTO changes (id, project_id, objective, status, created_at, updated_at) VALUES ('c2', '/p', 'initial', 'draft', 1, 1)").execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO change_activity (change_id, kind, detail, created_at) VALUES ('c2', 'created', 'initial', 1)").execute(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("UPDATE changes SET objective = 'updated', status = 'active', updated_at = 2 WHERE id = 'c2'").execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO change_activity (change_id, kind, detail, created_at) VALUES ('c2', 'updated', 'active | updated', 2)").execute(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-        let row = sqlx::query("SELECT id, project_id, objective, status, created_at, updated_at FROM changes WHERE id = 'c2'").fetch_one(&pool).await.unwrap();
-        assert_eq!(
-            parse_change_row(&row, "test-op").unwrap().status,
-            ChangeStatus::Active
-        );
-        let count: i64 = sqlx::query("SELECT count(*) FROM change_activity WHERE change_id = 'c2'")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-            .get(0);
-        assert_eq!(count, 2);
     }
 }
 
@@ -2599,7 +2286,10 @@ mod tests {
             timestamp_unix_ms: 1_700_000_000_000,
             kind: AppEventKind::PingCompleted,
         };
-        let preferences = UiPreferences::default();
+        let preferences = UiPreferences {
+            inspector_width: Some(286),
+            ..UiPreferences::default()
+        };
         let project = ProjectSummary {
             id: "/fixture/project".to_owned(),
             name: "project".to_owned(),

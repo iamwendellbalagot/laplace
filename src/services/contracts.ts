@@ -330,22 +330,6 @@ export interface TerminalEvent {
   exitCode: number | null;
 }
 
-export type ChangeStatus =
-  | "draft"
-  | "active"
-  | "in_review"
-  | "approved"
-  | "integrated"
-  | "abandoned";
-export interface ChangeRecord {
-  id: string;
-  projectId: string;
-  objective: string;
-  status: ChangeStatus;
-  createdAt: number;
-  updatedAt: number;
-}
-
 export interface WorktreeRecord {
   changeId: string;
   path: string;
@@ -381,16 +365,6 @@ export interface ReviewComment {
   createdAt: number;
 }
 
-export interface ReviewDecision {
-  id: string;
-  changeId: string;
-  sourceDigest: string;
-  headRevision: string;
-  decision: "approved" | "revision_requested";
-  overrideReason: string | null;
-  createdAt: number;
-}
-
 export interface IntegrationAttempt {
   id: string;
   changeId: string;
@@ -422,24 +396,6 @@ export interface GitDiffPair {
   kind: ProjectFileReadKind;
   original: string | null;
   modified: string | null;
-}
-
-export interface ChangeReviewSnapshot {
-  change: ChangeRecord;
-  branch: string | null;
-  headRevision: string;
-  sourceDigest: string;
-  changedFiles: GitFileStatus[];
-  gitOperationInProgress: boolean;
-  hasFreshPassingCheck: boolean;
-  approvalValid: boolean;
-  approvalStaleReason: string | null;
-  comments: ReviewComment[];
-  latestDecision: ReviewDecision | null;
-  latestAttempt: IntegrationAttempt | null;
-  lastReviewedDigest: string | null;
-  lastReviewedAt: number | null;
-  changedSinceLastReview: string[];
 }
 
 export type ReviewDiffBaseline = "head" | "last_review";

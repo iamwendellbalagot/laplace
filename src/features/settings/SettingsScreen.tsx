@@ -1,11 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { resolveShortcutBindings, shortcutLabel } from "../../app/shortcuts";
-import type { AppService, AppServiceError } from "../../services/app-service";
-import type {
-  AppEvent,
-  RookDevSettings,
-  UiPreferences,
-} from "../../services/contracts";
+import type { AppService } from "../../services/app-service";
+import type { RookDevSettings, UiPreferences } from "../../services/contracts";
 import { defaultInspectorWidth } from "../../state/app-store";
 import { RuntimeDiagnosticsPanel } from "./RuntimeDiagnosticsPanel";
 import { ShortcutsPanel } from "./ShortcutsPanel";
@@ -39,11 +35,6 @@ export function SettingsScreen({
   rookDevError,
   onChooseRookCheckout,
   onClearRookCheckout,
-  nativeResult,
-  nativeError,
-  nativeEvent,
-  nativePending,
-  onTestNative,
   browserPreview,
 }: {
   service: AppService;
@@ -54,11 +45,6 @@ export function SettingsScreen({
   rookDevError?: string;
   onChooseRookCheckout: () => void;
   onClearRookCheckout: () => void;
-  nativeResult?: string;
-  nativeError?: AppServiceError;
-  nativeEvent?: AppEvent;
-  nativePending: boolean;
-  onTestNative: () => void;
   browserPreview: boolean;
 }) {
   const [activeSection, setActiveSection] = useState("appearance");
@@ -69,7 +55,6 @@ export function SettingsScreen({
     { id: "layout", label: "Layout" },
     { id: "shortcuts", label: "Keyboard shortcuts" },
     { id: "runtime", label: "Runtime" },
-    { id: "native-check", label: "Native connection" },
     ...(rookDevSettings?.enabled
       ? [{ id: "developer", label: "Developer" }]
       : []),
@@ -415,51 +400,6 @@ export function SettingsScreen({
               service={service}
               browserPreview={browserPreview}
             />
-          </section>
-
-          <section
-            className="settings-group"
-            id="native-check"
-            aria-labelledby="native-title"
-          >
-            <h2 id="native-title">Native connection</h2>
-            <p>
-              {browserPreview
-                ? "Native IPC and project/filesystem access are unavailable in this browser preview. Open Laplace as a desktop app to use them."
-                : "The command/event smoke test runs only when requested. It does not open a project or start a tool."}
-            </p>
-            <div className="native-check-row">
-              <button
-                className="button button-primary anime-cta-chamfer"
-                type="button"
-                disabled={nativePending || browserPreview}
-                onClick={onTestNative}
-              >
-                {browserPreview
-                  ? "Unavailable in browser preview"
-                  : nativePending
-                    ? "Checking…"
-                    : "Test native connection"}
-              </button>
-              <span role="status" aria-live="polite">
-                {browserPreview
-                  ? "No native commands are sent from this page."
-                  : (nativeResult ??
-                    (nativePending
-                      ? "Waiting for native response…"
-                      : "Not tested this session"))}
-              </span>
-            </div>
-            {nativeEvent && (
-              <p className="event-confirmation" data-testid="native-event">
-                Event {nativeEvent.kind} · operation {nativeEvent.operationId}
-              </p>
-            )}
-            {nativeError && (
-              <p className="inline-error" role="alert">
-                {nativeError.message} ({nativeError.code})
-              </p>
-            )}
           </section>
         </div>
       </div>

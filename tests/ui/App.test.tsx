@@ -30,21 +30,15 @@ import {
   type AppService,
 } from "../../src/services/app-service";
 import type {
-  AppEvent,
-  PingResponse,
   ProjectEntry,
   ProjectFileRead,
   ProjectSummary,
   UiPreferences,
 } from "../../src/services/contracts";
 import { DEFAULT_PREFERENCES, useAppStore } from "../../src/state/app-store";
-
-const response: PingResponse = {
-  schemaVersion: 1,
-  operationId: "op-ui-1",
-  status: "ok",
-  message: "Native command/event round trip succeeded.",
-};
+import { useRookStore } from "../../src/state/rook-store";
+import { useWorkspaceStore } from "../../src/state/workspace-store";
+import { createDefaultSplitLayout } from "../../src/features/editor/split-layout";
 
 const project: ProjectSummary = {
   id: "/tmp/laplace fixture",
@@ -66,7 +60,6 @@ const textPreview: ProjectFileRead = {
 };
 
 function serviceFixture(overrides: Partial<AppService> = {}) {
-  let receiveEvent: ((event: AppEvent) => void) | undefined;
   const service: AppService = {
     listLocalBranches: vi.fn(),
     switchLocalBranch: vi.fn(),
@@ -118,13 +111,13 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
     startSecurityScan: vi.fn(),
     listSecurityScans: vi.fn(async () => []),
     saveSecurityReviewState: vi.fn(async () => undefined),
-    ping: vi.fn(async () => response),
-    listen: vi.fn(async (listener) => {
-      receiveEvent = listener;
-      return () => {
-        receiveEvent = undefined;
-      };
-    }),
+    ping: vi.fn(async () => ({
+      schemaVersion: 1 as const,
+      operationId: "op-ui-1",
+      status: "ok" as const,
+      message: "ok",
+    })),
+    listen: vi.fn(async () => () => undefined),
     getPreferences: vi.fn(async () => DEFAULT_PREFERENCES),
     updatePreferences: vi.fn(async (preferences: UiPreferences) => preferences),
     getRookDevSettings: vi.fn(async () => ({
@@ -295,7 +288,6 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
       parityInventory: [],
       recentActivity: [],
     })),
-    recordCapabilityActivity: vi.fn(async () => undefined),
     getRuntimeDiagnostics: vi.fn(async () => ({
       appVersion: "0.1.0",
       os: "macos",
@@ -408,31 +400,6 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
       }),
     ),
     deleteContextAnnotation: vi.fn(async () => undefined),
-    saveContextPinnedLink: vi.fn(
-      async (
-        _projectId: string,
-        sourcePath: string,
-        targetPath: string,
-        relationKind:
-          | "calls"
-          | "imports"
-          | "tests"
-          | "documents"
-          | "depends_on",
-        note = "",
-      ) => ({
-        id: "ctx-lnk-1",
-        sourcePath,
-        targetPath,
-        relationKind,
-        note,
-        sourceDigest: "d1",
-        stale: false,
-        createdAt: 1,
-        updatedAt: 1,
-      }),
-    ),
-    deleteContextPinnedLink: vi.fn(async () => undefined),
     readProjectFile: vi.fn(async () => textPreview),
     saveProjectFile: vi.fn(async () => true),
     getWorkspacePulse: vi.fn(async () => ({
@@ -461,70 +428,6 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
     getWorkspaceTrust: vi.fn(async () => false),
     trustWorkspace: vi.fn(async () => undefined),
     untrustWorkspace: vi.fn(async () => undefined),
-    listChanges: vi.fn(async () => []),
-    createChange: vi.fn(async (_projectId: string, objective: string) => ({
-      id: "change1",
-      projectId: project.id,
-      objective,
-      status: "draft" as const,
-      createdAt: 1,
-      updatedAt: 1,
-    })),
-    updateChange: vi.fn(
-      async (
-        _projectId: string,
-        changeId: string,
-        objective: string,
-        status:
-          | "draft"
-          | "active"
-          | "in_review"
-          | "approved"
-          | "integrated"
-          | "abandoned",
-      ) => ({
-        id: changeId,
-        projectId: project.id,
-        objective,
-        status,
-        createdAt: 1,
-        updatedAt: 2,
-      }),
-    ),
-    reopenChangeReview: vi.fn(
-      async (_projectId: string, changeId: string, objective: string) => ({
-        id: changeId,
-        projectId: project.id,
-        objective,
-        status: "in_review" as const,
-        createdAt: 1,
-        updatedAt: 3,
-      }),
-    ),
-    getChangeReview: vi.fn(async (_projectId: string, changeId: string) => ({
-      change: {
-        id: changeId,
-        projectId: project.id,
-        objective: "Review",
-        status: "in_review" as const,
-        createdAt: 1,
-        updatedAt: 2,
-      },
-      branch: "main",
-      headRevision: "abc123",
-      sourceDigest: "def456",
-      changedFiles: [],
-      gitOperationInProgress: false,
-      hasFreshPassingCheck: false,
-      approvalValid: false,
-      approvalStaleReason: null,
-      comments: [],
-      latestDecision: null,
-      latestAttempt: null,
-      lastReviewedDigest: null,
-      lastReviewedAt: null,
-      changedSinceLastReview: [],
-    })),
     getWorkspaceReview: vi.fn(async () => ({
       reviewId: "ws-rev-1",
       branch: "main",
@@ -668,32 +571,6 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
         updatedAt: 2,
       }),
     ),
-    saveReviewCheckpoint: vi.fn(
-      async (_projectId: string, changeId: string) => ({
-        change: {
-          id: changeId,
-          projectId: project.id,
-          objective: "Review",
-          status: "in_review" as const,
-          createdAt: 1,
-          updatedAt: 2,
-        },
-        branch: "main",
-        headRevision: "abc123",
-        sourceDigest: "def456",
-        changedFiles: [],
-        gitOperationInProgress: false,
-        hasFreshPassingCheck: false,
-        approvalValid: false,
-        approvalStaleReason: null,
-        comments: [],
-        latestDecision: null,
-        latestAttempt: null,
-        lastReviewedDigest: "def456",
-        lastReviewedAt: 2,
-        changedSinceLastReview: [],
-      }),
-    ),
     readGitFileDiffPair: vi.fn(async (_projectId: string, path: string) => ({
       path,
       status: "modified",
@@ -701,23 +578,6 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
       original: "",
       modified: "",
     })),
-    addReviewComment: vi.fn(
-      async (
-        _projectId: string,
-        changeId: string,
-        filePath: string,
-        body: string,
-        lineNumber?: number,
-      ) => ({
-        id: "cmt-1",
-        changeId,
-        filePath,
-        lineNumber: lineNumber ?? null,
-        body,
-        resolved: false,
-        createdAt: 1,
-      }),
-    ),
     toggleReviewCommentResolved: vi.fn(
       async (_projectId: string, commentId: string, resolved: boolean) => ({
         id: commentId,
@@ -727,95 +587,6 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
         body: "Note",
         resolved,
         createdAt: 1,
-      }),
-    ),
-    approveChangeReview: vi.fn(
-      async (_projectId: string, changeId: string) => ({
-        change: {
-          id: changeId,
-          projectId: project.id,
-          objective: "Review",
-          status: "approved" as const,
-          createdAt: 1,
-          updatedAt: 3,
-        },
-        branch: "main",
-        headRevision: "abc123",
-        sourceDigest: "def456",
-        changedFiles: [],
-        gitOperationInProgress: false,
-        hasFreshPassingCheck: true,
-        approvalValid: true,
-        approvalStaleReason: null,
-        comments: [],
-        latestDecision: null,
-        latestAttempt: null,
-        lastReviewedDigest: "def456",
-        lastReviewedAt: 3,
-        changedSinceLastReview: [],
-      }),
-    ),
-    requestChangeRevision: vi.fn(
-      async (_projectId: string, changeId: string) => ({
-        change: {
-          id: changeId,
-          projectId: project.id,
-          objective: "Review",
-          status: "active" as const,
-          createdAt: 1,
-          updatedAt: 3,
-        },
-        branch: "main",
-        headRevision: "abc123",
-        sourceDigest: "def456",
-        changedFiles: [],
-        gitOperationInProgress: false,
-        hasFreshPassingCheck: false,
-        approvalValid: false,
-        approvalStaleReason: null,
-        comments: [],
-        latestDecision: null,
-        latestAttempt: null,
-        lastReviewedDigest: "def456",
-        lastReviewedAt: 3,
-        changedSinceLastReview: [],
-      }),
-    ),
-    prepareChangeIntegration: vi.fn(
-      async (
-        _projectId: string,
-        changeId: string,
-        selectedPaths: string[],
-        commitMessage: string,
-      ) => ({
-        id: "int-1",
-        changeId,
-        projectId: project.id,
-        baseHead: "abc123",
-        approvedSourceDigest: "def456",
-        commitMessage,
-        selectedPaths,
-        status: "prepared" as const,
-        commitSha: null,
-        errorDetail: null,
-        createdAt: 1,
-        updatedAt: 1,
-      }),
-    ),
-    executeChangeIntegration: vi.fn(
-      async (_projectId: string, changeId: string, attemptId: string) => ({
-        id: attemptId,
-        changeId,
-        projectId: project.id,
-        baseHead: "abc123",
-        approvedSourceDigest: "def456",
-        commitMessage: "Commit",
-        selectedPaths: [],
-        status: "succeeded" as const,
-        commitSha: "fedcba987654",
-        errorDetail: null,
-        createdAt: 1,
-        updatedAt: 2,
       }),
     ),
     createCandidateWorktree: vi.fn(
@@ -918,11 +689,47 @@ function serviceFixture(overrides: Partial<AppService> = {}) {
     listenTerminal: vi.fn(async () => () => undefined),
     ...overrides,
   };
-  return { service, emit: (event: AppEvent) => receiveEvent?.(event) };
+  return { service };
 }
 
 beforeEach(() => {
-  useAppStore.setState({ page: "home", preferences: DEFAULT_PREFERENCES });
+  const initialLayout = createDefaultSplitLayout();
+  useAppStore.setState({
+    page: "home",
+    preferences: DEFAULT_PREFERENCES,
+    searchFocusNonce: 0,
+    rightPanelTab: "rook",
+    rookExpanded: false,
+    bottomDrawerTab: "terminal",
+  });
+  useWorkspaceStore.setState({
+    windows: [],
+    activeWindowId: null,
+    activeProject: undefined,
+    recentProjects: [],
+    workspaceTrusted: false,
+    workspacePulse: null,
+    projectEntries: [],
+    projectEntriesTruncated: false,
+    projectDirectory: "",
+    selectedFilePath: undefined,
+    selectedFile: undefined,
+    documents: [],
+    activeDocumentKey: undefined,
+    editorLayout: initialLayout,
+    focusedGroupId: initialLayout.id,
+    savingFiles: false,
+    projectPending: false,
+    projectError: undefined,
+    workspaceSyncVersion: 0,
+    lastSyncedAt: undefined,
+    executions: [],
+    projectRecipes: [],
+    reviewInitialSelectedPaths: undefined,
+    reviewBaseline: "head",
+    editorGitStatus: undefined,
+  });
+  useRookStore.getState().resetForProjectSwitch("");
 });
 
 describe("reference application shell", () => {
@@ -933,8 +740,7 @@ describe("reference application shell", () => {
     expect(
       await screen.findByRole("heading", { name: /Local workspace/i }),
     ).toBeInTheDocument();
-    expect(screen.getAllByText("No project open")).toHaveLength(2);
-    expect(screen.getByText("Rook not connected")).toBeInTheDocument();
+    expect(screen.getByText("No workspace")).toBeInTheDocument();
     expect(service.ping).not.toHaveBeenCalled();
     expect(service.getPreferences).toHaveBeenCalledOnce();
   });
@@ -959,26 +765,29 @@ describe("reference application shell", () => {
     expect(service.chooseProjectDirectory).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(
-      screen.getByText(/unavailable in this browser preview/i),
+      screen.getByText(/Diagnostics require the native desktop app/i),
     ).toBeInTheDocument();
   });
 
   it("opens, edits, and saves a project file from the lazy explorer", async () => {
     const { service } = serviceFixture({
+      getWorkspaceTrust: vi.fn(async () => true),
       chooseProjectDirectory: vi.fn(async () => project.path),
-      listProjectEntries: vi
-        .fn()
-        .mockResolvedValueOnce({ entries, truncated: false })
-        .mockResolvedValueOnce({
-          entries: [{ name: "src", relativePath: "src", kind: "directory" }],
-          truncated: false,
-        })
-        .mockResolvedValueOnce({
-          entries: [
-            { name: "README.md", relativePath: "src/README.md", kind: "file" },
-          ],
-          truncated: false,
-        }),
+      listProjectEntries: vi.fn(async (_projectId: string, directory = "") => {
+        if (directory === "src") {
+          return {
+            entries: [
+              {
+                name: "README.md",
+                relativePath: "src/README.md",
+                kind: "file" as const,
+              },
+            ],
+            truncated: false,
+          };
+        }
+        return { entries, truncated: false };
+      }),
     });
     render(<App service={service} />);
     await screen.findByRole("heading", { name: /Local workspace/i });
@@ -987,22 +796,16 @@ describe("reference application shell", () => {
     );
 
     expect(
-      await screen.findByRole("heading", { name: "Project files are ready." }),
+      await screen.findByRole("complementary", { name: "Project files" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("complementary", { name: "Project files" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("README.md")).toBeInTheDocument();
+    expect(await screen.findByText("README.md")).toBeInTheDocument();
     expect(service.openProject).toHaveBeenCalledWith(project.path);
     expect(service.listProjectEntries).toHaveBeenCalledWith(project.id);
     fireEvent.click(
       screen.getByRole("button", { name: "Refresh project folder" }),
     );
     await waitFor(() =>
-      expect(service.listProjectEntries).toHaveBeenLastCalledWith(
-        project.id,
-        "",
-      ),
+      expect(service.listProjectEntries).toHaveBeenCalledWith(project.id, ""),
     );
     fireEvent.click(screen.getByRole("button", { name: "src" }));
     await waitFor(() =>
@@ -1011,7 +814,15 @@ describe("reference application shell", () => {
         "src",
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "README.md" }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "README.md" })).toHaveLength(
+        2,
+      ),
+    );
+    const readmeButtons = screen.getAllByRole("button", {
+      name: "README.md",
+    });
+    fireEvent.click(readmeButtons[0]);
     const editor = await screen.findByRole("textbox", { name: "Code editor" });
     expect(editor).toHaveValue("hello, Laplace!");
     expect(service.readProjectFile).toHaveBeenCalledWith(
@@ -1019,7 +830,7 @@ describe("reference application shell", () => {
       "src/README.md",
     );
     fireEvent.change(editor, { target: { value: "updated source" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save all" }));
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
     await waitFor(() =>
       expect(service.saveProjectFile).toHaveBeenCalledWith(
         project.id,
@@ -1028,32 +839,41 @@ describe("reference application shell", () => {
         "updated source",
       ),
     );
-    await waitFor(() => expect(screen.getAllByText("Saved")).toHaveLength(2));
+    await waitFor(() => expect(screen.getByText("Saved")).toBeInTheDocument());
     expect(service.ping).not.toHaveBeenCalled();
   });
 
   it("opens nested files using their project-relative path exactly once", async () => {
     const { service } = serviceFixture({
+      getWorkspaceTrust: vi.fn(async () => true),
       chooseProjectDirectory: vi.fn(async () => project.path),
-      listProjectEntries: vi
-        .fn()
-        .mockResolvedValueOnce({ entries, truncated: false })
-        .mockResolvedValueOnce({
-          entries: [
-            { name: "nested", relativePath: "src/nested", kind: "directory" },
-          ],
-          truncated: false,
-        })
-        .mockResolvedValueOnce({
-          entries: [
-            {
-              name: "main.ts",
-              relativePath: "src/nested/main.ts",
-              kind: "file",
-            },
-          ],
-          truncated: false,
-        }),
+      listProjectEntries: vi.fn(async (_projectId: string, directory = "") => {
+        if (directory === "src") {
+          return {
+            entries: [
+              {
+                name: "nested",
+                relativePath: "src/nested",
+                kind: "directory" as const,
+              },
+            ],
+            truncated: false,
+          };
+        }
+        if (directory === "src/nested") {
+          return {
+            entries: [
+              {
+                name: "main.ts",
+                relativePath: "src/nested/main.ts",
+                kind: "file" as const,
+              },
+            ],
+            truncated: false,
+          };
+        }
+        return { entries, truncated: false };
+      }),
     });
     render(<App service={service} />);
     fireEvent.click(
@@ -1074,6 +894,7 @@ describe("reference application shell", () => {
 
   it("keeps an edited buffer dirty when the backend detects a save conflict", async () => {
     const { service } = serviceFixture({
+      getWorkspaceTrust: vi.fn(async () => true),
       chooseProjectDirectory: vi.fn(async () => project.path),
       saveProjectFile: vi.fn(async () => {
         throw new AppServiceError(
@@ -1091,7 +912,7 @@ describe("reference application shell", () => {
     fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
     const editor = await screen.findByRole("textbox", { name: "Code editor" });
     fireEvent.change(editor, { target: { value: "my edits" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "The file changed on disk.",
@@ -1112,87 +933,33 @@ describe("reference application shell", () => {
 
     fireEvent.click(recent);
     expect(
-      await screen.findByRole("heading", { name: "Project files are ready." }),
+      await screen.findByRole("complementary", { name: "Project files" }),
     ).toBeInTheDocument();
     expect(service.openProject).toHaveBeenCalledWith(project.path);
   });
 
-  it("keeps dirty documents when switching projects is cancelled", async () => {
+  it("shows themed discard confirmation modal when closing a dirty tab", async () => {
     const { service } = serviceFixture({
       getRecentProjects: vi.fn(async () => [project]),
-      chooseProjectDirectory: vi.fn(async () => "/tmp/another-project"),
     });
-    vi.spyOn(window, "confirm").mockReturnValue(false);
     render(<App service={service} />);
     fireEvent.click(
       await screen.findByRole("button", { name: /laplace fixture/i }),
     );
-    await screen.findByRole("heading", { name: "Project files are ready." });
+    await screen.findByRole("complementary", { name: "Project files" });
     fireEvent.click(screen.getByRole("button", { name: "README.md" }));
     const editor = await screen.findByRole("textbox", { name: /Code editor/ });
     fireEvent.change(editor, { target: { value: "dirty buffer" } });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open another project folder" }),
-    );
-    await waitFor(() => expect(window.confirm).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: /Close README\.md/i }));
+    expect(
+      await screen.findByRole("heading", {
+        name: "Save changes before closing?",
+      }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("textbox", { name: /Code editor/ })).toHaveValue(
       "dirty buffer",
     );
-  });
-
-  it("navigates to real shell views and labels unavailable capabilities honestly", async () => {
-    const { service } = serviceFixture();
-    render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Local workspace/i });
-
-    fireEvent.click(screen.getByRole("button", { name: "Changes" }));
-    expect(
-      screen.getByRole("heading", { name: "Changes" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "Open a project" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Durable Change records belong to a project/),
-    ).toBeInTheDocument();
-  });
-
-  it("shows structured Change transition errors instead of object coercion", async () => {
-    const change = {
-      id: "change1",
-      projectId: project.id,
-      objective: "Test status validation",
-      status: "draft" as const,
-      createdAt: 1,
-      updatedAt: 1,
-    };
-    const { service } = serviceFixture({
-      chooseProjectDirectory: vi.fn(async () => project.path),
-      listChanges: vi.fn(async () => [change]),
-      updateChange: vi.fn(async () => {
-        throw {
-          code: "change_transition_invalid",
-          message: "Move this Change through review before integrating it.",
-          retryable: false,
-        };
-      }),
-    });
-    render(<App service={service} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Open project folder" }),
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "Changes" }));
-    fireEvent.change(
-      await screen.findByRole("combobox", {
-        name: "Status for Test status validation",
-      }),
-      { target: { value: "integrated" } },
-    );
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Move this Change through review before integrating it.",
-    );
-    expect(screen.queryByText("[object Object]")).not.toBeInTheDocument();
   });
 
   it("shows structured Rook startup errors", async () => {
@@ -1210,8 +977,6 @@ describe("reference application shell", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Open project folder" }),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Rook" }));
-    expect(await screen.findByText(/Connecting to Rook/)).toBeInTheDocument();
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Install Rook or configure its executable path.",
@@ -1235,6 +1000,7 @@ describe("reference application shell", () => {
       source: "provider" as const,
     };
     const { service } = serviceFixture({
+      getWorkspaceTrust: vi.fn(async () => true),
       chooseProjectDirectory: vi.fn(async () => project.path),
       startRookAsk: vi.fn(async (sessionId) => ({
         sessionId,
@@ -1264,14 +1030,15 @@ describe("reference application shell", () => {
     );
     await waitFor(() => expect(service.openProject).toHaveBeenCalled());
     await waitFor(() => expect(service.startRookAsk).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("button", { name: "Rook" }));
-    await waitFor(() => expect(service.startRookAsk).toHaveBeenCalled());
     expect(
-      await screen.findByRole("heading", { name: "Ask about laplace fixture" }),
+      await screen.findByRole("button", { name: /Choose model/i }),
     ).toBeInTheDocument();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Choose a model" }),
+      await screen.findByRole("button", { name: /Choose model/i }),
     );
+    expect(
+      await screen.findByRole("dialog", { name: "Select Model" }),
+    ).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: /Test model/ }));
     fireEvent.click(screen.getByRole("button", { name: "API key" }));
     await waitFor(() =>
@@ -1282,10 +1049,12 @@ describe("reference application shell", () => {
         "api_key",
       ),
     );
-    expect(await screen.findByText("Test model")).toBeInTheDocument();
-    expect(
-      await screen.findByRole("dialog", { name: "Select Model" }),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(service.selectRookModel).toHaveBeenCalledWith(
+        expect.any(String),
+        model,
+      ),
+    );
     expect(
       await screen.findByRole("button", { name: /Test model/ }),
     ).toBeInTheDocument();
@@ -1303,6 +1072,7 @@ describe("reference application shell", () => {
       authMethods: [],
     };
     const { service } = serviceFixture({
+      getWorkspaceTrust: vi.fn(async () => true),
       chooseProjectDirectory: vi.fn(async () => project.path),
       startRookAsk: vi.fn(async (sessionId) => ({
         sessionId,
@@ -1318,7 +1088,6 @@ describe("reference application shell", () => {
       await screen.findByRole("button", { name: "Open project folder" }),
     );
     await waitFor(() => expect(service.openProject).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("button", { name: "Rook" }));
     await waitFor(() => expect(service.startRookAsk).toHaveBeenCalled());
     expect(
       screen.queryByRole("button", { name: /Manage providers/i }),
@@ -1348,7 +1117,6 @@ describe("reference application shell", () => {
       await screen.findByRole("button", { name: "Open project folder" }),
     );
     await waitFor(() => expect(service.openProject).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("button", { name: "Rook" }));
     expect(
       await screen.findByText(/doesn’t provide a model picker/i),
     ).toBeInTheDocument();
@@ -1359,7 +1127,7 @@ describe("reference application shell", () => {
     render(<App service={service} />);
     await screen.findByRole("heading", { name: /Local workspace/i });
     const trigger = screen.getByRole("button", {
-      name: /Search screens and commands/i,
+      name: /^Search/i,
     });
     fireEvent.click(trigger);
 
@@ -1380,13 +1148,13 @@ describe("reference application shell", () => {
   it("opens the palette with the platform shortcut and leaves text-entry shortcuts alone", async () => {
     render(<App service={serviceFixture().service} />);
     await screen.findByRole("heading", { name: /Local workspace/i });
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "P", ctrlKey: true, shiftKey: true });
 
     const dialog = screen.getByRole("dialog", { name: "Command palette" });
     const search = screen.getByRole("combobox", {
       name: "Search screens and commands",
     });
-    fireEvent.keyDown(search, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(search, { key: "p", ctrlKey: true });
     expect(dialog).toBeInTheDocument();
     fireEvent.keyDown(search, { key: "Escape" });
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
@@ -1465,7 +1233,7 @@ describe("reference application shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
     expect(
-      await screen.findByRole("heading", { name: "Native connection" }),
+      await screen.findByRole("heading", { name: "Runtime & diagnostics" }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Developer" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Developer" })).toBeNull();
@@ -1475,66 +1243,18 @@ describe("reference application shell", () => {
     const { service } = serviceFixture();
     render(<App service={service} />);
     await screen.findByRole("heading", { name: /Local workspace/i });
-    fireEvent.click(screen.getByRole("button", { name: "Editor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
     const separator = screen.getByRole("separator", {
-      name: "Resize editor inspector",
+      name: "Resize right panel",
     });
     fireEvent.keyDown(separator, { key: "ArrowLeft" });
 
-    expect(separator).toHaveAttribute("aria-valuenow", "302");
+    expect(separator).toHaveAttribute("aria-valuenow", "272");
     await waitFor(() =>
       expect(service.updatePreferences).toHaveBeenCalledWith({
         ...DEFAULT_PREFERENCES,
-        inspectorWidth: 302,
+        inspectorWidth: 272,
       }),
-    );
-  });
-
-  it("runs the native smoke test only after an explicit user action", async () => {
-    const { service } = serviceFixture();
-    render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Local workspace/i });
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-
-    expect(service.ping).not.toHaveBeenCalled();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Test native connection" }),
-    );
-    expect(await screen.findByText(response.message)).toBeInTheDocument();
-    expect(service.ping).toHaveBeenCalledOnce();
-  });
-
-  it("surfaces native command errors and event correlation IDs", async () => {
-    const { service, emit } = serviceFixture({
-      ping: vi.fn(async () => {
-        throw new AppServiceError(
-          "unsupported_schema",
-          "Frontend and backend schema versions differ.",
-          "op-ui-2",
-          false,
-        );
-      }),
-    });
-    render(<App service={service} />);
-    await screen.findByRole("heading", { name: /Local workspace/i });
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Test native connection" }),
-    );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "unsupported_schema",
-    );
-
-    emit({
-      schemaVersion: 1,
-      operationId: "op-event-3",
-      workspaceId: null,
-      sequence: 1,
-      timestampUnixMs: 1_700_000_000_000,
-      kind: "ping_completed",
-    });
-    expect(await screen.findByTestId("native-event")).toHaveTextContent(
-      "op-event-3",
     );
   });
 });

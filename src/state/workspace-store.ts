@@ -1,7 +1,5 @@
 import { create } from "zustand";
 import type {
-  ChangeRecord,
-  ChangeStatus,
   ExecutionRecord,
   GitStatus,
   ProjectEntry,
@@ -37,10 +35,8 @@ function emptyTransientProjectState() {
     projectEntriesTruncated: false,
     selectedFilePath: undefined as string | undefined,
     selectedFile: undefined as ProjectFileRead | undefined,
-    changes: [] as ChangeRecord[],
     executions: [] as ExecutionRecord[],
     projectRecipes: [] as ProjectRecipeSummary[],
-    verifyChangeId: "",
     reviewInitialSelectedPaths: undefined as string[] | undefined,
     reviewBaseline: "head" as ReviewDiffBaseline,
     editorGitStatus: undefined as GitStatus | undefined,
@@ -102,11 +98,8 @@ interface WorkspaceStoreState {
   projectError?: string;
   workspaceSyncVersion: number;
   lastSyncedAt?: number;
-  changes: ChangeRecord[];
-  changeFilter: ChangeStatus | "all";
   executions: ExecutionRecord[];
   projectRecipes: ProjectRecipeSummary[];
-  verifyChangeId: string;
   reviewInitialSelectedPaths?: string[];
   reviewBaseline: ReviewDiffBaseline;
   editorGitStatus?: GitStatus;
@@ -134,15 +127,12 @@ interface WorkspaceStoreState {
   setProjectError: (error?: string) => void;
   bumpSyncVersion: () => void;
   setLastSyncedAt: (ts?: number) => void;
-  setChanges: (changes: ChangeRecord[]) => void;
-  setChangeFilter: (filter: ChangeStatus | "all") => void;
   setExecutions: (
     update:
       | ExecutionRecord[]
       | ((prev: ExecutionRecord[]) => ExecutionRecord[]),
   ) => void;
   setProjectRecipes: (recipes: ProjectRecipeSummary[]) => void;
-  setVerifyChangeId: (id: string) => void;
   setReviewTarget: (
     selectedPaths?: string[],
     baseline?: ReviewDiffBaseline,
@@ -186,11 +176,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set) => ({
   savingFiles: false,
   projectPending: false,
   workspaceSyncVersion: 0,
-  changes: [],
-  changeFilter: "all",
   executions: [],
   projectRecipes: [],
-  verifyChangeId: "",
   reviewBaseline: "head",
 
   setActiveProject: (activeProject) => set({ activeProject }),
@@ -253,15 +240,12 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set) => ({
   bumpSyncVersion: () =>
     set((state) => ({ workspaceSyncVersion: state.workspaceSyncVersion + 1 })),
   setLastSyncedAt: (lastSyncedAt) => set({ lastSyncedAt }),
-  setChanges: (changes) => set({ changes }),
-  setChangeFilter: (changeFilter) => set({ changeFilter }),
   setExecutions: (update) =>
     set((state) => ({
       executions:
         typeof update === "function" ? update(state.executions) : update,
     })),
   setProjectRecipes: (projectRecipes) => set({ projectRecipes }),
-  setVerifyChangeId: (verifyChangeId) => set({ verifyChangeId }),
   setReviewTarget: (reviewInitialSelectedPaths, reviewBaseline = "head") =>
     set({ reviewInitialSelectedPaths, reviewBaseline }),
   setEditorGitStatus: (editorGitStatus) => set({ editorGitStatus }),

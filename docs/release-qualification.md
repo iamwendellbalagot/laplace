@@ -4,13 +4,14 @@ Honest status of what has and has not been verified. Nothing here is a support p
 
 ## Platform matrix
 
-| Platform                       | Status                                        | Evidence                                                                       |
-| ------------------------------ | --------------------------------------------- | ------------------------------------------------------------------------------ |
-| macOS Apple Silicon (14+)      | Developed and unit/build checked on this host | Rust/TS checks per `status.md`; native smoke is manual                         |
-| macOS Intel                    | **Unverified**                                | CI template builds it (`release-matrix.yml`, `macos-13`); no test run recorded |
-| Windows x64                    | **Unverified**                                | CI template only; Authenticode signing not configured                          |
-| Linux x64 (Ubuntu 22.04 class) | **Unverified**                                | CI template only; X11/Wayland behavior untested                                |
-| Windows ARM64                  | **Deferred**                                  | Not tested                                                                     |
+Currently targeting **macOS Apple Silicon (`aarch64`) only**; other platforms are deferred.
+
+| Platform                  | Status                            | Evidence                                                                                |
+| ------------------------- | --------------------------------- | --------------------------------------------------------------------------------------- |
+| macOS Apple Silicon (14+) | Supported beta target (`aarch64`) | Rust/TS checks + `stage-rook-runtime` + `tauri:bundle` per `status.md`; manual UI smoke |
+| macOS Intel (`x86_64`)    | **Deferred / unsupported**        | Out of scope for current release                                                        |
+| Windows (x64 / ARM64)     | **Deferred / unsupported**        | Out of scope for current release                                                        |
+| Linux (x64 / ARM64)       | **Deferred / unsupported**        | Out of scope for current release                                                        |
 
 ## Packaging
 

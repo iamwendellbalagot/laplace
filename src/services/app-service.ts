@@ -30,8 +30,6 @@ import {
   type RookDevSettingsRequest,
   type GitStatus,
   type TerminalEvent,
-  type ChangeRecord,
-  type ChangeStatus,
   type WorktreeRecord,
   type WorktreeExperimentSnapshot,
   type WorktreeApplyResult,
@@ -40,7 +38,6 @@ import {
   type BehaviorComparisonRecord,
   type NormalizationRules,
   type ProjectRecipeSummary,
-  type ChangeReviewSnapshot,
   type WorkspaceReviewSnapshot,
   type WorkspaceImpactReport,
   type WorkspaceWalkthrough,
@@ -71,7 +68,6 @@ import {
   type FileHistorySnapshot,
   type SystemContextSnapshot,
   type ContextAnnotationRecord,
-  type ContextPinnedLinkRecord,
   type CapabilitiesSnapshot,
   type ImportExternalSkillInput,
   type SaveSkillInput,
@@ -226,14 +222,6 @@ export interface AppService {
     targetKind: "file" | "module",
     targetKey: string,
   ): Promise<void>;
-  saveContextPinnedLink(
-    projectId: string,
-    sourcePath: string,
-    targetPath: string,
-    relationKind: "calls" | "imports" | "tests" | "documents" | "depends_on",
-    note?: string,
-  ): Promise<ContextPinnedLinkRecord>;
-  deleteContextPinnedLink(projectId: string, linkId: string): Promise<void>;
   readProjectFile(
     projectId: string,
     relativePath: string,
@@ -296,23 +284,6 @@ export interface AppService {
   untrustWorkspace(projectId: string): Promise<void>;
   getRookAutoApprove(projectId: string): Promise<boolean>;
   setRookAutoApprove(projectId: string, enabled: boolean): Promise<boolean>;
-  listChanges(projectId: string): Promise<ChangeRecord[]>;
-  createChange(projectId: string, objective: string): Promise<ChangeRecord>;
-  updateChange(
-    projectId: string,
-    changeId: string,
-    objective: string,
-    status: ChangeStatus,
-  ): Promise<ChangeRecord>;
-  reopenChangeReview(
-    projectId: string,
-    changeId: string,
-    objective: string,
-  ): Promise<ChangeRecord>;
-  getChangeReview(
-    projectId: string,
-    changeId: string,
-  ): Promise<ChangeReviewSnapshot>;
   getWorkspaceReview(
     projectId: string,
     checkpointId?: string,
@@ -408,44 +379,11 @@ export interface AppService {
     baseRef: string,
     headRef: string,
   ): Promise<GitRefDiffFile[]>;
-  saveReviewCheckpoint(
-    projectId: string,
-    changeId: string,
-  ): Promise<ChangeReviewSnapshot>;
-  addReviewComment(
-    projectId: string,
-    changeId: string,
-    filePath: string,
-    body: string,
-    lineNumber?: number,
-  ): Promise<ReviewComment>;
   toggleReviewCommentResolved(
     projectId: string,
     commentId: string,
     resolved: boolean,
   ): Promise<ReviewComment>;
-  approveChangeReview(
-    projectId: string,
-    changeId: string,
-    expectedSourceDigest: string,
-    overrideReason?: string,
-  ): Promise<ChangeReviewSnapshot>;
-  requestChangeRevision(
-    projectId: string,
-    changeId: string,
-    note?: string,
-  ): Promise<ChangeReviewSnapshot>;
-  prepareChangeIntegration(
-    projectId: string,
-    changeId: string,
-    selectedPaths: string[],
-    commitMessage: string,
-  ): Promise<IntegrationAttempt>;
-  executeChangeIntegration(
-    projectId: string,
-    changeId: string,
-    attemptId: string,
-  ): Promise<IntegrationAttempt>;
   createCandidateWorktree(
     projectId: string,
     changeId: string,
@@ -602,17 +540,6 @@ export interface AppService {
     projectId: string,
     input: ImportExternalSkillInput,
   ): Promise<CapabilitiesSnapshot>;
-  recordCapabilityActivity(
-    projectId: string,
-    activity: {
-      sessionId?: string | null;
-      capabilityKind: string;
-      capabilityName: string;
-      sourceScope: string;
-      decision: string;
-      detail?: string;
-    },
-  ): Promise<void>;
   listenTerminal(listener: (event: TerminalEvent) => void): Promise<UnlistenFn>;
   getWorkspacePulse(projectId: string): Promise<WorkspacePulse>;
   startWorkspaceWatcher(projectId: string): Promise<void>;
@@ -980,104 +907,6 @@ export class TauriAppService implements AppService {
     }
   }
 
-  async listChanges(projectId: string): Promise<ChangeRecord[]> {
-    return invoke("list_changes", {
-      request: {
-        ...this.workspaceRequest(projectId),
-        changeId: null,
-        objective: null,
-        status: null,
-      },
-    });
-  }
-
-  async createChange(
-    projectId: string,
-    objective: string,
-  ): Promise<ChangeRecord> {
-    return invoke("create_change", {
-      request: {
-        ...this.workspaceRequest(projectId),
-        changeId: null,
-        objective,
-        status: null,
-      },
-    });
-  }
-
-  async updateChange(
-    projectId: string,
-    changeId: string,
-    objective: string,
-    status: ChangeStatus,
-  ): Promise<ChangeRecord> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      changeId,
-      objective,
-      status,
-    };
-    try {
-      return await invoke("update_change", {
-        request,
-      });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
-  async updateChangeIfVersion(
-    projectId: string,
-    current: ChangeRecord,
-    objective: string,
-    status: ChangeStatus,
-  ): Promise<ChangeRecord> {
-    const latest = (await this.listChanges(projectId)).find(
-      (item) => item.id === current.id,
-    );
-    if (!latest || latest.updatedAt !== current.updatedAt) {
-      throw new AppServiceError(
-        "change_conflict",
-        "This Change was updated elsewhere. Reload it before editing.",
-        crypto.randomUUID(),
-        false,
-      );
-    }
-    return this.updateChange(projectId, current.id, objective, status);
-  }
-
-  async reopenChangeReview(
-    projectId: string,
-    changeId: string,
-    objective: string,
-  ): Promise<ChangeRecord> {
-    return invoke("reopen_change_review", {
-      request: {
-        ...this.workspaceRequest(projectId),
-        changeId,
-        objective,
-        status: null,
-      },
-    });
-  }
-
-  async getChangeReview(
-    projectId: string,
-    changeId: string,
-  ): Promise<ChangeReviewSnapshot> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      changeId,
-    };
-    try {
-      return await invoke<ChangeReviewSnapshot>("get_change_review", {
-        request,
-      });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
   async getWorkspaceReview(
     projectId: string,
     checkpointId?: string,
@@ -1424,44 +1253,6 @@ export class TauriAppService implements AppService {
     }
   }
 
-  async saveReviewCheckpoint(
-    projectId: string,
-    changeId: string,
-  ): Promise<ChangeReviewSnapshot> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      changeId,
-    };
-    try {
-      return await invoke<ChangeReviewSnapshot>("save_review_checkpoint", {
-        request,
-      });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
-  async addReviewComment(
-    projectId: string,
-    changeId: string,
-    filePath: string,
-    body: string,
-    lineNumber?: number,
-  ): Promise<ReviewComment> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      changeId,
-      filePath,
-      lineNumber: lineNumber ?? null,
-      body,
-    };
-    try {
-      return await invoke<ReviewComment>("add_review_comment", { request });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
   async toggleReviewCommentResolved(
     projectId: string,
     commentId: string,
@@ -1474,86 +1265,6 @@ export class TauriAppService implements AppService {
     };
     try {
       return await invoke<ReviewComment>("toggle_review_comment_resolved", {
-        request,
-      });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
-  async approveChangeReview(
-    projectId: string,
-    changeId: string,
-    expectedSourceDigest: string,
-    overrideReason?: string,
-  ): Promise<ChangeReviewSnapshot> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      changeId,
-      expectedSourceDigest,
-      overrideReason: overrideReason ?? null,
-    };
-    try {
-      return await invoke<ChangeReviewSnapshot>("approve_change_review", {
-        request,
-      });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
-  async requestChangeRevision(
-    projectId: string,
-    changeId: string,
-    note?: string,
-  ): Promise<ChangeReviewSnapshot> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      changeId,
-      note: note ?? null,
-    };
-    try {
-      return await invoke<ChangeReviewSnapshot>("request_change_revision", {
-        request,
-      });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
-  async prepareChangeIntegration(
-    projectId: string,
-    changeId: string,
-    selectedPaths: string[],
-    commitMessage: string,
-  ): Promise<IntegrationAttempt> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      changeId,
-      selectedPaths,
-      commitMessage,
-    };
-    try {
-      return await invoke<IntegrationAttempt>("prepare_change_integration", {
-        request,
-      });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
-  async executeChangeIntegration(
-    projectId: string,
-    changeId: string,
-    attemptId: string,
-  ): Promise<IntegrationAttempt> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      changeId,
-      attemptId,
-    };
-    try {
-      return await invoke<IntegrationAttempt>("execute_change_integration", {
         request,
       });
     } catch (error) {
@@ -2532,44 +2243,6 @@ export class TauriAppService implements AppService {
     }
   }
 
-  async saveContextPinnedLink(
-    projectId: string,
-    sourcePath: string,
-    targetPath: string,
-    relationKind: "calls" | "imports" | "tests" | "documents" | "depends_on",
-    note = "",
-  ): Promise<ContextPinnedLinkRecord> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      sourcePath,
-      targetPath,
-      relationKind,
-      note,
-    };
-    try {
-      return await invoke<ContextPinnedLinkRecord>("save_context_pinned_link", {
-        request,
-      });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
-  async deleteContextPinnedLink(
-    projectId: string,
-    linkId: string,
-  ): Promise<void> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      linkId,
-    };
-    try {
-      await invoke<void>("delete_context_pinned_link", { request });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
   async getRuntimeDiagnostics(): Promise<RuntimeDiagnostics> {
     const request = {
       schemaVersion: IPC_SCHEMA_VERSION,
@@ -2740,33 +2413,6 @@ export class TauriAppService implements AppService {
       return await invoke<CapabilitiesSnapshot>("import_external_skill", {
         request,
       });
-    } catch (error) {
-      throw normalizeError(error, request.operationId);
-    }
-  }
-
-  async recordCapabilityActivity(
-    projectId: string,
-    activity: {
-      sessionId?: string | null;
-      capabilityKind: string;
-      capabilityName: string;
-      sourceScope: string;
-      decision: string;
-      detail?: string;
-    },
-  ): Promise<void> {
-    const request = {
-      ...this.workspaceRequest(projectId),
-      sessionId: activity.sessionId ?? null,
-      capabilityKind: activity.capabilityKind,
-      capabilityName: activity.capabilityName,
-      sourceScope: activity.sourceScope,
-      decision: activity.decision,
-      detail: activity.detail ?? "",
-    };
-    try {
-      await invoke<void>("record_capability_activity", { request });
     } catch (error) {
       throw normalizeError(error, request.operationId);
     }

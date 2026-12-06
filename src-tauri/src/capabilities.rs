@@ -227,22 +227,6 @@ pub(crate) struct UpdateMcpServerRequest {
     url: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RecordCapabilityActivityRequest {
-    schema_version: u16,
-    operation_id: String,
-    project_id: String,
-    #[serde(default)]
-    session_id: Option<String>,
-    capability_kind: String,
-    capability_name: String,
-    source_scope: String,
-    decision: String,
-    #[serde(default)]
-    detail: String,
-}
-
 fn default_subagent_profiles() -> Vec<CapabilitySubagentSummary> {
     vec![
         CapabilitySubagentSummary {
@@ -1621,54 +1605,6 @@ pub(crate) async fn acknowledge_workspace_capabilities(
     })?;
 
     get_capabilities_snapshot(app, db, trusted, processes, request).await
-}
-
-#[tauri::command]
-pub(crate) async fn record_capability_activity(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, DomainDatabase>,
-    request: RecordCapabilityActivityRequest,
-) -> Result<(), IpcError> {
-    if request.schema_version != IPC_SCHEMA_VERSION
-        || !validate_operation_id(&request.operation_id)
-        || request.capability_name.trim().is_empty()
-    {
-        return Err(terminal_error(
-            "invalid_capability_activity",
-            "Invalid capability activity record.",
-            &request.operation_id,
-        ));
-    }
-    let root = fs::canonicalize(&request.project_id).map_err(|_| {
-        terminal_error(
-            "workspace_unavailable",
-            "The workspace is no longer available.",
-            &request.operation_id,
-        )
-    })?;
-    let pool = open_domain_database(&app, &db).await?;
-    sqlx::query(
-        "INSERT INTO capability_activity (id, project_id, session_id, capability_kind, capability_name, source_scope, decision, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(crypto_operation_id())
-    .bind(root.to_string_lossy().as_ref())
-    .bind(&request.session_id)
-    .bind(&request.capability_kind)
-    .bind(&request.capability_name)
-    .bind(&request.source_scope)
-    .bind(&request.decision)
-    .bind(request.detail.chars().take(400).collect::<String>())
-    .bind(now_ms())
-    .execute(&pool)
-    .await
-    .map_err(|_| {
-        terminal_error(
-            "capability_activity_write_failed",
-            "Capability activity could not be saved.",
-            &request.operation_id,
-        )
-    })?;
-    Ok(())
 }
 
 const MAX_SKILL_BYTES: usize = 256 * 1024;

@@ -260,7 +260,6 @@ function WorkspaceTools({
   onGitStatusChange,
   executions,
   projectRecipes,
-  verifyChangeId,
   savingFiles,
   syncVersion,
   onSaveDocuments,
@@ -270,7 +269,7 @@ function WorkspaceTools({
   onOpenFile,
   onJumpToLocation,
   onInvestigateInRook,
-  onContinueAsChange,
+  onOpenInReview,
   browserPreview,
 }: {
   service: AppService;
@@ -289,7 +288,6 @@ function WorkspaceTools({
   onGitStatusChange: (status: GitStatus) => void;
   executions: ExecutionRecord[];
   projectRecipes: ProjectRecipeSummary[];
-  verifyChangeId?: string;
   savingFiles: boolean;
   syncVersion: number;
   onSaveDocuments: (documents: EditorDocument[]) => Promise<boolean>;
@@ -307,10 +305,7 @@ function WorkspaceTools({
     column?: number,
   ) => void;
   onInvestigateInRook: (chip: RookContextChip, mode?: RookMode) => void;
-  onContinueAsChange?: (
-    objective: string,
-    selectedPaths: string[],
-  ) => Promise<void>;
+  onOpenInReview?: (selectedPaths: string[]) => void;
   browserPreview: boolean;
 }) {
   const verifySummary = summarizeVerification(executions);
@@ -478,11 +473,7 @@ function WorkspaceTools({
               syncVersion={syncVersion}
               onStatus={onGitStatusChange}
               onOpenFile={onOpenFile}
-              onOpenInReview={
-                onContinueAsChange
-                  ? (paths) => void onContinueAsChange("", paths)
-                  : undefined
-              }
+              onOpenInReview={onOpenInReview}
             />
           )}
         </div>
@@ -496,7 +487,6 @@ function WorkspaceTools({
             documents={documents}
             executions={executions}
             projectRecipes={projectRecipes}
-            verifyChangeId={verifyChangeId}
             workspaceTrusted={workspaceTrusted}
             savingFiles={savingFiles}
             browserPreview={browserPreview}
@@ -731,7 +721,6 @@ export function WorkspaceScreen({
   onEditorGitStatusChange,
   onJumpToLocation,
   onAttachContextChipToRook,
-  onPromoteEditsToChange,
   onOpenWorkspaceReview,
   workspaceTrusted,
   onTrustWorkspace,
@@ -744,7 +733,6 @@ export function WorkspaceScreen({
   onCloseDocument,
   executions,
   projectRecipes,
-  verifyChangeId,
   onRunCheck,
   onRunProjectRecipe,
   onPruneExecutions,
@@ -832,10 +820,6 @@ export function WorkspaceScreen({
     recordReturnAnchor?: boolean,
   ) => void;
   onAttachContextChipToRook: (chip: RookContextChip, mode?: RookMode) => void;
-  onPromoteEditsToChange: (
-    objective: string,
-    selectedPaths: string[],
-  ) => Promise<void>;
   onOpenWorkspaceReview: (
     selectedPaths?: string[],
     baseline?: ReviewDiffBaseline,
@@ -851,7 +835,6 @@ export function WorkspaceScreen({
   onCloseDocument: (document: EditorDocument, groupId?: string) => void;
   executions: ExecutionRecord[];
   projectRecipes: ProjectRecipeSummary[];
-  verifyChangeId: string;
   onRunCheck: (
     program: string,
     args: string[],
@@ -2048,7 +2031,6 @@ export function WorkspaceScreen({
                 (item) => item.projectId === activeProject.id,
               )}
               projectRecipes={projectRecipes}
-              verifyChangeId={verifyChangeId}
               savingFiles={savingFiles}
               syncVersion={workspaceSyncVersion}
               onSaveDocuments={onSaveDocuments}
@@ -2060,7 +2042,7 @@ export function WorkspaceScreen({
                 onJumpToLocation(relativePath, line, column)
               }
               onInvestigateInRook={onAttachContextChipToRook}
-              onContinueAsChange={onPromoteEditsToChange}
+              onOpenInReview={(paths) => onOpenWorkspaceReview(paths, "head")}
               browserPreview={browserPreview}
             />
           </>

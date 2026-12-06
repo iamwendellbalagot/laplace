@@ -4,7 +4,6 @@
 node_modules/
 dist/
 pnpm-lock.yaml
-plan/
 src-tauri/
 status.md
 agents.md

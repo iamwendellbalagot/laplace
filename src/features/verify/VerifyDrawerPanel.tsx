@@ -58,7 +58,6 @@ export function VerifyDrawerPanel({
   documents,
   executions,
   projectRecipes,
-  verifyChangeId,
   workspaceTrusted,
   savingFiles,
   browserPreview,
@@ -75,7 +74,6 @@ export function VerifyDrawerPanel({
   documents: EditorDocument[];
   executions: ExecutionRecord[];
   projectRecipes: ProjectRecipeSummary[];
-  verifyChangeId?: string;
   workspaceTrusted: boolean;
   savingFiles: boolean;
   browserPreview: boolean;
@@ -224,7 +222,6 @@ export function VerifyDrawerPanel({
                       onRunCheck(
                         program,
                         argsText.trim().split(/\s+/).filter(Boolean),
-                        verifyChangeId || undefined,
                       ),
                     )
                   }
@@ -249,11 +246,7 @@ export function VerifyDrawerPanel({
                   onClick={() =>
                     void executeWithOptionalSave(
                       dirtyDocuments.length > 0,
-                      () =>
-                        onRunProjectRecipe(
-                          recipe.name,
-                          verifyChangeId || undefined,
-                        ),
+                      () => onRunProjectRecipe(recipe.name),
                     )
                   }
                 >
@@ -327,11 +320,7 @@ export function VerifyDrawerPanel({
           onSubmit={(event) => {
             event.preventDefault();
             void executeWithOptionalSave(false, () =>
-              onRunCheck(
-                program,
-                argsText.trim().split(/\s+/).filter(Boolean),
-                verifyChangeId || undefined,
-              ),
+              onRunCheck(program, argsText.trim().split(/\s+/).filter(Boolean)),
             );
           }}
         >
@@ -383,7 +372,6 @@ export function VerifyDrawerPanel({
           service={service}
           projectId={activeProject.id}
           checks={checks}
-          changeId={verifyChangeId || undefined}
           requestedCandidateId={compareCandidateId}
           onJumpToExecution={(executionId) => {
             setHighlightedExecutionId(executionId);
