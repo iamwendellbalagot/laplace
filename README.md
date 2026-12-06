@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>A code editor built with an LLM at its core — write faster, isolate risky changes, and verify before you merge.</strong>
+  <strong>A code editor with an LLM at its core — built for engineers who still care about the code.</strong>
 </p>
 
 <p align="center">
@@ -18,9 +18,9 @@
 
 ---
 
-Most editors bolt AI onto the side of an existing IDE. Terminal agents do the opposite — they edit your files fast, then dump you back into another tool to figure out what actually broke or changed.
+Laplace is built for engineers who still care about the code they ship.
 
-Laplace puts the editor, the agent, and the verification loop in one native desktop app:
+A lot of AI tools either hide the codebase behind a chat box or sprint through edits in a terminal and leave you cleaning up the diff afterward. Laplace keeps the editor, the agent, and the checks in the same loop:
 
 - **Built around the LLM, not taped onto it.** Full Monaco editing, integrated terminal, git branch tools, and codebase search working alongside an embedded [Rook](https://github.com/iamwendellbalagot/rook) agent runtime.
 - **Try changes without wrecking your tree.** Let the agent work directly in your repo or spin up an isolated git worktree, then review diffs side-by-side before accepting anything.
