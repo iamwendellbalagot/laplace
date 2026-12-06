@@ -46,7 +46,8 @@ export function RookPermissionCard({
       : (["once", "session", "always", "deny"] as const);
   const choiceLabel = (choice: RookPermissionChoice): string => {
     if (choice === "deny") return "Deny";
-    if (choice === "once") return isDestructive ? "Allow destructive action once" : "Allow once";
+    if (choice === "once")
+      return isDestructive ? "Allow destructive action once" : "Allow once";
     if (choice === "session") return "Allow for session";
     return "Always for project";
   };
@@ -58,8 +59,12 @@ export function RookPermissionCard({
     >
       {isDestructive && (
         <div className="permission-card-alert-strip">
-          <span className="permission-card-alert-badge">[DESTRUCTIVE ACTION // CONFIRM]</span>
-          <span>This action can irreversibly overwrite, delete, or reset files.</span>
+          <span className="permission-card-alert-badge">
+            [DESTRUCTIVE ACTION // CONFIRM]
+          </span>
+          <span>
+            This action can irreversibly overwrite, delete, or reset files.
+          </span>
         </div>
       )}
       <div className="permission-card-header">

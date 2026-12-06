@@ -1,9 +1,9 @@
 .git/
 .rook/
+.ruff_cache/
 node_modules/
 dist/
-experiments/
-laplace-html-mockup/
+pnpm-lock.yaml
 plan/
 src-tauri/
 status.md

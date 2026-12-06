@@ -74,7 +74,11 @@ function RookToolRow({
 }) {
   const [open, setOpen] = useState(false);
   const docked = variant === "docked";
-  const jumpPath = extractToolJumpPath(tool.name, tool.summary ?? "", projectPath);
+  const jumpPath = extractToolJumpPath(
+    tool.name,
+    tool.summary ?? "",
+    projectPath,
+  );
   const icon =
     tool.status === "running"
       ? "◌"

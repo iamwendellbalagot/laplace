@@ -1206,13 +1206,12 @@ async fn get_rook_auto_approve(
         return Ok(false);
     };
     let pool = open_domain_database(&app, &db).await?;
-    let auto_approve: Option<i64> = sqlx::query_scalar(
-        "SELECT rook_auto_approve FROM trusted_workspaces WHERE project_id = ?",
-    )
-    .bind(canonical.to_string_lossy().as_ref())
-    .fetch_optional(&pool)
-    .await
-    .unwrap_or(None);
+    let auto_approve: Option<i64> =
+        sqlx::query_scalar("SELECT rook_auto_approve FROM trusted_workspaces WHERE project_id = ?")
+            .bind(canonical.to_string_lossy().as_ref())
+            .fetch_optional(&pool)
+            .await
+            .unwrap_or(None);
     Ok(auto_approve.unwrap_or(0) == 1)
 }
 
@@ -1255,19 +1254,18 @@ async fn set_rook_auto_approve(
         ));
     }
     let pool = open_domain_database(&app, &db).await?;
-    let row: Option<String> = sqlx::query_scalar(
-        "SELECT project_id FROM trusted_workspaces WHERE project_id = ?",
-    )
-    .bind(canonical.to_string_lossy().as_ref())
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| {
-        terminal_error(
-            "trust_read_failed",
-            "Workspace trust check failed.",
-            &request.operation_id,
-        )
-    })?;
+    let row: Option<String> =
+        sqlx::query_scalar("SELECT project_id FROM trusted_workspaces WHERE project_id = ?")
+            .bind(canonical.to_string_lossy().as_ref())
+            .fetch_optional(&pool)
+            .await
+            .map_err(|_| {
+                terminal_error(
+                    "trust_read_failed",
+                    "Workspace trust check failed.",
+                    &request.operation_id,
+                )
+            })?;
     if row.is_none() {
         return Err(terminal_error(
             "workspace_not_trusted",

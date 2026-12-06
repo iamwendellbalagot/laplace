@@ -1078,7 +1078,10 @@ pub(crate) async fn start_rook_session(
                                 if prompt_kind != Some(true) {
                                     active_run_events.store(false, Ordering::SeqCst);
                                     if mode == RookMode::Build {
-                                        write_dev_rook_build_hmr_guard(&event_workspace_path, false);
+                                        write_dev_rook_build_hmr_guard(
+                                            &event_workspace_path,
+                                            false,
+                                        );
                                     }
                                 }
                                 if prompt_kind == Some(false) {

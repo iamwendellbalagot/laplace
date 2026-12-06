@@ -247,7 +247,8 @@ fn default_subagent_profiles() -> Vec<CapabilitySubagentSummary> {
     vec![
         CapabilitySubagentSummary {
             name: "explorer".to_owned(),
-            description: "Fast read-only repository discovery for files, symbols, and call sites.".to_owned(),
+            description: "Fast read-only repository discovery for files, symbols, and call sites."
+                .to_owned(),
             source: "builtin".to_owned(),
             tools: vec![
                 "read".to_owned(),
@@ -261,7 +262,9 @@ fn default_subagent_profiles() -> Vec<CapabilitySubagentSummary> {
         },
         CapabilitySubagentSummary {
             name: "reviewer".to_owned(),
-            description: "Independent read-only review for bugs, regressions, and contract mismatches.".to_owned(),
+            description:
+                "Independent read-only review for bugs, regressions, and contract mismatches."
+                    .to_owned(),
             source: "builtin".to_owned(),
             tools: vec![
                 "read".to_owned(),
@@ -272,7 +275,9 @@ fn default_subagent_profiles() -> Vec<CapabilitySubagentSummary> {
         },
         CapabilitySubagentSummary {
             name: "verifier".to_owned(),
-            description: "Read-only test & verification planner identifying relevant suites and gaps.".to_owned(),
+            description:
+                "Read-only test & verification planner identifying relevant suites and gaps."
+                    .to_owned(),
             source: "builtin".to_owned(),
             tools: vec![
                 "read".to_owned(),

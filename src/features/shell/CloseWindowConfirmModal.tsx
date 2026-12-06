@@ -109,7 +109,10 @@ export function CloseWindowConfirmModal({
               >
                 {dirtyPaths.map((filePath) => (
                   <li key={filePath} title={filePath}>
-                    <span className="window-close-file-dot" aria-hidden="true" />
+                    <span
+                      className="window-close-file-dot"
+                      aria-hidden="true"
+                    />
                     <span>{filePath}</span>
                   </li>
                 ))}

@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Initial production/packaging cleanup on Laplace (`src-tauri/tauri.bundle.conf.json`, `.gitignore`, `.prettierignore`, `package.json`, `pnpm-lock.yaml`, `src/features/rook/*`, `src/features/shell/CloseWindowConfirmModal.tsx`, `src-tauri/src/{capabilities,lib,rook_service}.rs`):
+  - Fixed `src-tauri/tauri.bundle.conf.json` `bundle.resources` so release bundles retain `security/rules.yaml` and place `resources/rook-runtime` directly at `$RESOURCE/rook-runtime` (matching `rook_runtime.rs` and `security.rs`).
+  - Removed `experiments/` (including ~803 MB of feasibility probe `node_modules`/`dist`/`target`), `laplace-html-mockup/`, `.ruff_cache/`, `.DS_Store` artifacts, unused `@fontsource/ibm-plex-sans`, and `public/licenses/ibm-plex-sans-OFL.txt`.
+  - Updated `.gitignore` / `.prettierignore` and ran Prettier + `cargo fmt` to clear CI formatting failures.
+  - Verified: `pnpm lint`, `pnpm typecheck`, `pnpm build`, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked --lib rook_runtime_tests` (1 passed), and `git diff --check`.
+
 - Completed: Always confirm before closing a workspace window (`Ctrl+B X`, Command Palette window close, or Window Switcher close) even when no files are dirty (`src/App.tsx`, `src/features/shell/CloseWindowConfirmModal.tsx`, `src/features/shell/CloseWindowConfirmModal.test.tsx`):
   - Clean windows show `WIN // CLOSE WORKSPACE` with the project path pill and `Cancel` / `Close window` actions; dirty windows keep `SYS-WARN // UNSAVED BUFFERS` with `Discard` / `Keep changes`.
   - Verified (`npx tsc --noEmit`, `npx vite build`, `npx vitest run src/features/shell/` — 5 files / 12 passed, `git diff --check`).

@@ -18,14 +18,12 @@ describe("RookAutoApproveModal", () => {
 
   it("opens as a native anime-modal dialog and wires Confirm / Cancel", () => {
     render(
-      <RookAutoApproveModal
-        open
-        onCancel={onCancel}
-        onConfirm={onConfirm}
-      />,
+      <RookAutoApproveModal open onCancel={onCancel} onConfirm={onConfirm} />,
     );
 
-    const dialog = document.querySelector("dialog.anime-modal.rook-auto-approve-dialog");
+    const dialog = document.querySelector(
+      "dialog.anime-modal.rook-auto-approve-dialog",
+    );
     expect(dialog).not.toBeNull();
     expect(dialog?.hasAttribute("open")).toBe(true);
     expect(screen.getByText("ROOK-BUILD // SAFETY PROTOCOL")).toBeTruthy();
@@ -33,7 +31,9 @@ describe("RookAutoApproveModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Enable Auto-Approve" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Enable Auto-Approve" }),
+    );
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
@@ -48,12 +48,16 @@ describe("RookAutoApproveModal", () => {
       />,
     );
 
-    expect(screen.getByRole("alert").textContent).toBe("Failed to persist setting");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Failed to persist setting",
+    );
     const dialog = document.querySelector("dialog.rook-auto-approve-dialog")!;
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
     expect(onCancel).not.toHaveBeenCalled();
 
-    const confirmBtn = screen.getByRole("button", { name: "Enabling…" }) as HTMLButtonElement;
+    const confirmBtn = screen.getByRole("button", {
+      name: "Enabling…",
+    }) as HTMLButtonElement;
     expect(confirmBtn.disabled).toBe(true);
   });
 });

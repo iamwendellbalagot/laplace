@@ -2,7 +2,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "resources": ["resources/rook-runtime/**/*"],
+    "resources": {
+      "resources/security/rules.yaml": "security/rules.yaml",
+      "resources/rook-runtime": "rook-runtime"
+    },
     "category": "DeveloperTool",
     "shortDescription": "A local-first desktop workspace for software changes",
     "icon": [
