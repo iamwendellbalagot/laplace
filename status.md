@@ -1,5 +1,9 @@
 # Status
 
+- Completed: Always confirm before closing a workspace window (`Ctrl+B X`, Command Palette window close, or Window Switcher close) even when no files are dirty (`src/App.tsx`, `src/features/shell/CloseWindowConfirmModal.tsx`, `src/features/shell/CloseWindowConfirmModal.test.tsx`):
+  - Clean windows show `WIN // CLOSE WORKSPACE` with the project path pill and `Cancel` / `Close window` actions; dirty windows keep `SYS-WARN // UNSAVED BUFFERS` with `Discard` / `Keep changes`.
+  - Verified (`npx tsc --noEmit`, `npx vite build`, `npx vitest run src/features/shell/` — 5 files / 12 passed, `git diff --check`).
+
 - Completed: Replaced the unstyled Radix Portal `rook-auto-approve-modal` with native `<dialog className="anime-modal close-window-modal rook-auto-approve-dialog">` via `RookAutoApproveModal` (`src/features/rook/RookAutoApproveModal.tsx`, `src/features/rook/RookPanel.tsx`, `src/styles.css`, `src/features/rook/RookAutoApproveModal.test.tsx`), bringing it inside `.app-shell` theme token scope with corner reticles, amber `ROOK-BUILD // SAFETY PROTOCOL` beacon/header, styled safety-floor callout, chamfered CTA, pending/error state, and full Dark & Light theme support (`npx tsc --noEmit`, `npx vite build`, `npx vitest run src/features/rook/` — 3 files / 18 passed).
 
 - Completed: Hardened `../rook` native runtime (`src/runtime/`) with `/skill-name` command expansion, `systemPromptOptions.skills` wiring, bounded parallel read-only tool batching (concurrency 6, preserving `toolResult` order), TypeBox argument validation before `tool.execute`, proactive 85% threshold compaction, and `cacheRetention: "short"` forwarding (`npm run typecheck`, `npm run build`, `npm run test:harness` — 15 files / 92 passed, `runtime-hardening.test.ts` & `fs-tools.test.ts` & `bash-tool.test.ts` — 21 passed, 1 skipped).

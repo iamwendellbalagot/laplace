@@ -1056,17 +1056,17 @@ export function App({ service, browserPreview = false }: AppProps) {
   function requestCloseWindow(windowId?: string | null) {
     const targetId = windowId ?? useWorkspaceStore.getState().activeWindowId;
     if (!targetId) return;
-    const dirty = getWindowDirtyDocuments(
-      useWorkspaceStore.getState().documents,
-      targetId,
-    );
-    if (dirty.length === 0) {
-      finalizeCloseWindow(targetId, false);
-      return;
-    }
     setWindowSwitcherOpen(false);
     setCloseWindowError(undefined);
     setPendingCloseWindowId(targetId);
+  }
+
+  function confirmCloseCleanWindow() {
+    if (!pendingCloseWindowId) return;
+    const targetId = pendingCloseWindowId;
+    setPendingCloseWindowId(null);
+    setCloseWindowError(undefined);
+    finalizeCloseWindow(targetId, false);
   }
 
   async function confirmKeepAndCloseWindow() {
@@ -4870,6 +4870,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       <CloseWindowConfirmModal
         open={Boolean(pendingCloseWindowId && pendingCloseWindow)}
         projectName={pendingCloseWindow?.project.name ?? "workspace"}
+        projectPath={pendingCloseWindow?.project.path}
         dirtyPaths={pendingCloseDirtyPaths}
         saving={savingFiles}
         error={closeWindowError}
@@ -4877,6 +4878,7 @@ export function App({ service, browserPreview = false }: AppProps) {
           setPendingCloseWindowId(null);
           setCloseWindowError(undefined);
         }}
+        onConfirmClose={confirmCloseCleanWindow}
         onKeepChanges={() => void confirmKeepAndCloseWindow()}
         onDiscard={confirmDiscardAndCloseWindow}
       />
