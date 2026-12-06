@@ -7,6 +7,7 @@ import {
   changesetFromGitDiff,
   changesetFromHunks,
   changesetFromWorktreeSnapshot,
+  collectHunkChangeset,
   formatExecutionChecksSummary,
   formatReceiptChecksSummary,
   parseCodeReviewResponse,
@@ -228,5 +229,106 @@ describe("changeset packing", () => {
         true,
       ),
     ).toBe(false);
+  });
+
+  it("extracts the final JSON verdict after earlier multi-turn braces or fenced snippets", () => {
+    const noisy = [
+      "Checking callers { old: true } first:",
+      "```ts\nconst snippet = { nested: [1, 2] };\n```",
+      "Here is the final review:",
+      "```json",
+      JSON.stringify({
+        verdict: "good_to_go",
+        summary: "Handles trailing `, }` cleanly.",
+        defects: [],
+      }),
+      "```",
+    ].join("\n");
+
+    const parts = parseCodeReviewResponse(noisy);
+    expect(parts.verdict).toBe("good_to_go");
+    expect(parts.summary).toBe("Handles trailing `, }` cleanly.");
+  });
+
+  it("truncates an oversize single-file diff instead of returning empty changeset", () => {
+    const hugeOnly = `diff --git a/src/huge.ts b/src/huge.ts\n+++ b/src/huge.ts\n+${"a".repeat(60_000)}`;
+    const changeset = changesetFromGitDiff(hugeOnly);
+    expect(changeset.fileCount).toBe(1);
+    expect(changeset.omittedPaths).toEqual([]);
+    expect(changeset.text).toContain("=== FILE src/huge.ts ===");
+    expect(changeset.text).toContain("diff truncated at 48000 chars");
+  });
+
+  it("uses destination path b/ for renames, includes hunk context, and tags check freshness", async () => {
+    const renamed = changesetFromGitDiff(
+      [
+        "diff --git a/src/old-name.ts b/src/new-name.ts",
+        "rename from src/old-name.ts",
+        "rename to src/new-name.ts",
+        "--- a/src/old-name.ts",
+        "+++ b/src/new-name.ts",
+        "@@ -1 +1 @@",
+        "-old",
+        "+new",
+      ].join("\n"),
+    );
+    expect(renamed.text).toContain("=== FILE src/new-name.ts ===");
+    expect(renamed.text).not.toContain("=== FILE src/old-name.ts ===");
+
+    const collected = await collectHunkChangeset(
+      ["src/ctx.ts"],
+      async () => ({
+        path: "src/ctx.ts",
+        status: "M",
+        kind: "text",
+        original: "l1\nl2\nl3\nold4\nl5\nl6\n",
+        modified: "l1\nl2\nl3\nnew4\nl5\nl6\n",
+      }),
+      "digestnew1",
+    );
+    expect(collected.sourceDigest).toBe("digestnew1");
+    expect(collected.text).toContain("  2: l2");
+    expect(collected.text).toContain("  3: l3");
+    expect(collected.text).toContain("+ 4: new4");
+    expect(collected.text).toContain("  5: l5");
+
+    const checkSummary = formatExecutionChecksSummary(
+      [
+        {
+          id: "old",
+          projectId: "/repo",
+          changeId: null,
+          program: "pnpm",
+          args: ["test"],
+          sourceDigest: "digestold0",
+          files: [],
+          status: "failed",
+          exitCode: 1,
+          output: "old failure",
+          startedAt: 10,
+          finishedAt: 11,
+        },
+        {
+          id: "new",
+          projectId: "/repo",
+          changeId: null,
+          program: "pnpm",
+          args: ["test"],
+          sourceDigest: "digestnew1",
+          files: [],
+          status: "passed",
+          exitCode: 0,
+          output: "",
+          startedAt: 50,
+          finishedAt: 51,
+        },
+      ],
+      "digestnew1",
+    );
+    expect(checkSummary).toContain("Current workspace digest: digestne");
+    expect(checkSummary).toContain(
+      "pnpm test: passed exit=0 digest=digestne [FRESH]",
+    );
+    expect(checkSummary).not.toContain("old failure");
   });
 });

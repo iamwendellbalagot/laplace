@@ -45,7 +45,7 @@ import {
 import { ReviewCommitTimeline } from "./ReviewCommitTimeline";
 import { CodeReviewDialog } from "./CodeReviewDialog";
 import { codeReviewKey, useCodeReviewStore } from "./code-review-runner";
-import { changesetFromHunks } from "./code-review";
+import { collectHunkChangeset } from "./code-review";
 import { PullRequestComposer } from "./PullRequestComposer";
 import { BranchControl } from "./BranchControl";
 import {
@@ -833,12 +833,28 @@ export function WorkspaceReviewScreen({
   ]);
 
   const collectReviewChangeset = useCallback(async () => {
-    const files: Array<{ path: string; hunks: DiffHunk[] }> = [];
-    for (const file of rawVisibleFiles) {
-      files.push({ path: file.path, hunks: await loadHunksForFile(file.path) });
-    }
-    return changesetFromHunks(files);
-  }, [loadHunksForFile, rawVisibleFiles]);
+    return collectHunkChangeset(
+      rawVisibleFiles.map((file) => file.path),
+      (filePath) =>
+        isArchiveMode && compareRange
+          ? service.readGitFileDiffPair(project.id, filePath, {
+              baseRef: compareRange.baseRef,
+              headRef: compareRange.headRef,
+            })
+          : service.readGitFileDiffPair(project.id, filePath, {
+              baseline: workingBaseline,
+            }),
+      isArchiveMode ? undefined : snapshot?.sourceDigest,
+    );
+  }, [
+    compareRange,
+    isArchiveMode,
+    project.id,
+    rawVisibleFiles,
+    service,
+    snapshot?.sourceDigest,
+    workingBaseline,
+  ]);
 
   const openReviewDefect = useCallback(
     (filePath: string, line: number | null) => {

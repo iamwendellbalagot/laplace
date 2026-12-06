@@ -236,12 +236,18 @@ export async function runCodeReview(options: {
   try {
     const rawChangeset = await collect();
     if (!isCurrent()) return null;
-    if (rawChangeset.fileCount === 0) {
+    if (
+      rawChangeset.fileCount === 0 &&
+      rawChangeset.omittedPaths.length === 0
+    ) {
       throw new Error("No text changes to review in this scope.");
     }
+    const workspaceDigest = rawChangeset.sourceDigest;
     const checkSections = [
       rawChangeset.checksSummary,
-      executions ? formatExecutionChecksSummary(executions) : undefined,
+      executions
+        ? formatExecutionChecksSummary(executions, workspaceDigest)
+        : undefined,
       formatReceiptChecksSummary(receipt),
     ].filter((section): section is string => Boolean(section));
     const checksSummary = checkSections.length
@@ -329,8 +335,12 @@ export async function runCodeReview(options: {
       progress: snapshotProgress(progress),
     });
 
-    const reply = await new Promise<string>((resolve, reject) => {
+    const { fullReply, lastTurnReply } = await new Promise<{
+      fullReply: string;
+      lastTurnReply: string;
+    }>((resolve, reject) => {
       let buffer = "";
+      let lastTurnReply = "";
       let activeTextStart = 0;
       let streamError: string | undefined;
       let done = false;
@@ -363,7 +373,9 @@ export async function runCodeReview(options: {
       };
       const settleRun = () =>
         finish(() =>
-          streamError ? reject(new Error(streamError)) : resolve(buffer),
+          streamError
+            ? reject(new Error(streamError))
+            : resolve({ fullReply: buffer, lastTurnReply }),
         );
       const timer = window.setTimeout(
         () =>
@@ -416,6 +428,7 @@ export async function runCodeReview(options: {
         if (method === "session/update" && agentEvent) {
           if (agentEvent.type === "model_request_started") {
             activeTextStart = buffer.length;
+            lastTurnReply = "";
             progress.turns += 1;
             progress.phase = "thinking";
             progress.phaseLabel =
@@ -588,7 +601,8 @@ export async function runCodeReview(options: {
               buffer.length === activeTextStart
                 ? joinRookTurnText(buffer, agentEvent.text)
                 : buffer + agentEvent.text;
-            recordDrafting(Math.max(0, buffer.length - activeTextStart), now);
+            lastTurnReply += agentEvent.text;
+            recordDrafting(lastTurnReply.length, now);
           } else if (
             agentEvent.type === "message_complete" &&
             typeof agentEvent.text === "string"
@@ -597,6 +611,7 @@ export async function runCodeReview(options: {
               buffer.slice(0, activeTextStart),
               agentEvent.text,
             );
+            lastTurnReply = agentEvent.text;
             recordDrafting(agentEvent.text.length, now, true);
           } else if (
             agentEvent.type === "error" &&
@@ -613,12 +628,14 @@ export async function runCodeReview(options: {
           typeof params?.delta === "string"
         ) {
           buffer += params.delta;
-          recordDrafting(buffer.length, now);
+          lastTurnReply += params.delta;
+          recordDrafting(lastTurnReply.length, now);
         } else if (
           method === "session/message_end" &&
           typeof params?.text === "string"
         ) {
           buffer = params.text;
+          lastTurnReply = params.text;
           recordDrafting(params.text.length, now, true);
         } else if (method === "session/run_settled") {
           settleRun();
@@ -650,7 +667,16 @@ export async function runCodeReview(options: {
       "VERIFYING VERDICT",
       "Validating structured verdict, defects, and evidence…",
     );
-    const parts = parseCodeReviewResponse(reply);
+    const parts = (() => {
+      if (lastTurnReply.trim()) {
+        try {
+          return parseCodeReviewResponse(lastTurnReply);
+        } catch {
+          // Fall back to full transcript buffer if the final JSON spanned turns.
+        }
+      }
+      return parseCodeReviewResponse(fullReply);
+    })();
     const result: CodeReviewResult = {
       ...parts,
       modelName: model?.name ?? null,

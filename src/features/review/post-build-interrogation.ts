@@ -1,6 +1,5 @@
 import type { AppService } from "../../services/app-service";
 import type {
-  GitDiffPair,
   RookTaskReceiptSummary,
   WorktreeRecord,
 } from "../../services/contracts";
@@ -14,8 +13,8 @@ import { useWorkspaceStore } from "../../state/workspace-store";
 import {
   buildFixDefectsPrompt,
   changesetFromGitDiff,
-  changesetFromHunks,
   changesetFromWorktreeSnapshot,
+  collectHunkChangeset,
   shouldTriggerAutoFix,
   type CodeReviewChangeset,
 } from "./code-review";
@@ -24,7 +23,6 @@ import {
   runCodeReview,
   useCodeReviewStore,
 } from "./code-review-runner";
-import { computeDiffHunks, type DiffHunk } from "./diff-hunks";
 import { computeCommitCompareRefs } from "./review-domain";
 
 const MAX_DIRECT_INTERROGATE_FILES = 60;
@@ -47,27 +45,6 @@ export class NoChangesInterrogationError extends Error {
     super(message);
     this.name = "NoChangesInterrogationError";
   }
-}
-
-async function collectHunkChangesetForPaths(
-  paths: readonly string[],
-  loadPair: (filePath: string) => Promise<GitDiffPair>,
-): Promise<CodeReviewChangeset> {
-  const fileHunks: Array<{ path: string; hunks: DiffHunk[] }> = [];
-  for (const filePath of paths.slice(0, MAX_DIRECT_INTERROGATE_FILES)) {
-    try {
-      const pair = await loadPair(filePath);
-      if (pair.kind === "text") {
-        fileHunks.push({
-          path: filePath,
-          hunks: computeDiffHunks(pair.original ?? "", pair.modified ?? ""),
-        });
-      }
-    } catch {
-      // Skip deleted/unreadable paths cleanly; the reviewer can inspect via tools.
-    }
-  }
-  return changesetFromHunks(fileHunks);
 }
 
 export async function resolveInterrogationTarget(options: {
@@ -126,10 +103,11 @@ export async function resolveInterrogationTarget(options: {
             : changedPaths,
       ),
     );
-    const changeset = await collectHunkChangesetForPaths(
-      candidatePaths,
+    const changeset = await collectHunkChangeset(
+      candidatePaths.slice(0, MAX_DIRECT_INTERROGATE_FILES),
       (filePath) =>
         service.readGitFileDiffPair(projectId, filePath, { baseline }),
+      review.sourceDigest,
     );
     if (changeset.fileCount > 0) {
       return {
@@ -173,8 +151,8 @@ async function collectCommitTarget(
     range.baseRef,
     range.headRef,
   );
-  const changeset = await collectHunkChangesetForPaths(
-    diffFiles.map((file) => file.path),
+  const changeset = await collectHunkChangeset(
+    diffFiles.slice(0, MAX_DIRECT_INTERROGATE_FILES).map((file) => file.path),
     (filePath) =>
       service.readGitFileDiffPair(projectId, filePath, {
         baseRef: range.baseRef,

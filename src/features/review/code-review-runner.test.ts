@@ -293,4 +293,54 @@ describe("runCodeReview live progress telemetry", () => {
     });
     expect(service.stopRookAsk).toHaveBeenCalled();
   });
+
+  it("parses final turn verdict even when earlier turns emitted braces or code snippets", async () => {
+    const { service } = createReviewService((emit) => {
+      emit({
+        method: "session/update",
+        params: { event: { type: "model_request_started" } },
+      });
+      emit({
+        method: "session/update",
+        params: {
+          event: {
+            type: "message_complete",
+            text: "Inspecting {foo} first:\n```ts\nconst x = { a: 1 };\n```",
+          },
+        },
+      });
+      emit({
+        method: "session/update",
+        params: { event: { type: "model_request_started" } },
+      });
+      emit({
+        method: "session/update",
+        params: {
+          event: {
+            type: "message_complete",
+            text: '{"verdict":"good_to_go","summary":"Verified clean.","reasoning":[],"verified":[],"gaps":[],"defects":[]}',
+          },
+        },
+      });
+      emit({
+        method: "session/update",
+        params: { event: { type: "run_settled", aborted: false } },
+      });
+    });
+
+    const result = await runCodeReview({
+      service,
+      projectId: "proj-1",
+      scopeKey: "delta:working:head",
+      label: "Working tree",
+      collect: async () => ({
+        text: "diff --git a/src/a.ts b/src/a.ts\n+1\n",
+        fileCount: 0,
+        omittedPaths: ["src/big.ts"],
+      }),
+    });
+
+    expect(result?.verdict).toBe("good_to_go");
+    expect(result?.summary).toBe("Verified clean.");
+  });
 });

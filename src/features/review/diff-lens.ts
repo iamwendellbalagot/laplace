@@ -162,19 +162,94 @@ export function buildDiffLensPrompt(options: {
   return { prompt, truncated, includedHunks: sections.length };
 }
 
+function parseableJsonCandidate(candidate: string): string | null {
+  const trimmed = candidate.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  for (const variant of [trimmed, trimmed.replace(/,\s*([}\]])/g, "$1")]) {
+    try {
+      const value = JSON.parse(variant) as unknown;
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value)
+      ) {
+        return variant;
+      }
+    } catch {
+      // Keep scanning remaining candidates.
+    }
+  }
+  return null;
+}
+
+function findLastJsonObject(input: string): string | null {
+  const candidates: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}" && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        candidates.push(input.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const valid = parseableJsonCandidate(candidates[i]);
+    if (valid) return valid;
+  }
+  return null;
+}
+
 export function cleanJsonCandidate(raw: string): string {
-  let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) {
-    text = fenced[1].trim();
+  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const direct = parseableJsonCandidate(stripped);
+  if (direct) return direct;
+
+  const fences = Array.from(
+    stripped.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi),
+  );
+  for (let i = fences.length - 1; i >= 0; i--) {
+    const inner = fences[i]?.[1]?.trim();
+    if (!inner) continue;
+    const fromFence =
+      parseableJsonCandidate(inner) ?? findLastJsonObject(inner);
+    if (fromFence) return fromFence;
   }
-  const firstBrace = text.indexOf("{");
-  const lastBrace = text.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    text = text.slice(firstBrace, lastBrace + 1);
-  }
-  text = text.replace(/,\s*([}\]])/g, "$1");
-  return text;
+
+  const embedded = findLastJsonObject(stripped);
+  if (embedded) return embedded;
+
+  const firstBrace = stripped.indexOf("{");
+  const lastBrace = stripped.lastIndexOf("}");
+  const sliced =
+    firstBrace >= 0 && lastBrace > firstBrace
+      ? stripped.slice(firstBrace, lastBrace + 1)
+      : stripped;
+  return sliced.replace(/,\s*([}\]])/g, "$1");
 }
 
 export function parseDiffLensResponse(options: {

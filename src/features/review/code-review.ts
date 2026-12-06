@@ -1,9 +1,10 @@
 import type {
   ExecutionRecord,
+  GitDiffPair,
   RookTaskReceiptSummary,
   WorktreeExperimentSnapshot,
 } from "../../services/contracts";
-import type { DiffHunk } from "./diff-hunks";
+import { computeDiffHunks, type DiffHunk } from "./diff-hunks";
 import { cleanJsonCandidate } from "./diff-lens";
 
 export type CodeReviewVerdict =
@@ -42,6 +43,7 @@ export interface CodeReviewChangeset {
   omittedPaths: string[];
   checksSummary?: string;
   resolvedLabel?: string;
+  sourceDigest?: string;
 }
 
 const MAX_CHECK_EVIDENCE = 8;
@@ -51,11 +53,18 @@ const MAX_FAILED_OUTPUT_CHARS = 1800;
 /** Format latest unique ExecutionRecord check outcomes as bounded prompt evidence. */
 export function formatExecutionChecksSummary(
   executions: readonly ExecutionRecord[],
+  currentDigest?: string,
 ): string | undefined {
   if (executions.length === 0) return undefined;
+  const sorted = [...executions].sort(
+    (a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0),
+  );
   const seenCommands = new Set<string>();
   const lines: string[] = [];
-  for (const record of executions) {
+  if (currentDigest) {
+    lines.push(`Current workspace digest: ${currentDigest.slice(0, 8)}`);
+  }
+  for (const record of sorted) {
     if (record.status === "running") continue;
     const command = [record.program, ...record.args].join(" ").trim();
     if (!command || seenCommands.has(command)) continue;
@@ -64,7 +73,13 @@ export function formatExecutionChecksSummary(
     const digest = record.sourceDigest
       ? ` digest=${record.sourceDigest.slice(0, 8)}`
       : "";
-    lines.push(`- ${command}: ${record.status}${exit}${digest}`);
+    const freshness =
+      currentDigest && record.sourceDigest
+        ? record.sourceDigest === currentDigest
+          ? " [FRESH]"
+          : " [STALE]"
+        : "";
+    lines.push(`- ${command}: ${record.status}${exit}${digest}${freshness}`);
     if (
       (record.status === "failed" ||
         record.status === "timed_out" ||
@@ -79,9 +94,10 @@ export function formatExecutionChecksSummary(
         .slice(-MAX_FAILED_OUTPUT_CHARS);
       lines.push(`  output tail:\n  ${tail.replaceAll("\n", "\n  ")}`);
     }
-    if (lines.length >= MAX_CHECK_EVIDENCE * 2) break;
+    if (lines.length >= MAX_CHECK_EVIDENCE * 2 + (currentDigest ? 1 : 0)) break;
   }
-  return lines.length > 0 ? lines.join("\n") : undefined;
+  const hasRecords = lines.length > (currentDigest ? 1 : 0);
+  return hasRecords ? lines.join("\n") : undefined;
 }
 
 export type GuardrailTarget = "recipe" | "permission" | "skill" | "playbook";
@@ -205,6 +221,8 @@ export function shouldTriggerAutoFix(
 const MAX_CHANGESET_CHARS = 48_000;
 const MAX_HUNK_REMOVED = 40;
 const MAX_HUNK_ADDED = 120;
+const HUNK_CONTEXT_LINES = 3;
+const COLLECT_CONCURRENCY = 8;
 const MAX_LIST_ITEMS = 12;
 const VERDICTS: CodeReviewVerdict[] = [
   "good_to_go",
@@ -227,6 +245,19 @@ function packChangeset(
     sections.push(block);
     chars += block.length + 2;
   }
+  // If every individual file diff exceeded the budget, send a truncated head
+  // slice of the first file rather than failing with "No text changes".
+  if (sections.length === 0 && files.length > 0) {
+    const first = files[0];
+    const header = `=== FILE ${first.path} ===\n`;
+    const marker = `\n... [diff truncated at ${MAX_CHANGESET_CHARS} chars; read ${first.path} for full file]`;
+    const budget = Math.max(
+      0,
+      MAX_CHANGESET_CHARS - header.length - marker.length,
+    );
+    sections.push(`${header}${first.body.slice(0, budget)}${marker}`);
+    omittedPaths.shift();
+  }
   return {
     text: sections.join("\n\n"),
     fileCount: sections.length,
@@ -234,30 +265,163 @@ function packChangeset(
   };
 }
 
+function splitModifiedLines(text: string | undefined): string[] | undefined {
+  if (!text) return undefined;
+  const normalized = text.replace(/\r\n/g, "\n");
+  const trimmed = normalized.endsWith("\n")
+    ? normalized.slice(0, -1)
+    : normalized;
+  return trimmed.split("\n");
+}
+
+function formatHunkLines(
+  filePath: string,
+  hunk: DiffHunk,
+  modifiedLines?: readonly string[],
+): string {
+  const lines: string[] = [hunk.header];
+  const newStart = Math.max(1, hunk.newStart);
+  if (modifiedLines && hunk.newStart > 1) {
+    const ctxStart = Math.max(1, newStart - HUNK_CONTEXT_LINES);
+    for (let lineNo = ctxStart; lineNo < newStart; lineNo++) {
+      const text = modifiedLines[lineNo - 1];
+      if (text !== undefined) {
+        lines.push(`  ${lineNo}: ${text}`);
+      }
+    }
+  }
+
+  for (const line of hunk.removedLines.slice(0, MAX_HUNK_REMOVED)) {
+    lines.push(`- ${line}`);
+  }
+  if (hunk.removedLines.length > MAX_HUNK_REMOVED) {
+    lines.push(
+      `... (-${hunk.removedLines.length - MAX_HUNK_REMOVED} more removed lines omitted; read ${filePath} for full context)`,
+    );
+  }
+
+  for (const [index, line] of hunk.addedLines
+    .slice(0, MAX_HUNK_ADDED)
+    .entries()) {
+    lines.push(`+ ${newStart + index}: ${line}`);
+  }
+  if (hunk.addedLines.length > MAX_HUNK_ADDED) {
+    lines.push(
+      `... (+${hunk.addedLines.length - MAX_HUNK_ADDED} more added lines omitted; read ${filePath} for full context)`,
+    );
+  }
+
+  if (modifiedLines) {
+    const afterStart =
+      hunk.newCount === 0 ? hunk.newStart + 1 : newStart + hunk.newCount;
+    const afterEnd = Math.min(
+      modifiedLines.length,
+      afterStart + HUNK_CONTEXT_LINES - 1,
+    );
+    for (let lineNo = afterStart; lineNo <= afterEnd; lineNo++) {
+      const text = modifiedLines[lineNo - 1];
+      if (text !== undefined) {
+        lines.push(`  ${lineNo}: ${text}`);
+      }
+    }
+  }
+
+  return lines.join("\n");
+}
+
 export function changesetFromHunks(
-  files: Array<{ path: string; hunks: DiffHunk[] }>,
+  files: Array<{ path: string; hunks: DiffHunk[]; modifiedText?: string }>,
 ): CodeReviewChangeset {
   return packChangeset(
     files
       .filter((file) => file.hunks.length > 0)
-      .map((file) => ({
-        path: file.path,
-        body: file.hunks
-          .map((hunk) => {
-            const start = Math.max(1, hunk.newStart);
-            return [
-              hunk.header,
-              ...hunk.removedLines
-                .slice(0, MAX_HUNK_REMOVED)
-                .map((line) => `- ${line}`),
-              ...hunk.addedLines
-                .slice(0, MAX_HUNK_ADDED)
-                .map((line, index) => `+ ${start + index}: ${line}`),
-            ].join("\n");
-          })
-          .join("\n\n"),
-      })),
+      .map((file) => {
+        const modifiedLines = splitModifiedLines(file.modifiedText);
+        return {
+          path: file.path,
+          body: file.hunks
+            .map((hunk) => formatHunkLines(file.path, hunk, modifiedLines))
+            .join("\n\n"),
+        };
+      }),
   );
+}
+
+/** Collect hunk diffs for candidate paths in bounded parallel batches, capping extra IPC once budget is saturated. */
+export async function collectHunkChangeset(
+  paths: readonly string[],
+  loadPair: (filePath: string) => Promise<GitDiffPair>,
+  sourceDigest?: string,
+): Promise<CodeReviewChangeset> {
+  const packed: Array<{
+    path: string;
+    hunks: DiffHunk[];
+    modifiedText?: string;
+  }> = [];
+  const extraOmitted: string[] = [];
+  let approxChars = 0;
+
+  for (let i = 0; i < paths.length; i += COLLECT_CONCURRENCY) {
+    if (approxChars > MAX_CHANGESET_CHARS * 1.5 && packed.length > 0) {
+      extraOmitted.push(...paths.slice(i));
+      break;
+    }
+    const batch = paths.slice(i, i + COLLECT_CONCURRENCY);
+    const settled = await Promise.all(
+      batch.map(async (filePath) => {
+        try {
+          const pair = await loadPair(filePath);
+          if (pair.kind !== "text") return null;
+          const hunks = computeDiffHunks(
+            pair.original ?? "",
+            pair.modified ?? "",
+          );
+          if (hunks.length === 0) return null;
+          return {
+            path: filePath,
+            hunks,
+            modifiedText: pair.modified ?? undefined,
+          };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    for (const item of settled) {
+      if (!item) continue;
+      packed.push(item);
+      approxChars +=
+        item.path.length +
+        item.hunks.reduce((sum, h) => sum + h.snippet.length + 32, 0);
+    }
+  }
+
+  const changeset = changesetFromHunks(packed);
+  if (extraOmitted.length > 0) {
+    changeset.omittedPaths.push(...extraOmitted);
+  }
+  if (sourceDigest) {
+    changeset.sourceDigest = sourceDigest;
+  }
+  return changeset;
+}
+
+function unquoteGitPath(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.startsWith('"') && trimmed.endsWith('"')
+    ? trimmed.slice(1, -1)
+    : trimmed;
+}
+
+function extractGitDiffPath(section: string): string {
+  const plusLine = /^\+\+\+ (?:"?b\/(.+?)"?|\/dev\/null)$/m.exec(section);
+  if (plusLine?.[1]) return unquoteGitPath(plusLine[1]);
+  const minusLine = /^--- "?a\/(.+?)"?$/m.exec(section);
+  if (minusLine?.[1]) return unquoteGitPath(minusLine[1]);
+  const headerLine = section.split(/\r?\n/, 1)[0] ?? "";
+  const bSegment = /\s"?b\/(.+?)"?$/.exec(headerLine);
+  if (bSegment?.[1]) return unquoteGitPath(bSegment[1]);
+  return "unknown";
 }
 
 export function changesetFromGitDiff(diff: string): CodeReviewChangeset {
@@ -266,7 +430,7 @@ export function changesetFromGitDiff(diff: string): CodeReviewChangeset {
       .split(/^(?=diff --git )/m)
       .filter((section) => section.trim())
       .map((section) => ({
-        path: /^diff --git a\/(.+?) b\//m.exec(section)?.[1] ?? "unknown",
+        path: extractGitDiffPath(section),
         body: section.trimEnd(),
       })),
   );
@@ -302,9 +466,9 @@ export function buildCodeReviewPrompt(
       ? `=== DETERMINISTIC VERIFICATION EVIDENCE ===\nUse these check records when filling "verified" and "gaps" (note whether checks passed, failed, became stale, or reproduced a failure before editing):\n${changeset.checksSummary}`
       : "No deterministic verification checks are recorded for this change yet; note missing verification in gaps if relevant.",
     changeset.omittedPaths.length > 0
-      ? `Not included in the diff below. Read these yourself if they matter: ${changeset.omittedPaths.slice(0, 40).join(", ")}`
+      ? `Not included in the diff below (${changeset.omittedPaths.length} file${changeset.omittedPaths.length === 1 ? "" : "s"}). Read these yourself if they matter: ${changeset.omittedPaths.slice(0, 40).join(", ")}`
       : "",
-    `Diff (${changeset.fileCount} files):`,
+    `Diff (${changeset.fileCount} file${changeset.fileCount === 1 ? "" : "s"} shown${changeset.omittedPaths.length > 0 ? `, ${changeset.omittedPaths.length} omitted` : ""}):`,
     "```diff",
     changeset.text,
     "```",
