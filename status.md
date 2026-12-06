@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Updated `README.md` header to remove the separate app icon while retaining the `laplace.` title wordmark image (`src/assets/brand/laplace-wordmark.png`) and added live GitHub status badges (`Fast Check` build status, latest release, Apple Silicon platform, MIT license). Verified Prettier formatting and `git diff --check`.
+
 - Completed: Adjusted the `README.md` tagline to clarify Laplace is built to get the most out of LLMs (bring-your-own models/providers) rather than implying it ships its own LLM. Verified Prettier formatting and `git diff --check`.
 
 - Completed: Updated `README.md` positioning to speak directly to engineers who care about their code and engineering workflow without buzzword fluff. Verified Prettier formatting and `git diff --check`.

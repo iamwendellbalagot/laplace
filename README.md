@@ -1,13 +1,24 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="72" alt="Laplace icon" />
-</p>
-
-<p align="center">
-  <img src="src/assets/brand/laplace-wordmark.png" width="280" alt="Laplace" />
+  <img src="src/assets/brand/laplace-wordmark.png" width="300" alt="Laplace" />
 </p>
 
 <p align="center">
   <strong>A code editor built to get the most out of LLMs — for engineers who still care about the code.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/iamwendellbalagot/laplace/actions/workflows/build.yml">
+    <img src="https://github.com/iamwendellbalagot/laplace/actions/workflows/build.yml/badge.svg?branch=main" alt="Fast Check" />
+  </a>
+  <a href="https://github.com/iamwendellbalagot/laplace/releases/latest">
+    <img src="https://img.shields.io/github/v/release/iamwendellbalagot/laplace?label=release&color=1f883d" alt="Latest release" />
+  </a>
+  <a href="docs/release-qualification.md">
+    <img src="https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-222222" alt="macOS Apple Silicon" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/iamwendellbalagot/laplace?color=222222" alt="MIT License" />
+  </a>
 </p>
 
 <p align="center">
