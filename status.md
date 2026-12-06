@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Made `.github/workflows/release-matrix.yml` manual (`workflow_dispatch` only), replaced `.github/workflows/ci.yml` with `.github/workflows/build.yml` for fast checks on `main` pushes and PRs (`ubuntu-latest`: Prettier lint, `tsc --noEmit`, `vitest run`, `vite build`, and `cargo fmt --check`, skipping slow macOS Rust/Tauri compilation). Verified Prettier formatting, YAML parsing, and `git diff --check`.
+
 - Completed: Fixed `scripts/stage-rook-runtime.mjs` to strip `devDependencies` from the unpacked `rook-agent` staging copy before `npm install --omit=dev` (avoiding npm 10.9.x Arborist `edgesOut` crashes on dev peer graphs under Node `22.19.0`). Verified with Prettier, `node scripts/stage-rook-runtime.mjs --rook-version 0.1.7`, and `git diff --check`.
 
 - Completed: Fixed `.github/workflows/ci.yml` and `.github/workflows/release-matrix.yml` to run on `macos-15` (Apple Silicon) after the `macos-14` runner retirement and to install `pnpm` (`pnpm/action-setup@v4`) before `actions/setup-node@v4` (`cache: pnpm`). Verified YAML parsing and Prettier formatting (`prettier --check`, `git diff --check`).

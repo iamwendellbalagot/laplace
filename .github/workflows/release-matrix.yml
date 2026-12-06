@@ -1,12 +1,9 @@
 name: Release bundle (macOS Apple Silicon)
 
-# Builds and publishes a self-contained Apple Silicon (.dmg / .app.zip) GitHub Release
-# only when `main` is updated. Signing/notarization/updater secrets are NOT configured here;
-# unsigned artifacts are for beta qualification only. See docs/release-qualification.md.
+# Manual workflow to build and publish a self-contained Apple Silicon (.dmg / .app.zip) GitHub Release.
+# Signing/notarization/updater secrets are NOT configured here; unsigned artifacts are for beta qualification only.
+# See docs/release-qualification.md.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       rook_version:
@@ -25,7 +22,6 @@ env:
 
 jobs:
   bundle:
-    if: github.ref == 'refs/heads/main'
     name: Release (macos-15 / aarch64)
     runs-on: macos-15
     steps:
