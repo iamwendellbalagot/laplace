@@ -23,6 +23,7 @@
 
 <p align="center">
   <a href="https://github.com/iamwendellbalagot/laplace/releases/latest">Download</a> ·
+  <a href="docs/benchmarks.md">Benchmarks</a> ·
   <a href="docs/release-qualification.md">Release Notes</a> ·
   <a href="LICENSE">MIT License</a>
 </p>
@@ -33,7 +34,7 @@ Laplace is built for engineers who still care about the code they ship.
 
 A lot of AI tools either hide the codebase behind a chat box or sprint through edits in a terminal and leave you cleaning up the diff afterward. Laplace keeps the editor, the agent, and the checks in the same loop:
 
-- **Built around the LLM, not taped onto it.** Full Monaco editing, integrated terminal, git branch tools, and codebase search working alongside an embedded [Rook](https://github.com/iamwendellbalagot/rook) agent runtime.
+- **Built around the LLM, not taped onto it.** Full Monaco editing, integrated terminal, git branch tools, and Context/X-Ray dependency annotations (forwarded automatically to Ask/Build sessions alongside Rook's incremental codebase index and self-healing error memory — see [`docs/benchmarks.md`](docs/benchmarks.md)) working with an embedded [Rook](https://github.com/iamwendellbalagot/rook) agent runtime.
 - **Try changes without wrecking your tree.** Let the agent work directly in your repo or spin up an isolated git worktree, then review diffs side-by-side before accepting anything.
 - **Verify with proof, not guesses.** Run real checks inside the workspace, run adversarial AI diff reviews backed by actual test output, scan against local security rules, and catch test-cheating or runaway loops early via Rook's built-in circuit breaker (`plyth-core`).
 - **Yours stays on your machine.** Bring your own providers, keep zero telemetry, and rest easy knowing Laplace never scans or executes anything in a folder until you open and trust it.

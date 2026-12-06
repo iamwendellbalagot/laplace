@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Saved live `gpt-6-luna` benchmark summary (`docs/benchmarks.md`), updated `README.md` to cover Laplace Context/X-Ray integration with Rook (`hostContext`) and link the benchmark report, and verified Prettier formatting + `git diff --check`.
+
 - Completed: Connected Laplace workspace Context annotations and pinned links into Rook `--stdio` initialization (`src-tauri/src/{context/mod,rook_service}.rs`):
   - Made `context::load_pinned_links_for_project` crate-public and added `build_rook_host_context` + `build_rook_initialize_message` in `rook_service.rs` so non-ephemeral, non-isolated Rook sessions forward up to 32 `context_annotations` and 32 `context_pinned_links` inside `initialize` JSON-RPC `params.hostContext` (preserving backwards compatibility and leaving `--isolated-review` clean).
   - **Verified:** `cargo fmt --manifest-path src-tauri/Cargo.toml --check`, targeted `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib rook_service` (4 passed), and `git diff --check`.
