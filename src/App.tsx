@@ -27,7 +27,6 @@ import type {
   ReviewDiffBaseline,
   RookContextChip,
   RookMode,
-  RookTodoItem,
   UiPreferences,
 } from "./services/contracts";
 import {
@@ -40,7 +39,6 @@ import {
   useWorkspaceStore,
   type EditorDocument,
 } from "./state/workspace-store";
-import { triggerTurnInterrogation } from "./features/review/post-build-interrogation";
 import {
   collectOpenTabPaths,
   getAdjacentWindowId,
@@ -76,7 +74,6 @@ import {
   closeEditorGroup,
   closeTabInGroup,
   countEditorGroups,
-  cycleFocusedGroup,
   deserializeSplitLayout,
   equalizeSplitBranch,
   findAdjacentEditorGroup,
@@ -96,25 +93,12 @@ import {
 import {
   applyExternalReload,
   dismissExternalChangeKeepingEdits,
-  isMutatingRookTool,
   pruneDocumentsForDelete,
   reconcileDocumentWithDisk,
   remapDocumentsForRename,
 } from "./features/editor/workspace-sync";
 import { ProjectPulseHome } from "./features/home/ProjectPulseHome";
 import { WorkspaceReviewScreen } from "./features/review/WorkspaceReviewScreen";
-import {
-  appendSegmentTextDelta,
-  completeSegmentText,
-  extractReadFileFromToolSummary,
-  extractTouchedFileFromToolSummary,
-  finishSegmentTool,
-  joinRookTurnText,
-  nextSegmentTextStart,
-  parseTaskReceiptSummary,
-  pickRookToolDetails,
-  upsertSegmentTool,
-} from "./features/rook/rook-markdown";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { SecurityScreen } from "./features/security/SecurityScreen";
 import { checkRookModelAvailability } from "./features/editor/file-xray";
@@ -126,14 +110,21 @@ import {
   buildConsultFindingPrompt,
   type DeepReviewAssessment,
 } from "./features/security/security-review";
+import { buildPaletteCommands } from "./features/shell/build-palette-commands";
 import { CloseWindowConfirmModal } from "./features/shell/CloseWindowConfirmModal";
 import { DiscardTabConfirmModal } from "./features/shell/DiscardTabConfirmModal";
+import {
+  errorMessage,
+  headerNavIcon,
+  renderAnimeEmptyEmblem,
+} from "./features/shell/header-nav-icons";
 import { ProjectTrustModal } from "./features/shell/ProjectTrustModal";
 import {
   CommandPalette,
   type PaletteCommand,
 } from "./features/shell/CommandPalette";
 import { TopbarPulse } from "./features/shell/TopbarPulse";
+import { useRookEventStream } from "./features/shell/use-rook-event-stream";
 import {
   WindowSwitcherModal,
   type WindowSwitcherItem,
@@ -143,241 +134,6 @@ import { ToolsScreen } from "./features/tools/ToolsScreen";
 interface AppProps {
   service: AppService;
   browserPreview?: boolean;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "object" && error !== null && "message" in error) {
-    const message = error.message;
-    if (typeof message === "string") return message;
-  }
-  return fallback;
-}
-
-function headerNavIcon(id: PageId, fallbackSymbol: string) {
-  switch (id) {
-    case "editor":
-      return (
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <rect
-            x="2.25"
-            y="2.75"
-            width="11.5"
-            height="10.5"
-            rx="1.75"
-            stroke="currentColor"
-            strokeWidth="1.4"
-          />
-          <path d="M6 2.75v10.5" stroke="currentColor" strokeWidth="1.4" />
-        </svg>
-      );
-    case "changes":
-      return (
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <circle
-            cx="4.75"
-            cy="4.25"
-            r="1.5"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <circle
-            cx="4.75"
-            cy="11.75"
-            r="1.5"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <circle
-            cx="11.25"
-            cy="6.25"
-            r="1.5"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <path
-            d="M4.75 5.75v4.5M11.25 7.75v1.75a2.25 2.25 0 0 1-2.25 2.25H6.25"
-            stroke="currentColor"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
-    case "context":
-      return (
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path
-            d="M8 2.25 13.5 8 8 13.75 2.5 8Z"
-            stroke="currentColor"
-            strokeWidth="1.35"
-            strokeLinejoin="round"
-          />
-          <circle cx="8" cy="8" r="1.45" fill="currentColor" />
-        </svg>
-      );
-    case "security":
-      return (
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path
-            d="M8 1.75 13 3.6v3.75c0 3.12-2.14 5.57-5 6.9-2.86-1.33-5-3.78-5-6.9V3.6L8 1.75Z"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeLinejoin="round"
-          />
-          <path
-            d="m5.8 7.9 1.45 1.45 3-3.1"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
-    case "tools":
-      return (
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <rect
-            x="2.5"
-            y="2.5"
-            width="4.5"
-            height="4.5"
-            rx="1"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <rect
-            x="9"
-            y="2.5"
-            width="4.5"
-            height="4.5"
-            rx="1"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <rect
-            x="2.5"
-            y="9"
-            width="4.5"
-            height="4.5"
-            rx="1"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <path
-            d="M11.25 9v4.5M9 11.25h4.5"
-            stroke="currentColor"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
-    case "quality":
-      return (
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <rect
-            x="2.5"
-            y="2.5"
-            width="11"
-            height="11"
-            rx="1.75"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <path
-            d="m5.25 8.25 1.9 1.9 3.6-3.8"
-            stroke="currentColor"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
-    case "settings":
-      return (
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-        >
-          <circle
-            cx="8"
-            cy="8"
-            r="2.2"
-            stroke="currentColor"
-            strokeWidth="1.35"
-          />
-          <path
-            d="M8 2.25v1.3M8 12.45v1.3M2.25 8h1.3M12.45 8h1.3M3.9 3.9l.95.95M11.15 11.15l.95.95M12.1 3.9l-.95.95M4.85 11.15l-.95.95"
-            stroke="currentColor"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
-    default:
-      return (
-        <span className="system-nav-fallback-symbol" aria-hidden="true">
-          {fallbackSymbol}
-        </span>
-      );
-  }
-}
-
-function renderAnimeEmptyEmblem() {
-  return (
-    <div className="editor-empty-emblem" aria-hidden="true">
-      <svg
-        className="editor-empty-reticles"
-        viewBox="0 0 64 64"
-        fill="none"
-        aria-hidden="true"
-      >
-        <path d="M2 12V2H12" />
-        <path d="M52 2H62V12" />
-        <path d="M2 52V62H12" />
-        <path d="M52 62H62V52" />
-      </svg>
-      <img className="editor-placeholder-logo" src={laplaceLogo} alt="" />
-    </div>
-  );
 }
 
 export function App({ service, browserPreview = false }: AppProps) {
@@ -1902,577 +1658,19 @@ export function App({ service, browserPreview = false }: AppProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProject?.id, browserPreview]);
 
-  useEffect(() => {
-    if (!rookSession || browserPreview) return;
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-
-    const updateAssistant = (
-      runId: string | undefined,
-      update: (
-        msg: import("./state/rook-store").RookChatMessage,
-      ) => import("./state/rook-store").RookChatMessage,
-    ) => {
-      useRookStore.getState().setMessages((items) => {
-        let index = items.length - 1;
-        while (
-          index >= 0 &&
-          (items[index].role !== "assistant" ||
-            (runId && items[index].runId !== runId))
-        )
-          index--;
-        if (index < 0)
-          return [...items, update({ role: "assistant", text: "", runId })];
-        const next = [...items];
-        next[index] = update(next[index]);
-        return next;
-      });
-    };
-
-    let pendingTextDelta: { runId: string | undefined; text: string } | null =
-      null;
-    let textDeltaFrame: number | undefined;
-    const flushTextDelta = () => {
-      if (textDeltaFrame !== undefined) {
-        window.cancelAnimationFrame(textDeltaFrame);
-        textDeltaFrame = undefined;
-      }
-      const delta = pendingTextDelta;
-      pendingTextDelta = null;
-      if (!delta) return;
-      updateAssistant(delta.runId, (message) => {
-        const currentText = message.text ?? "";
-        const start = message.activeTextStart ?? currentText.length;
-        return {
-          ...message,
-          text:
-            currentText.length === start
-              ? joinRookTurnText(currentText, delta.text)
-              : currentText + delta.text,
-          segments: appendSegmentTextDelta(
-            message.segments,
-            delta.text,
-            message.activeSegmentTextStart,
-          ),
-        };
-      });
-    };
-
-    void service
-      .listenRook((event) => {
-        if (event.sessionId !== rookSession) return;
-        const store = useRookStore.getState();
-        const params = event.message.params as
-          | Record<string, unknown>
-          | undefined;
-        const agentEvent = params?.event as Record<string, unknown> | undefined;
-        const runId =
-          typeof params?.runId === "string" ? params.runId : undefined;
-        if (
-          runId &&
-          agentEvent?.type !== "run_settled" &&
-          agentEvent?.type !== "task_receipt"
-        ) {
-          store.setRunId(runId);
-          store.setPromptPending(false);
-        }
-
-        if (
-          agentEvent?.type === "text_delta" &&
-          typeof agentEvent.text === "string"
-        ) {
-          if (pendingTextDelta && pendingTextDelta.runId !== runId)
-            flushTextDelta();
-          pendingTextDelta = {
-            runId,
-            text: (pendingTextDelta?.text ?? "") + agentEvent.text,
-          };
-          textDeltaFrame ??= window.requestAnimationFrame(flushTextDelta);
-          return;
-        }
-        flushTextDelta();
-
-        if (agentEvent?.type === "model_request_started") {
-          store.setError(undefined);
-          store.setMessages((items) => {
-            if (
-              items.some(
-                (message) =>
-                  message.role === "assistant" && message.runId === runId,
-              )
-            ) {
-              return items.map((m) =>
-                m.role === "assistant" && m.runId === runId
-                  ? {
-                      ...m,
-                      activeTextStart: (m.text ?? "").length,
-                      activeSegmentTextStart: nextSegmentTextStart(m.segments),
-                    }
-                  : m,
-              );
-            }
-            const pendingPlan = store.pendingPlanTurn;
-            if (pendingPlan) {
-              store.setPendingPlanTurn(null);
-            }
-            return [
-              ...items,
-              {
-                role: "assistant",
-                text: "",
-                runId,
-                mode: rookModeRef.current,
-                tools: [],
-                segments: [],
-                touchedFiles: [],
-                activeTextStart: 0,
-                activeSegmentTextStart: 0,
-                planOnly: Boolean(pendingPlan),
-                planOriginalPrompt: pendingPlan?.prompt,
-                planOriginalContext: pendingPlan?.context,
-                stats: {
-                  startedAt: Date.now(),
-                  model: store.currentModel?.name,
-                },
-              },
-            ];
-          });
-        } else if (
-          agentEvent?.type === "tool_started" &&
-          typeof agentEvent.id === "string" &&
-          typeof agentEvent.name === "string" &&
-          typeof agentEvent.summary === "string"
-        ) {
-          rookToolNamesRef.current.set(agentEvent.id, agentEvent.name);
-          rookToolStartsRef.current.set(agentEvent.id, Date.now());
-          const startedTool = {
-            ...pickRookToolDetails(agentEvent),
-            id: agentEvent.id as string,
-            name: agentEvent.name as string,
-            summary: agentEvent.summary as string,
-            status: "running" as const,
-          };
-          updateAssistant(runId, (message) => ({
-            ...message,
-            tools: [
-              ...(message.tools ?? []).filter(
-                (tool) => tool.id !== agentEvent.id,
-              ),
-              startedTool,
-            ],
-            segments: upsertSegmentTool(message.segments, startedTool),
-          }));
-        } else if (
-          agentEvent?.type === "tool_finished" &&
-          typeof agentEvent.id === "string" &&
-          (agentEvent.status === "ok" || agentEvent.status === "error")
-        ) {
-          const toolName = rookToolNamesRef.current.get(agentEvent.id);
-          rookToolNamesRef.current.delete(agentEvent.id);
-          const toolStartedAt = rookToolStartsRef.current.get(agentEvent.id);
-          rookToolStartsRef.current.delete(agentEvent.id);
-          const toolWallMs =
-            toolStartedAt === undefined ? 0 : Date.now() - toolStartedAt;
-          const finishDetails = pickRookToolDetails(agentEvent);
-          updateAssistant(runId, (message) => {
-            const matchedTool = (message.tools ?? []).find(
-              (tool) => tool.id === agentEvent.id,
-            );
-            const readPath =
-              agentEvent.status === "ok" && toolName && matchedTool
-                ? extractReadFileFromToolSummary(
-                    toolName,
-                    matchedTool.summary,
-                    activeProject?.path,
-                  )
-                : null;
-            const readFiles = readPath
-              ? Array.from(new Set([...(message.readFiles ?? []), readPath]))
-              : message.readFiles;
-            const touchedPath =
-              agentEvent.status === "ok" &&
-              rookModeRef.current === "build" &&
-              toolName &&
-              matchedTool
-                ? extractTouchedFileFromToolSummary(
-                    toolName,
-                    matchedTool.summary,
-                    activeProject?.path,
-                  )
-                : null;
-            const touchedFiles = touchedPath
-              ? Array.from(
-                  new Set([...(message.touchedFiles ?? []), touchedPath]),
-                )
-              : message.touchedFiles;
-            const nextStatus = agentEvent.status as "ok" | "error";
-            return {
-              ...message,
-              readFiles,
-              touchedFiles,
-              stats: message.stats
-                ? {
-                    ...message.stats,
-                    toolMs: (message.stats.toolMs ?? 0) + toolWallMs,
-                  }
-                : message.stats,
-              tools: (message.tools ?? []).map((tool) =>
-                tool.id === agentEvent.id
-                  ? { ...tool, ...finishDetails, status: nextStatus }
-                  : tool,
-              ),
-              segments: finishSegmentTool(
-                message.segments,
-                agentEvent.id as string,
-                nextStatus,
-                finishDetails,
-              ),
-            };
-          });
-          if (
-            rookModeRef.current === "build" &&
-            toolName &&
-            isMutatingRookTool(toolName) &&
-            rookProjectId.current
-          ) {
-            void syncWorkspaceFromDisk(rookProjectId.current);
-          }
-        } else if (
-          agentEvent?.type === "message_complete" &&
-          typeof agentEvent.text === "string"
-        ) {
-          updateAssistant(runId, (message) => {
-            const currentText = message.text ?? "";
-            return {
-              ...message,
-              text: joinRookTurnText(
-                currentText.slice(
-                  0,
-                  message.activeTextStart ?? currentText.length,
-                ),
-                agentEvent.text as string,
-              ),
-              segments: completeSegmentText(
-                message.segments,
-                agentEvent.text as string,
-                message.activeSegmentTextStart,
-              ),
-              activeTextStart: undefined,
-              activeSegmentTextStart: undefined,
-              stopReason:
-                typeof agentEvent.stopReason === "string"
-                  ? agentEvent.stopReason
-                  : undefined,
-              incomplete: false,
-            };
-          });
-        } else if (
-          agentEvent?.type === "error" &&
-          typeof agentEvent.message === "string"
-        ) {
-          store.setError(agentEvent.message);
-          store.setPromptPending(false);
-        } else if (agentEvent?.type === "compaction") {
-          if (agentEvent.phase === "start") {
-            store.setCompacting(
-              agentEvent.reason === "manual" ? "manual" : "auto",
-            );
-          } else if (agentEvent.willRetry === true) {
-            store.setCompacting("retrying");
-          } else {
-            store.setCompacting(null);
-            if (
-              agentEvent.reason !== "manual" &&
-              typeof agentEvent.error === "string"
-            ) {
-              store.setError(
-                `Automatic compaction failed: ${agentEvent.error}`,
-              );
-            }
-          }
-        } else if (
-          agentEvent?.type === "todo_updated" &&
-          Array.isArray(agentEvent.tasks)
-        ) {
-          store.setTodos(agentEvent.tasks as RookTodoItem[]);
-        } else if (agentEvent?.type === "context_usage" && agentEvent.usage) {
-          store.setContextUsage(
-            agentEvent.usage as {
-              tokens?: number | null;
-              contextWindow?: number;
-              percent?: number;
-            },
-          );
-        } else if (agentEvent?.type === "usage") {
-          const inputTokens =
-            typeof agentEvent.inputTokens === "number"
-              ? agentEvent.inputTokens
-              : 0;
-          const outputTokens =
-            typeof agentEvent.outputTokens === "number"
-              ? agentEvent.outputTokens
-              : 0;
-          const cacheReadTokens =
-            typeof agentEvent.cacheReadTokens === "number"
-              ? agentEvent.cacheReadTokens
-              : 0;
-          const cacheWriteTokens =
-            typeof agentEvent.cacheWriteTokens === "number"
-              ? agentEvent.cacheWriteTokens
-              : 0;
-          updateAssistant(runId, (message) => {
-            const stats = message.stats ?? {
-              startedAt: Date.now(),
-              model: store.currentModel?.name,
-            };
-            return {
-              ...message,
-              stats: {
-                ...stats,
-                inputTokens: (stats.inputTokens ?? 0) + inputTokens,
-                outputTokens: (stats.outputTokens ?? 0) + outputTokens,
-                ...(cacheReadTokens > 0 || stats.cacheReadTokens !== undefined
-                  ? {
-                      cacheReadTokens:
-                        (stats.cacheReadTokens ?? 0) + cacheReadTokens,
-                    }
-                  : {}),
-                ...(cacheWriteTokens > 0 || stats.cacheWriteTokens !== undefined
-                  ? {
-                      cacheWriteTokens:
-                        (stats.cacheWriteTokens ?? 0) + cacheWriteTokens,
-                    }
-                  : {}),
-              },
-            };
-          });
-        } else if (agentEvent?.type === "run_settled") {
-          const wasCancelled = agentEvent.aborted === true || store.cancelling;
-          store.setCancelling(false);
-          const usage = store.contextUsage;
-          updateAssistant(runId, (message) => ({
-            ...message,
-            cancelled: wasCancelled ? true : message.cancelled,
-            incomplete:
-              !wasCancelled &&
-              (message.stopReason === "toolUse" ||
-                message.stopReason === "length" ||
-                (rookModeRef.current === "build" &&
-                  store.todos.some((todo) => todo.status !== "completed"))),
-            stats:
-              message.stats && message.stats.elapsedMs === undefined
-                ? {
-                    ...message.stats,
-                    elapsedMs: Date.now() - message.stats.startedAt,
-                    contextTokens: usage?.tokens ?? null,
-                    contextWindow: usage?.contextWindow,
-                    contextPercent:
-                      typeof usage?.percent === "number" ? usage.percent : null,
-                  }
-                : message.stats,
-          }));
-          store.setRunId(undefined);
-          store.setPromptPending(false);
-          store.setQueueHeld(wasCancelled && store.queuedPrompts.length > 0);
-          if (rookModeRef.current === "build" && rookProjectId.current) {
-            const projectId = rookProjectId.current;
-            const currentBatch = useRookStore.getState().securityBatch;
-            if (
-              currentBatch &&
-              currentBatch.status === "running" &&
-              currentBatch.projectId === projectId
-            ) {
-              useRookStore.getState().setSecurityBatch({
-                ...currentBatch,
-                status: "settled",
-                runId: runId ?? currentBatch.runId,
-              });
-            }
-            const currentQualityBatch = useRookStore.getState().qualityBatch;
-            if (
-              currentQualityBatch &&
-              currentQualityBatch.status === "running" &&
-              currentQualityBatch.projectId === projectId
-            ) {
-              useRookStore.getState().setQualityBatch({
-                ...currentQualityBatch,
-                status: "settled",
-                rookRunId: runId ?? currentQualityBatch.rookRunId,
-              });
-            }
-            const activeWt =
-              store.buildTarget === "worktree" ? store.activeWorktree : null;
-            if (activeWt) {
-              void service
-                .inspectWorktreeExperiment(projectId, activeWt.path)
-                .then((snap) => {
-                  useRookStore.getState().setWorktreeSnapshot(snap);
-                  const changedPaths = snap.files.map((item) => item.path);
-                  if (changedPaths.length > 0 && runId) {
-                    updateAssistant(runId, (message) => ({
-                      ...message,
-                      touchedFiles: Array.from(
-                        new Set([
-                          ...(message.touchedFiles ?? []),
-                          ...changedPaths,
-                        ]),
-                      ),
-                    }));
-                  }
-                })
-                .catch(() => undefined);
-            } else {
-              void syncWorkspaceFromDisk(projectId);
-              if (activeProject?.isGitRepository) {
-                void service
-                  .getWorkspaceReview(projectId)
-                  .then((review) => {
-                    if (review.changedSinceCheckpoint.length > 0 && runId) {
-                      updateAssistant(runId, (message) => ({
-                        ...message,
-                        touchedFiles: Array.from(
-                          new Set([
-                            ...(message.touchedFiles ?? []),
-                            ...review.changedSinceCheckpoint,
-                          ]),
-                        ),
-                      }));
-                    }
-                  })
-                  .catch(() => undefined);
-              }
-            }
-          }
-          if (rookSessionStorage) {
-            void service
-              .listRookSessions(rookSession)
-              .then((list) => useRookStore.getState().setSessions(list))
-              .catch(() => undefined);
-          }
-        } else if (
-          agentEvent?.type === "subagent_started" &&
-          typeof agentEvent.id === "string" &&
-          typeof agentEvent.name === "string"
-        ) {
-          const taskText =
-            typeof agentEvent.task === "string" ? agentEvent.task : "";
-          const subagentRow = {
-            id: agentEvent.id,
-            name: agentEvent.name,
-            summary: taskText,
-            status: "running" as const,
-            isSubagent: true,
-            detail: taskText,
-          };
-          updateAssistant(runId, (message) => ({
-            ...message,
-            tools: [
-              ...(message.tools ?? []).filter((t) => t.id !== agentEvent.id),
-              subagentRow,
-            ],
-            segments: upsertSegmentTool(message.segments, subagentRow),
-          }));
-        } else if (
-          agentEvent?.type === "subagent_finished" &&
-          typeof agentEvent.id === "string"
-        ) {
-          const nextStatus: "ok" | "error" =
-            agentEvent.status === "ok" ? "ok" : "error";
-          const finishDetails = {
-            ...(typeof agentEvent.durationMs === "number"
-              ? { durationMs: agentEvent.durationMs }
-              : {}),
-            ...(typeof agentEvent.summary === "string"
-              ? { output: agentEvent.summary }
-              : {}),
-            ...(typeof agentEvent.error === "string"
-              ? { error: agentEvent.error }
-              : agentEvent.status === "cancelled"
-                ? { error: "Subagent cancelled." }
-                : {}),
-          };
-          updateAssistant(runId, (message) => ({
-            ...message,
-            tools: (message.tools ?? []).map((t) =>
-              t.id === agentEvent.id
-                ? { ...t, ...finishDetails, status: nextStatus }
-                : t,
-            ),
-            segments: finishSegmentTool(
-              message.segments,
-              agentEvent.id as string,
-              nextStatus,
-              finishDetails,
-            ),
-          }));
-        } else if (agentEvent?.type === "task_receipt") {
-          const currentAttempt = useRookStore.getState().autoFixNextAttempt;
-          useRookStore.getState().setAutoFixNextAttempt(0);
-          const receiptSummary = parseTaskReceiptSummary(agentEvent.summary);
-          if (receiptSummary) {
-            updateAssistant(runId, (message) => ({
-              ...message,
-              receipt: receiptSummary,
-              incomplete:
-                message.incomplete || Boolean(receiptSummary.incompleteNotice),
-            }));
-            const latestRook = useRookStore.getState();
-            const currentProject = useWorkspaceStore.getState().activeProject;
-            const autoEnabled =
-              useAppStore.getState().preferences?.autoReviewAfterBuild !==
-              false;
-            const targetMsg = runId
-              ? latestRook.messages.find(
-                  (m) => m.role === "assistant" && m.runId === runId,
-                )
-              : undefined;
-            const hasEdits =
-              receiptSummary.editedFiles.length > 0 ||
-              receiptSummary.unattributedFiles.length > 0;
-            if (
-              rookProjectId.current &&
-              currentProject?.isGitRepository &&
-              rookModeRef.current === "build" &&
-              autoEnabled &&
-              receiptSummary.outcome === "finished" &&
-              receiptSummary.verificationStatus !== "no_edits" &&
-              hasEdits &&
-              runId &&
-              targetMsg &&
-              !targetMsg.cancelled &&
-              !targetMsg.planOnly &&
-              !targetMsg.incomplete
-            ) {
-              const targetWorktree =
-                latestRook.buildTarget === "worktree"
-                  ? latestRook.activeWorktree
-                  : null;
-              void triggerTurnInterrogation({
-                service,
-                projectId: rookProjectId.current,
-                rookSession,
-                messageRunId: runId,
-                receipt: receiptSummary,
-                worktree: targetWorktree,
-                attempt: currentAttempt,
-              });
-            }
-          }
-        }
-      })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      });
-    return () => {
-      disposed = true;
-      if (textDeltaFrame !== undefined)
-        window.cancelAnimationFrame(textDeltaFrame);
-      pendingTextDelta = null;
-      unlisten?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [browserPreview, rookSession, rookSessionStorage, service]);
+  useRookEventStream({
+    service,
+    browserPreview,
+    rookSession,
+    rookSessionStorage,
+    activeProjectPath: activeProject?.path,
+    activeProjectIsGit: activeProject?.isGitRepository,
+    rookProjectIdRef: rookProjectId,
+    rookModeRef,
+    rookToolNamesRef,
+    rookToolStartsRef,
+    syncWorkspaceFromDisk,
+  });
 
   async function openProjectDirectory(relativePath: string) {
     if (browserPreview || !activeProject) return;
@@ -3473,390 +2671,58 @@ export function App({ service, browserPreview = false }: AppProps) {
     };
   }, [paletteOpen, activeProject, browserPreview, service]);
 
-  const commands = useMemo<PaletteCommand[]>(() => {
-    const activeDoc = documents.find(
-      (doc) =>
-        doc.key === activeDocumentKey && doc.projectId === activeProject?.id,
-    );
-    const items: PaletteCommand[] = [
-      ...navigationItems.map((item) => ({
-        id: `navigate-${item.id}`,
-        label: `Go to ${item.label}`,
-        description: item.description,
-        category: "action" as const,
-        run: () => navigateTracked(item.id),
-      })),
-      {
-        id: "search-workspace",
-        label: "Filter File Tree",
-        description: `Filter the file tree by name (${shortcutText("search.focus")})`,
-        category: "action",
-        run: () => {
-          if (preferences.explorerCollapsed) {
-            void savePreferences({ ...preferences, explorerCollapsed: false });
-          }
-          useAppStore.getState().focusWorkspaceSearch();
-        },
-      },
-      {
-        id: "open-quick-open",
-        label: "Quick Open File",
-        description: `Jump to a workspace file (${shortcutText("quickOpen")})`,
-        category: "action",
-        run: () => void openFinder("files"),
-      },
-      {
-        id: "open-verify-drawer",
-        label: "Open Verification Drawer",
-        description: "Run checks and inspect evidence in Workspace",
-        category: "action",
-        run: () => {
-          setBottomDrawerTab("verify");
-          navigateTracked("editor");
-          if (preferences.bottomDrawerCollapsed) {
-            void savePreferences({
-              ...preferences,
-              bottomDrawerCollapsed: false,
-            });
-          }
-        },
-      },
-      {
-        id: "open-project-pulse",
-        label: "Go to Project Pulse",
-        description: "Workspace overview and recent sessions",
-        category: "action",
-        run: () => navigateTracked("home"),
-      },
-      {
-        id: "toggle-explorer",
-        label: preferences.explorerCollapsed
-          ? "Show file explorer"
-          : "Hide file explorer",
-        description: `Toggle the Workspace left sidebar (${shortcutText("explorer.toggle")})`,
-        category: "action",
-        run: () =>
-          void savePreferences({
-            ...preferences,
-            explorerCollapsed: !preferences.explorerCollapsed,
-          }),
-      },
-      {
-        id: "toggle-bottom-drawer",
-        label: preferences.bottomDrawerCollapsed
-          ? "Show bottom tools drawer"
-          : "Hide bottom tools drawer",
-        description: `Toggle Terminal, Run, Git, and Verify (${shortcutText("drawer.toggle")})`,
-        category: "action",
-        run: () => {
-          setPage("editor");
-          void savePreferences({
-            ...preferences,
-            bottomDrawerCollapsed: !preferences.bottomDrawerCollapsed,
-          });
-        },
-      },
-      {
-        id: "toggle-inspector",
-        label: preferences.inspectorCollapsed
-          ? "Show Rook dock"
-          : "Hide Rook dock",
-        description: `Toggle the Workspace Rook & context dock (${shortcutText("rook.toggleDock")})`,
-        category: "action",
-        run: () =>
-          void savePreferences({
-            ...preferences,
-            inspectorCollapsed: !preferences.inspectorCollapsed,
-          }),
-      },
-      {
-        id: "split-editor-vertical",
-        label: "Split editor vertically",
-        description: `Split active editor pane side-by-side (${leaderText("leader.splitVertical")})`,
-        category: "action",
-        run: () => {
-          setPage("editor");
-          splitEditorPane("vertical");
-        },
-      },
-      {
-        id: "split-editor-horizontal",
-        label: "Split editor horizontally",
-        description: `Split active editor pane top/bottom (${leaderText("leader.splitHorizontal")})`,
-        category: "action",
-        run: () => {
-          setPage("editor");
-          splitEditorPane("horizontal");
-        },
-      },
-      {
-        id: "close-active-split",
-        label: "Close active split pane",
-        description: `Remove focused split screen (${leaderText("leader.removeSplit")})`,
-        category: "action",
-        run: () => {
-          setPage("editor");
-          closeEditorSplitPane();
-        },
-      },
-      {
-        id: "focus-next-split-group",
-        label: "Focus next split pane",
-        description: `Navigate splits with ${shortcutText("leader.prefix")} ${shortcutText("leader.focusLeft")}/${shortcutText("leader.focusUp")}/${shortcutText("leader.focusDown")}/${shortcutText("leader.focusRight")}`,
-        category: "action",
-        run: () => {
-          setPage("editor");
-          const { editorLayout: curLayout, focusedGroupId: curFocus } =
-            useWorkspaceStore.getState();
-          setFocusedGroupId(cycleFocusedGroup(curLayout, curFocus, 1));
-          setPaneFocusNonce((n) => n + 1);
-        },
-      },
-      {
-        id: "window-open-new",
-        label: "Open project in new window",
-        description: `Load another project into a screen (${leaderText("leader.createWindow")})`,
-        category: "action",
-        run: () => void openProject(),
-      },
-      {
-        id: "window-list",
-        label: "List workspace windows",
-        description: `Switch or close open project windows (${leaderText("leader.listWindows")})`,
-        category: "action",
-        run: () => setWindowSwitcherOpen(true),
-      },
-      {
-        id: "window-next",
-        label: "Next workspace window",
-        description: `Switch to next project screen (${leaderText("leader.nextWindow")})`,
-        category: "action",
-        run: () => cycleWindow(1),
-      },
-      {
-        id: "window-prev",
-        label: "Previous workspace window",
-        description: `Switch to previous project screen (${leaderText("leader.prevWindow")})`,
-        category: "action",
-        run: () => cycleWindow(-1),
-      },
-      {
-        id: "window-close",
-        label: "Close current workspace window",
-        description: `Close active project screen (${leaderText("leader.closeWindow")})`,
-        category: "action",
-        run: () => requestCloseWindow(),
-      },
-      {
-        id: "toggle-theme",
-        label: `Use ${preferences.theme === "dark" ? "light" : "dark"} theme`,
-        description: "Change the application color treatment",
-        category: "action",
-        run: () =>
-          void savePreferences({
-            ...preferences,
-            theme: preferences.theme === "dark" ? "light" : "dark",
-          }),
-      },
-      // Rook commands
-      ...(activeProject && activeDocumentKey && !browserPreview
-        ? [
-            {
-              id: "rook-xray-active-file",
-              label: "Rook: X-Ray Active File",
-              description: `Summarize code blocks in background with Rook (${shortcutText("xray.trigger")})`,
-              category: "rook" as const,
-              run: () => {
-                setPage("editor");
-                setXrayTriggerNonce((n) => n + 1);
-              },
-            },
-          ]
-        : []),
-      {
-        id: "rook-focus-docked",
-        label: "Focus Docked Rook Co-pilot",
-        description: `Open and focus Rook beside the Editor (${shortcutText("rook.focus")})`,
-        category: "rook",
-        run: () => focusDockedRook(),
-      },
-      {
-        id: "rook-toggle-expanded",
-        label: useAppStore.getState().rookExpanded
-          ? "Dock Rook Co-pilot"
-          : "Expand Rook Focus View",
-        description: `Toggle full-width Rook panel (${shortcutText("rook.expand")})`,
-        category: "rook",
-        run: () => {
-          setPage("editor");
-          setRookExpanded(!useAppStore.getState().rookExpanded);
-        },
-      },
-      {
-        id: "rook-new-session",
-        label: "Rook: New Conversation",
-        description: "Start a fresh Rook session thread",
-        category: "rook",
-        run: () => {
-          focusDockedRook();
-          void startNewRookChat();
-        },
-      },
-      {
-        id: "rook-switch-ask-build",
-        label:
-          rookMode === "build"
-            ? "Rook: Switch to Ask mode"
-            : "Rook: Switch to Build mode",
-        description: "Toggle read-only Ask vs mutating Build",
-        category: "rook",
-        run: () => {
-          focusDockedRook();
-          void switchRookMode(rookMode === "build" ? "ask" : "build");
-        },
-      },
-      {
-        id: "rook-toggle-plan-first",
-        label: "Rook: Toggle Plan First",
-        description: "Require Build plan confirmation before editing files",
-        category: "rook",
-        run: () => {
-          useRookStore
-            .getState()
-            .setPlanFirst(!useRookStore.getState().planFirst);
-          focusDockedRook();
-        },
-      },
-    ];
-
-    if (activeProject && !browserPreview) {
-      items.push(
-        {
-          id: "open-code-quality",
-          label: "Integrity: Open Workbench",
-          description: "Inspect local analyzer findings and verify fixes",
-          category: "action",
-          run: () => navigateTracked("quality"),
-        },
-        {
-          id: "quality-cancel-scan",
-          label: "Integrity: Cancel Running Analysis",
-          description: "Stop any active local quality analyzer processes",
-          category: "action",
-          run: () => void service.cancelQualityScan(activeProject.id),
-        },
-      );
-    }
-
-    if (activeProject?.isGitRepository) {
-      items.push(
-        {
-          id: "rook-toggle-worktree",
-          label:
-            useRookStore.getState().buildTarget === "worktree"
-              ? "Rook: Return Build to Direct Workspace"
-              : "Rook: Build in Isolated Worktree",
-          description: "Run candidate Build edits safely in a Git worktree",
-          category: "rook",
-          run: () => {
-            focusDockedRook();
-            if (useRookStore.getState().mode !== "build") {
-              void switchRookMode("build").then(() =>
-                switchRookBuildTarget("worktree"),
-              );
-            } else {
-              void switchRookBuildTarget(
-                useRookStore.getState().buildTarget === "worktree"
-                  ? "direct"
-                  : "worktree",
-              );
-            }
-          },
-        },
-        {
-          id: "open-workspace-review-palette",
-          label: "Delta: Inspect Workspace Diff & Blast Radius",
-          description: "Compare edits against HEAD or checkpoint",
-          category: "action",
-          run: () => openWorkspaceReview(undefined, "head"),
-        },
-      );
-    }
-
-    if (activeDoc) {
-      items.push({
-        id: "rook-ask-active-file",
-        label: `Rook: Ask about ${activeDoc.path.split("/").at(-1) ?? activeDoc.path}`,
-        description: `Attach ${activeDoc.path} context chip to Rook`,
-        category: "rook",
-        run: () => {
-          attachContextChipToRook(
-            {
-              id: `file-${activeDoc.path}`,
-              label: activeDoc.path,
-              kind: "file",
-              filePath: activeDoc.path,
-              content: activeDoc.content.slice(0, 16_000),
-            },
-            "ask",
-          );
-        },
-      });
-    }
-
-    if (activeProject && !browserPreview) {
-      for (const path of paletteFiles) {
-        const name = path.split("/").at(-1) ?? path;
-        items.push({
-          id: `file:${path}`,
-          label: name,
-          description: path,
-          category: "file",
-          keywords: path,
-          supportsSplit: true,
-          run: (options) => {
-            setRookExpanded(false);
-            navigateTo("editor");
-            void openProjectFile(path, { split: options?.split });
-          },
-        });
-      }
-
-      for (const sym of paletteSymbols) {
-        items.push({
-          id: `sym:${sym.filePath}:${sym.line}:${sym.name}`,
-          label: sym.name,
-          description: `${sym.kind} · ${sym.filePath}:${sym.line}`,
-          category: "symbol",
-          keywords: `${sym.filePath} ${sym.kind}`,
-          supportsSplit: true,
-          run: (options) => {
-            setRookExpanded(false);
-            navigateTo("editor");
-            void openProjectFile(sym.filePath, {
-              line: sym.line,
-              column: 1,
-              split: options?.split,
-            });
-          },
-        });
-      }
-    }
-
-    return items;
+  const commands = useMemo<PaletteCommand[]>(
+    () =>
+      buildPaletteCommands({
+        service,
+        preferences,
+        activeProject,
+        activeDocumentKey,
+        documents,
+        browserPreview,
+        rookMode,
+        paletteFiles,
+        paletteSymbols,
+        shortcutText,
+        leaderText,
+        navigateTo,
+        navigateTracked,
+        setPage,
+        setBottomDrawerTab,
+        setRookExpanded,
+        savePreferences,
+        openFinder,
+        splitEditorPane,
+        closeEditorSplitPane,
+        setFocusedGroupId,
+        setPaneFocusNonce,
+        openProject,
+        setWindowSwitcherOpen,
+        cycleWindow,
+        requestCloseWindow,
+        setXrayTriggerNonce,
+        focusDockedRook,
+        startNewRookChat,
+        switchRookMode,
+        switchRookBuildTarget,
+        openWorkspaceReview,
+        attachContextChipToRook,
+        openProjectFile,
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    preferences,
-    service,
-    activeProject?.id,
-    activeDocumentKey,
-    documents,
-    browserPreview,
-    rookMode,
-    paletteFiles,
-    paletteSymbols,
-    shortcutBindings,
-  ]);
+    [
+      preferences,
+      service,
+      activeProject?.id,
+      activeDocumentKey,
+      documents,
+      browserPreview,
+      rookMode,
+      paletteFiles,
+      paletteSymbols,
+      shortcutBindings,
+    ],
+  );
 
   const platformShortcut = shortcutText("palette.toggle");
 
