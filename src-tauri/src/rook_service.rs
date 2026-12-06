@@ -824,7 +824,7 @@ pub(crate) async fn start_rook_session(
             &request.operation_id,
         )
     })?);
-    let host_context = if !request.isolated_review && !request.ephemeral {
+    let host_context = if !request.isolated_review {
         if let Ok(pool) = open_domain_database(&app, &database).await {
             let workspace_key = root.to_string_lossy();
             let annotations = context::load_annotations_for_project(
@@ -848,7 +848,7 @@ pub(crate) async fn start_rook_session(
     } else {
         None
     };
-    let init = build_rook_initialize_message(host_context);
+    let init = build_rook_initialize_message(host_context, request.ephemeral);
     writeln!(stdin, "{}", init).map_err(|_| {
         terminal_error(
             "rook_protocol_failed",
@@ -1564,8 +1564,12 @@ pub(crate) fn build_rook_host_context(
 
 pub(crate) fn build_rook_initialize_message(
     host_context: Option<serde_json::Value>,
+    ephemeral: bool,
 ) -> serde_json::Value {
     let mut params = serde_json::json!({ "protocolVersion": 1 });
+    if ephemeral {
+        params["ephemeral"] = serde_json::json!(true);
+    }
     if let Some(ctx) = host_context {
         params["hostContext"] = ctx;
     }
@@ -2254,14 +2258,16 @@ mod rook_build_hmr_guard_tests {
         let host = build_rook_host_context(&annotations, &links).unwrap();
         assert_eq!(host["annotations"].as_array().unwrap().len(), 32);
         assert_eq!(host["pinnedLinks"].as_array().unwrap().len(), 1);
-        let init = build_rook_initialize_message(Some(host));
+        let init = build_rook_initialize_message(Some(host), true);
         assert_eq!(init["method"], "initialize");
         assert_eq!(init["params"]["protocolVersion"], 1);
+        assert_eq!(init["params"]["ephemeral"], true);
         assert_eq!(
             init["params"]["hostContext"]["pinnedLinks"][0]["relationKind"],
             "feeds"
         );
-        let empty_init = build_rook_initialize_message(build_rook_host_context(&[], &[]));
+        let empty_init = build_rook_initialize_message(build_rook_host_context(&[], &[]), false);
         assert!(empty_init["params"].get("hostContext").is_none());
+        assert!(empty_init["params"].get("ephemeral").is_none());
     }
 }

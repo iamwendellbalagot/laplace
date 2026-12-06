@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Enabled `hostContext` forwarding (`context_annotations` + `context_pinned_links`) and `ephemeral: true` fast-path signaling on non-isolated ephemeral Rook sessions (`src-tauri/src/rook_service.rs`) so AI Review, Diff Lens, X-Ray, Inline Command, Skill Drafter, and PR Drafter benefit from cached codebase index, session orientation, and workspace guardrails without startup scans (keeping `--isolated-review` isolated). Verified `cargo fmt --check`, `cargo test --locked --lib rook_service` (4 passed), Prettier, and `git diff --check`.
+
 - Completed: Saved live `gpt-6-luna` benchmark summary (`docs/benchmarks.md`), updated `README.md` to cover Laplace Context/X-Ray integration with Rook (`hostContext`) and link the benchmark report, and verified Prettier formatting + `git diff --check`.
 
 - Completed: Connected Laplace workspace Context annotations and pinned links into Rook `--stdio` initialization (`src-tauri/src/{context/mod,rook_service}.rs`):
