@@ -1,21 +1,32 @@
 name: Release bundle (macOS Apple Silicon)
 
-# Builds a self-contained Apple Silicon (.app / .dmg) installer. Signing/notarization/updater secrets
-# are NOT configured here; unsigned artifacts are for beta qualification only.
-# See docs/release-qualification.md.
+# Builds and publishes a self-contained Apple Silicon (.dmg / .app.zip) GitHub Release
+# only when `main` is updated. Signing/notarization/updater secrets are NOT configured here;
+# unsigned artifacts are for beta qualification only. See docs/release-qualification.md.
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       rook_version:
-        description: Exact published rook-agent version to bundle (e.g. 0.1.7)
-        required: true
+        description: Exact published rook-agent version to bundle (defaults to ROOK_VERSION)
+        required: false
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ROOK_VERSION: "0.1.7"
 
 jobs:
   bundle:
-    name: Bundle (macos-14 / aarch64)
+    if: github.ref == 'refs/heads/main'
+    name: Release (macos-14 / aarch64)
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
@@ -38,8 +49,46 @@ jobs:
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: pnpm tauri icon src-tauri/icons/icon.png
-      - run: node scripts/stage-rook-runtime.mjs --rook-version ${{ inputs.rook_version }}
+      - name: Stage Rook runtime
+        run: node scripts/stage-rook-runtime.mjs --rook-version "${{ inputs.rook_version || env.ROOK_VERSION }}"
       - run: pnpm tauri:bundle
+      - name: Package release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          app_version="$(node -p 'JSON.parse(require("fs").readFileSync("src-tauri/tauri.conf.json", "utf8")).version')"
+          dmg_files=(src-tauri/target/release/bundle/dmg/*.dmg)
+          if [ "${#dmg_files[@]}" -eq 0 ]; then
+            echo "No .dmg bundle found under src-tauri/target/release/bundle/dmg" >&2
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "${dmg_files[@]}" release-assets/
+          ditto -c -k --sequesterRsrc --keepParent \
+            src-tauri/target/release/bundle/macos/Laplace.app \
+            "release-assets/Laplace_${app_version}_aarch64.app.zip"
+          (cd release-assets && shasum -a 256 ./* > SHA256SUMS.txt)
+          echo "APP_VERSION=${app_version}" >> "$GITHUB_ENV"
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESOLVED_ROOK_VERSION: ${{ inputs.rook_version || env.ROOK_VERSION }}
+        run: |
+          set -euo pipefail
+          tag="v${APP_VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+            tag="v${APP_VERSION}-build.${GITHUB_RUN_NUMBER}"
+          fi
+          title="Laplace ${tag} (macOS Apple Silicon)"
+          notes="$(printf 'Unsigned macOS Apple Silicon (`macos-14` / `aarch64`) build from `main` (`%s`).\n\n- Bundled `rook-agent`: `%s`\n- See `docs/release-qualification.md` for Gatekeeper and beta qualification notes.\n' "${GITHUB_SHA:0:7}" "${RESOLVED_ROOK_VERSION}")"
+          gh release create "$tag" release-assets/* \
+            --target "${GITHUB_SHA}" \
+            --title "$title" \
+            --notes "$notes" \
+            --generate-notes \
+            --latest
       - uses: actions/upload-artifact@v4
         with:
           name: laplace-macos-aarch64

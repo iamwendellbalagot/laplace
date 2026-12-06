@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Updated `.github/workflows/release-matrix.yml` to build and publish a macOS Apple Silicon (`macos-14` / `aarch64`) GitHub Release whenever `main` is updated (`push` to `main` or manual dispatch on `main`), staging pinned `rook-agent@0.1.7`, packaging `.dmg` + `ditto` `.app.zip` + `SHA256SUMS.txt`, and publishing with `gh release create`. Verified YAML formatting/lint with Prettier and `git diff --check`.
+
 - Completed: Cleaned stale PLYTH reference from Rook JSON-RPC error test fixture in `src-tauri/src/lib.rs` (`initialize_surfaces_json_rpc_error_instead_of_capability_mismatch`) alongside detaching legacy PLYTH v0.1 from `../rook`. Verified with `cargo test --locked --lib initialize_surfaces_json_rpc_error_instead_of_capability_mismatch` and `git diff --check`.
 
 - Completed: Hardened AI Review payload collection, check evidence freshness, and multi-turn JSON parsing (`src/features/review/{code-review,code-review-runner,diff-lens,post-build-interrogation,WorkspaceReviewScreen,code-review.test,code-review-runner.test}.ts(x)`):
