@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Adjusted the `README.md` tagline to clarify Laplace is built to get the most out of LLMs (bring-your-own models/providers) rather than implying it ships its own LLM. Verified Prettier formatting and `git diff --check`.
+
 - Completed: Updated `README.md` positioning to speak directly to engineers who care about their code and engineering workflow without buzzword fluff. Verified Prettier formatting and `git diff --check`.
 
 - Completed: Refined `README.md` copy to be concise, natural, and product-focused, keeping Apple Silicon (`aarch64`) as a single install/build note rather than repeating it throughout. Verified Prettier formatting and `git diff --check`.

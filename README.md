@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>A code editor with an LLM at its core — built for engineers who still care about the code.</strong>
+  <strong>A code editor built to get the most out of LLMs — for engineers who still care about the code.</strong>
 </p>
 
 <p align="center">
