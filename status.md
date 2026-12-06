@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Updated `agents.md` with clear, focused testing rules (create/run only tests necessary for the changed behavior; no full suites, UI tests, or automated native-app tests unless requested) plus architecture, Tauri command macro placement, CSS cascade partial, Rook IPC, Apple Silicon, and anime technical console UI guidance.
+
 - Completed: Phase 3 internal modularization across CSS, React, and Rust (`src/styles/`, `src/features/rook/`, `src/features/shell/`, `src/App.tsx`, `src-tauri/src/{security,context,review,quality}/`):
   - **CSS (`src/styles.css` -> `src/styles/*.css`):** Split the `13,563`-line stylesheet into `tokens.css`, `shell-editor-base.css`, `modals-and-workspace.css`, `context-and-compare.css`, `dock-finder-xray.css`, and `security-console.css`, imported from `src/styles.css` in identical cascade order.
   - **Frontend (`src/features/rook/RookPanel.tsx`, `src/App.tsx`):** Extracted `rook-panel-helpers.tsx`, `RookSetupDialog.tsx`, and `WorktreeCompareModal.tsx` (`RookPanel.tsx` `4,223` -> `3,224` lines), and extracted `header-nav-icons.tsx`, `build-palette-commands.ts`, and `use-rook-event-stream.ts` (`App.tsx` `4,996` -> `3,862` lines).
