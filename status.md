@@ -1,5 +1,9 @@
 # Status
 
+- Completed: Replaced `@earendil-works/pi-coding-agent` in `../rook` with a native Rook runtime (`../rook/src/runtime/`) built on `@earendil-works/pi-ai` (strictly isolated behind `pi-ai-adapter.ts` for future `pi-ai` replacement) and `@earendil-works/pi-mcp`, dropping `pi-codemode` (`quickjs-wasi`) and 23 other transitive packages (~30.2 MB reduction in staged `@earendil-works/*` footprint) with zero Laplace code changes required:
+  - Preserved the full Rook stdio JSON-RPC protocol, `AgentEvent` contract, and `~/.pi/agent/{models,auth,mcp}.json` + `.pi/mcp.json` compatibility.
+  - Verified Rook (`npm run typecheck`, `npm run build`, `npm run smoke`, `npm run test:harness` — 15/15 files, `workspace-models.test.ts`, `bash-tool.test.ts`) and Laplace (`cargo test rook_` — 13/13 passed; `npx vitest run src/features/rook/` — 15/15 passed; packed `rook` tarball CLI smoke & bundle size check).
+
 - Completed: Added `/interrogate` fallback to `HEAD` commit plus `/interrogate commit` (`current`) and `/interrogate branch` (`pr`) scopes in Rook Dock (`src/features/review/post-build-interrogation.ts`, `src/features/review/post-build-interrogation.test.ts`, `src/features/review/code-review.ts`, `src/features/review/code-review-runner.ts`, `src/state/rook-store.ts`, `src/features/rook/RookPanel.tsx`, `src/styles.css`):
   - `/interrogate` interrogates uncommitted working-tree or worktree edits first; when Direct mode has a clean working tree, it automatically falls back to the latest `HEAD` commit.
   - `/interrogate commit` (alias `current`) targets the latest `HEAD` commit via `listReviewCommits` + `computeCommitCompareRefs` + `listGitRefDiffFiles` / `readGitFileDiffPair`.
