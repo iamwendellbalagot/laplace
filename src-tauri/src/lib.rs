@@ -2060,11 +2060,11 @@ mod rook_start_tests {
         let response = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "error": { "code": -32020, "message": "PLYTH is not installed." }
+            "error": { "code": -32020, "message": "Requested feature is not installed." }
         });
         let error = parse_rook_initialize_response(&response, "rook-init-err").unwrap_err();
         assert_eq!(error.code, "rook_protocol_failed");
-        assert_eq!(error.message, "PLYTH is not installed.");
+        assert_eq!(error.message, "Requested feature is not installed.");
         assert_eq!(error.operation_id, "rook-init-err");
     }
 

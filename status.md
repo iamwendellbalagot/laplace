@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Cleaned stale PLYTH reference from Rook JSON-RPC error test fixture in `src-tauri/src/lib.rs` (`initialize_surfaces_json_rpc_error_instead_of_capability_mismatch`) alongside detaching legacy PLYTH v0.1 from `../rook`. Verified with `cargo test --locked --lib initialize_surfaces_json_rpc_error_instead_of_capability_mismatch` and `git diff --check`.
+
 - Completed: Hardened AI Review payload collection, check evidence freshness, and multi-turn JSON parsing (`src/features/review/{code-review,code-review-runner,diff-lens,post-build-interrogation,WorkspaceReviewScreen,code-review.test,code-review-runner.test}.ts(x)`):
   - Fixed multi-turn verdict parsing by parsing `lastTurnReply` first in `code-review-runner.ts` and rewriting `cleanJsonCandidate` in `diff-lens.ts` to try raw `JSON.parse` before trailing-comma stripping and scan the last valid fenced or balanced `{...}` object.
   - Handled oversize single-file diffs via head truncation instead of throwing `"No text changes to review"`, annotated truncated hunks explicitly, included 3-line surrounding context from `modifiedText`, extracted destination `b/` paths on git renames, sorted `ExecutionRecord` summaries newest-first with `[FRESH]`/`[STALE]` tags against `sourceDigest`, and unified Delta + interrogation hunk collection via bounded parallel `collectHunkChangeset`.
