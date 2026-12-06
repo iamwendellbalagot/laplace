@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Updated `README.md` header to use the `laplace.` title wordmark image (`src/assets/brand/laplace-wordmark.png`) instead of text heading alongside the app icon, and revised the description to reflect Laplace as an LLM-core code editor. Verified Prettier formatting and `git diff --check`.
+
 - Completed: Rewrote `README.md` with the Laplace app icon (`src-tauri/icons/128x128@2x.png`), verified capability/repo overview, Apple Silicon download & Gatekeeper instructions, development/test commands, local `.app`/`.dmg` packaging steps, and CI/release workflow documentation. Verified Prettier formatting and `git diff --check`.
 
 - Completed: Made `.github/workflows/release-matrix.yml` manual (`workflow_dispatch` only), replaced `.github/workflows/ci.yml` with `.github/workflows/build.yml` for fast checks on `main` pushes and PRs (`ubuntu-latest`: Prettier lint, `tsc --noEmit`, `vitest run`, `vite build`, and `cargo fmt --check`, skipping slow macOS Rust/Tauri compilation). Verified Prettier formatting, YAML parsing, and `git diff --check`.

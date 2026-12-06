@@ -1,11 +1,13 @@
 <p align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="96" alt="Laplace" />
+  <img src="src-tauri/icons/128x128@2x.png" width="72" alt="Laplace icon" />
 </p>
 
-<h1 align="center">Laplace</h1>
+<p align="center">
+  <img src="src/assets/brand/laplace-wordmark.png" width="280" alt="Laplace" />
+</p>
 
 <p align="center">
-  A local-first desktop workspace for understanding, changing, and verifying software on macOS Apple Silicon.
+  A code editor that uses LLMs at its core to make the most out of your codebase on macOS Apple Silicon.
 </p>
 
 <p align="center">
@@ -16,7 +18,7 @@
 
 ---
 
-Laplace pairs a Tauri + React/TypeScript workbench with an embedded Rust backend and a self-contained [Rook](https://github.com/iamwendellbalagot/rook) (`rook-agent`) runtime. It is scoped to **macOS Apple Silicon (`aarch64`)** and does not scan untrusted repositories or run workspace tools until a project is explicitly opened and trusted.
+Laplace is a code editor built around LLMs from the ground up — pairing a Monaco + React/TypeScript editor, a Rust Tauri backend, and an embedded [Rook](https://github.com/iamwendellbalagot/rook) (`rook-agent`) runtime to help you edit, understand, and verify software in one workspace. Scoped to **macOS Apple Silicon (`aarch64`)**, it does not scan untrusted repositories or run workspace tools until a project is explicitly opened and trusted.
 
 ## Capabilities
 
