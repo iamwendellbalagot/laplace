@@ -26,18 +26,18 @@ env:
 jobs:
   bundle:
     if: github.ref == 'refs/heads/main'
-    name: Release (macos-14 / aarch64)
-    runs-on: macos-14
+    name: Release (macos-15 / aarch64)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
       - uses: pnpm/action-setup@v4
         with:
           version: 10.34.9
           run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           components: rustfmt, clippy
@@ -82,7 +82,7 @@ jobs:
             tag="v${APP_VERSION}-build.${GITHUB_RUN_NUMBER}"
           fi
           title="Laplace ${tag} (macOS Apple Silicon)"
-          notes="$(printf 'Unsigned macOS Apple Silicon (`macos-14` / `aarch64`) build from `main` (`%s`).\n\n- Bundled `rook-agent`: `%s`\n- See `docs/release-qualification.md` for Gatekeeper and beta qualification notes.\n' "${GITHUB_SHA:0:7}" "${RESOLVED_ROOK_VERSION}")"
+          notes="$(printf 'Unsigned macOS Apple Silicon (`macos-15` / `aarch64`) build from `main` (`%s`).\n\n- Bundled `rook-agent`: `%s`\n- See `docs/release-qualification.md` for Gatekeeper and beta qualification notes.\n' "${GITHUB_SHA:0:7}" "${RESOLVED_ROOK_VERSION}")"
           gh release create "$tag" release-assets/* \
             --target "${GITHUB_SHA}" \
             --title "$title" \
