@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Refined `README.md` copy to be concise, natural, and product-focused, keeping Apple Silicon (`aarch64`) as a single install/build note rather than repeating it throughout. Verified Prettier formatting and `git diff --check`.
+
 - Completed: Updated `README.md` header to use the `laplace.` title wordmark image (`src/assets/brand/laplace-wordmark.png`) instead of text heading alongside the app icon, and revised the description to reflect Laplace as an LLM-core code editor. Verified Prettier formatting and `git diff --check`.
 
 - Completed: Rewrote `README.md` with the Laplace app icon (`src-tauri/icons/128x128@2x.png`), verified capability/repo overview, Apple Silicon download & Gatekeeper instructions, development/test commands, local `.app`/`.dmg` packaging steps, and CI/release workflow documentation. Verified Prettier formatting and `git diff --check`.
