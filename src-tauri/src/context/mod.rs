@@ -740,7 +740,7 @@ pub(crate) async fn load_annotations_for_project(
         .collect())
 }
 
-async fn load_pinned_links_for_project(
+pub(crate) async fn load_pinned_links_for_project(
     pool: &SqlitePool,
     project_id: &str,
     operation_id: &str,

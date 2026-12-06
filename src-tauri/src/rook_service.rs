@@ -824,7 +824,31 @@ pub(crate) async fn start_rook_session(
             &request.operation_id,
         )
     })?);
-    let init = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}});
+    let host_context = if !request.isolated_review && !request.ephemeral {
+        if let Ok(pool) = open_domain_database(&app, &database).await {
+            let workspace_key = root.to_string_lossy();
+            let annotations = context::load_annotations_for_project(
+                &pool,
+                workspace_key.as_ref(),
+                &request.operation_id,
+            )
+            .await
+            .unwrap_or_default();
+            let pinned_links = context::load_pinned_links_for_project(
+                &pool,
+                workspace_key.as_ref(),
+                &request.operation_id,
+            )
+            .await
+            .unwrap_or_default();
+            build_rook_host_context(&annotations, &pinned_links)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let init = build_rook_initialize_message(host_context);
     writeln!(stdin, "{}", init).map_err(|_| {
         terminal_error(
             "rook_protocol_failed",
@@ -1502,6 +1526,57 @@ pub(crate) async fn prompt_rook_ask(
     }
 }
 
+pub(crate) fn build_rook_host_context(
+    annotations: &[context::ContextAnnotationRecord],
+    pinned_links: &[context::ContextPinnedLinkRecord],
+) -> Option<serde_json::Value> {
+    if annotations.is_empty() && pinned_links.is_empty() {
+        return None;
+    }
+    let compact_annotations: Vec<serde_json::Value> = annotations
+        .iter()
+        .take(32)
+        .map(|item| {
+            serde_json::json!({
+                "targetKind": item.target_kind,
+                "targetKey": item.target_key,
+                "summary": item.summary,
+            })
+        })
+        .collect();
+    let compact_links: Vec<serde_json::Value> = pinned_links
+        .iter()
+        .take(32)
+        .map(|item| {
+            serde_json::json!({
+                "sourcePath": item.source_path,
+                "targetPath": item.target_path,
+                "relationKind": item.relation_kind,
+                "note": item.note,
+            })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "annotations": compact_annotations,
+        "pinnedLinks": compact_links,
+    }))
+}
+
+pub(crate) fn build_rook_initialize_message(
+    host_context: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut params = serde_json::json!({ "protocolVersion": 1 });
+    if let Some(ctx) = host_context {
+        params["hostContext"] = ctx;
+    }
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": params,
+    })
+}
+
 pub(crate) fn rook_prompt_message(text: &str, context: &str) -> serde_json::Value {
     serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"text":text,"context":context}})
 }
@@ -2147,5 +2222,46 @@ mod rook_build_hmr_guard_tests {
         req.ephemeral = true;
         assert!(!validate_rook_request_flags(&req, RookMode::Build));
         assert!(validate_rook_request_flags(&req, RookMode::Ask));
+    }
+
+    #[test]
+    fn builds_bounded_host_context_initialize_payload() {
+        let mut annotations = Vec::new();
+        for i in 0..40 {
+            annotations.push(context::ContextAnnotationRecord {
+                id: format!("a-{i}"),
+                target_kind: "file".to_owned(),
+                target_key: format!("src/f{i}.ts"),
+                summary: format!("Note {i}"),
+                provenance: "developer_confirmed".to_owned(),
+                source_digest: "abc".to_owned(),
+                stale: false,
+                created_at: 0,
+                updated_at: 0,
+            });
+        }
+        let links = vec![context::ContextPinnedLinkRecord {
+            id: "l-1".to_owned(),
+            source_path: "src/a.ts".to_owned(),
+            target_path: "src-tauri/src/lib.rs".to_owned(),
+            relation_kind: "feeds".to_owned(),
+            note: "Tauri IPC".to_owned(),
+            source_digest: "def".to_owned(),
+            stale: false,
+            created_at: 0,
+            updated_at: 0,
+        }];
+        let host = build_rook_host_context(&annotations, &links).unwrap();
+        assert_eq!(host["annotations"].as_array().unwrap().len(), 32);
+        assert_eq!(host["pinnedLinks"].as_array().unwrap().len(), 1);
+        let init = build_rook_initialize_message(Some(host));
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(init["params"]["protocolVersion"], 1);
+        assert_eq!(
+            init["params"]["hostContext"]["pinnedLinks"][0]["relationKind"],
+            "feeds"
+        );
+        let empty_init = build_rook_initialize_message(build_rook_host_context(&[], &[]));
+        assert!(empty_init["params"].get("hostContext").is_none());
     }
 }
