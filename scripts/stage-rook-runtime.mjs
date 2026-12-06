@@ -94,11 +94,17 @@ try {
   const rookDir = join(outDir, "rook");
   renameSync(extracted, rookDir);
 
-  const pkg = JSON.parse(readFileSync(join(rookDir, "package.json"), "utf8"));
+  const pkgPath = join(rookDir, "package.json");
+  const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
   if (rookVersion && pkg.version !== rookVersion) {
     fail(
       `Packed rook-agent ${pkg.version} does not match requested ${rookVersion}.`,
     );
+  }
+  if (pkg.devDependencies) {
+    // Strip devDependencies so npm 10.x Arborist does not walk dev peer edges under --omit=dev.
+    delete pkg.devDependencies;
+    writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
   }
 
   execFileSync(

@@ -1,5 +1,7 @@
 # Status
 
+- Completed: Fixed `scripts/stage-rook-runtime.mjs` to strip `devDependencies` from the unpacked `rook-agent` staging copy before `npm install --omit=dev` (avoiding npm 10.9.x Arborist `edgesOut` crashes on dev peer graphs under Node `22.19.0`). Verified with Prettier, `node scripts/stage-rook-runtime.mjs --rook-version 0.1.7`, and `git diff --check`.
+
 - Completed: Fixed `.github/workflows/ci.yml` and `.github/workflows/release-matrix.yml` to run on `macos-15` (Apple Silicon) after the `macos-14` runner retirement and to install `pnpm` (`pnpm/action-setup@v4`) before `actions/setup-node@v4` (`cache: pnpm`). Verified YAML parsing and Prettier formatting (`prettier --check`, `git diff --check`).
 
 - Completed: Updated `.github/workflows/release-matrix.yml` to build and publish a macOS Apple Silicon (`macos-14` / `aarch64`) GitHub Release whenever `main` is updated (`push` to `main` or manual dispatch on `main`), staging pinned `rook-agent@0.1.7`, packaging `.dmg` + `ditto` `.app.zip` + `SHA256SUMS.txt`, and publishing with `gh release create`. Verified YAML formatting/lint with Prettier and `git diff --check`.
