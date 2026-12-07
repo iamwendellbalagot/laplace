@@ -1442,7 +1442,7 @@ export function WorkspaceScreen({
               fallback={<p className="editor-loading">Loading editor…</p>}
             >
               <CodeEditor
-                path={`${groupActiveDoc.projectId}/${groupActiveDoc.path}`}
+                path={groupActiveDoc.path}
                 value={groupActiveDoc.content}
                 theme={preferences.theme}
                 fontSize={preferences.editorFontSize}

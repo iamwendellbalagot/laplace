@@ -47,6 +47,7 @@ import {
 } from "./state/workspace-windows";
 import {
   clearMonacoExtraLibs,
+  disposeMonacoModel,
   disposeProjectMonacoModels,
 } from "./features/editor/monaco-lifecycle";
 import {
@@ -599,6 +600,7 @@ export function App({ service, browserPreview = false }: AppProps) {
           useWorkspaceStore.getState().activeProject?.id !== previousProjectId
         ) {
           disposeProjectMonacoModels(previousProjectId);
+          clearMonacoExtraLibs();
         }
       });
     }
@@ -2261,6 +2263,14 @@ export function App({ service, browserPreview = false }: AppProps) {
           }
         : undefined,
     );
+    window.requestAnimationFrame(() => {
+      const stillOpen = useWorkspaceStore
+        .getState()
+        .documents.some((item) => item.key === document.key);
+      if (!stillOpen) {
+        disposeMonacoModel(document.projectId, document.path);
+      }
+    });
   }
 
   function closeDocument(document: EditorDocument, groupId?: string) {

@@ -1,8 +1,29 @@
 import type * as Monaco from "monaco-editor";
 import type { AppService } from "../../services/app-service";
 
-const MAX_HYDRATED_TS_FILES = 80;
-const MAX_HYDRATED_TOTAL_BYTES = 1_048_576;
+const MAX_HYDRATED_TS_FILES = 60;
+const MAX_HYDRATED_TOTAL_BYTES = 524_288;
+
+let lastHydratedSignature: string | null = null;
+let hydrationEpoch = 0;
+
+export function isTypeScriptFamilyLanguage(language: string): boolean {
+  return language === "typescript" || language === "javascript";
+}
+
+export function resetHydratedTsCache(): void {
+  lastHydratedSignature = null;
+  hydrationEpoch += 1;
+}
+
+function fastHash(text: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
 
 export function stripJsonComments(input: string): string {
   let out = "";
@@ -108,27 +129,23 @@ export async function hydrateWorkspaceTypeScript(
   service: AppService,
   monaco: typeof Monaco,
   projectId: string,
-): Promise<void> {
+): Promise<boolean> {
   const tsDefaults = monaco.typescript?.typescriptDefaults;
   const jsDefaults = monaco.typescript?.javascriptDefaults;
-  if (!tsDefaults || !jsDefaults) return;
+  if (!tsDefaults || !jsDefaults) return false;
 
+  const epoch = ++hydrationEpoch;
   const allFiles = await service.listProjectFiles(projectId);
+  if (epoch !== hydrationEpoch) return false;
+
   const tsconfigPath = allFiles.find((file) => file === "tsconfig.json");
+  let tsconfigText = "{}";
   if (tsconfigPath) {
     const read = await service.readProjectFile(projectId, tsconfigPath);
+    if (epoch !== hydrationEpoch) return false;
     if (read.kind === "text" && read.content !== null) {
-      const options = parseTsCompilerOptions(read.content, monaco);
-      tsDefaults.setCompilerOptions(options);
-      jsDefaults.setCompilerOptions({
-        ...options,
-        allowJs: true,
-        checkJs: false,
-      });
+      tsconfigText = read.content;
     }
-  } else {
-    const fallback = parseTsCompilerOptions("{}", monaco);
-    tsDefaults.setCompilerOptions(fallback);
   }
 
   const tsCandidates = allFiles
@@ -137,30 +154,61 @@ export async function hydrateWorkspaceTypeScript(
       const leftTest = /\.(test|spec)\./i.test(left) ? 1 : 0;
       const rightTest = /\.(test|spec)\./i.test(right) ? 1 : 0;
       if (leftTest !== rightTest) return leftTest - rightTest;
+      const leftDts = /\.d\.ts$/i.test(left) ? 0 : 1;
+      const rightDts = /\.d\.ts$/i.test(right) ? 0 : 1;
+      if (leftDts !== rightDts) return leftDts - rightDts;
       return left.localeCompare(right);
     })
     .slice(0, MAX_HYDRATED_TS_FILES);
 
   const libs: Array<{ content: string; filePath: string }> = [];
+  const sigParts: string[] = [
+    projectId,
+    `${tsconfigText.length}:${fastHash(tsconfigText)}`,
+  ];
   let totalBytes = 0;
 
   for (const relPath of tsCandidates) {
     if (totalBytes >= MAX_HYDRATED_TOTAL_BYTES) break;
     try {
       const read = await service.readProjectFile(projectId, relPath);
+      if (epoch !== hydrationEpoch) return false;
       if (read.kind !== "text" || read.content === null) continue;
       if (totalBytes + read.content.length > MAX_HYDRATED_TOTAL_BYTES) continue;
       totalBytes += read.content.length;
       const fullPath = `${projectId}/${relPath}`.replaceAll("\\", "/");
+      const filePath = monaco.Uri.file(fullPath).toString();
       libs.push({
         content: read.content,
-        filePath: monaco.Uri.file(fullPath).toString(),
+        filePath,
       });
+      sigParts.push(
+        `${filePath}:${read.content.length}:${fastHash(read.content)}`,
+      );
     } catch {
       // Skip unreadable file cleanly without aborting workspace hydration.
     }
   }
 
+  if (epoch !== hydrationEpoch) return false;
+
+  const signature = sigParts.join("|");
+  if (signature === lastHydratedSignature) {
+    return false;
+  }
+
+  const options = parseTsCompilerOptions(tsconfigText, monaco);
+  tsDefaults.setCompilerOptions(options);
+  jsDefaults.setCompilerOptions({
+    ...options,
+    allowJs: true,
+    checkJs: false,
+  });
+  // Keep eager model sync disabled so inactive tabs and diff buffers are not
+  // continuously mirrored and type-checked inside ts.worker.
+  tsDefaults.setEagerModelSync(false);
+  jsDefaults.setEagerModelSync(false);
   tsDefaults.setExtraLibs(libs);
-  tsDefaults.setEagerModelSync(true);
+  lastHydratedSignature = signature;
+  return true;
 }

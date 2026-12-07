@@ -1,5 +1,12 @@
 # Status
 
+- Completed: Optimized Monaco RAM usage across editor lifecycle and TypeScript worker hydration (`src/App.tsx`, `src/features/editor/{CodeEditor,WorkspaceScreen,monaco-lifecycle,ts-project-hydration,editor-phase2.test}.ts(x)`):
+  - Fixed doubled `projectId` in `CodeEditor` model URIs via `normalizeProjectRelativePath` and passing relative paths from `WorkspaceScreen` so open editor models match `extraLibs` URIs 1:1 instead of duplicating files inside `ts.worker`.
+  - Added deferred per-tab model disposal (`disposeMonacoModel`) on `finalizeCloseDocument` and cleared `extraLibs` (`clearMonacoExtraLibs`) on project switches.
+  - Replaced `@monaco-editor/react`'s `<Editor>` wrapper in `CodeEditor.tsx` with direct `monacoApi.editor.create(...)` and a bounded 32-entry LRU `editorViewStates` cache (evicted on tab/project close), plus trimmed expensive per-model caches (`stickyScroll`, `semanticHighlighting`, `maxTokenizationLineLength: 4000`).
+  - Gated `hydrateWorkspaceTypeScript` to JS/TS files, disabled `setEagerModelSync(true)`, capped `extraLibs` to 60 files / 512 KiB (prioritizing `.d.ts` and non-test files), and added content-hash fingerprinting (`resetHydratedTsCache` on clear) to avoid rebuilding the TypeScript program on unrelated `syncVersion` bumps.
+  - **Verified:** `tsc --noEmit`, targeted `vitest run src/features/editor/editor-phase2.test.ts` (8 passed), Prettier check, and `git diff --check`.
+
 - Completed: Enabled `hostContext` forwarding (`context_annotations` + `context_pinned_links`) and `ephemeral: true` fast-path signaling on non-isolated ephemeral Rook sessions (`src-tauri/src/rook_service.rs`) so AI Review, Diff Lens, X-Ray, Inline Command, Skill Drafter, and PR Drafter benefit from cached codebase index, session orientation, and workspace guardrails without startup scans (keeping `--isolated-review` isolated). Verified `cargo fmt --check`, `cargo test --locked --lib rook_service` (4 passed), Prettier, and `git diff --check`.
 
 - Completed: Saved live `gpt-6-luna` benchmark summary (`docs/benchmarks.md`), updated `README.md` to cover Laplace Context/X-Ray integration with Rook (`hostContext`) and link the benchmark report, and verified Prettier formatting + `git diff --check`.
