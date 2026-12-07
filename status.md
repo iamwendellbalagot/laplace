@@ -1,5 +1,6 @@
 # Status
 
+- Completed: Reduced Rook token consumption in long Build sessions (see `../rook/status.md`): shorter inline bash and inspect output, stale command-output pruning in outgoing requests, deduplicated unchanged reads, an 80%/120K compaction threshold with a fixed kept boundary, a stable task handoff, and a compact `rook_task` summary. Laplace code is unchanged; `src-tauri/resources/rook-runtime` is restaged from the new Rook build.
 - Completed: Rook no longer bootstraps environments on its own (see `../rook/status.md`):
   - Package and environment installs (npm/pnpm/yarn, pip/uv/poetry, venv creation, cargo/brew/system installs) always need one-time approval, even with Laplace's auto-approve enabled.
   - Checks that cannot start because a tool or module is missing are recorded as blocked, not failed, so Rook reports them and continues instead of installing packages to fix them.
