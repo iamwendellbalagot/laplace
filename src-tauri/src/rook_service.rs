@@ -454,6 +454,29 @@ pub(crate) fn rook_dev_settings_path(app: &tauri::AppHandle) -> Result<PathBuf, 
         })
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct RookCheckoutStamp {
+    cli: Option<std::time::SystemTime>,
+    dist: Option<std::time::SystemTime>,
+    manifest: Option<std::time::SystemTime>,
+}
+
+/// Last checkout that passed `rook --version`, keyed by the files that version output depends on.
+static VALIDATED_ROOK_CHECKOUT: Mutex<Option<(PathBuf, RookCheckoutStamp)>> = Mutex::new(None);
+
+fn rook_checkout_stamp(checkout: &Path) -> RookCheckoutStamp {
+    let modified = |relative: &str| {
+        fs::metadata(checkout.join(relative))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    };
+    RookCheckoutStamp {
+        cli: modified("bin/rook.mjs"),
+        dist: modified("dist/index.js"),
+        manifest: modified("package.json"),
+    }
+}
+
 pub(crate) fn valid_rook_checkout(path: &Path) -> Option<PathBuf> {
     let checkout = fs::canonicalize(path).ok()?;
     let cli = checkout.join("bin/rook.mjs");
@@ -464,6 +487,13 @@ pub(crate) fn valid_rook_checkout(path: &Path) -> Option<PathBuf> {
     {
         return None;
     }
+    let stamp = rook_checkout_stamp(&checkout);
+    if let Ok(cached) = VALIDATED_ROOK_CHECKOUT.lock() {
+        if matches!(cached.as_ref(), Some((path, cached_stamp)) if *path == checkout && *cached_stamp == stamp)
+        {
+            return Some(checkout);
+        }
+    }
     let version = Command::new("node")
         .arg(cli)
         .arg("--version")
@@ -471,6 +501,9 @@ pub(crate) fn valid_rook_checkout(path: &Path) -> Option<PathBuf> {
         .ok()?;
     if !version.status.success() || !String::from_utf8_lossy(&version.stdout).starts_with("rook ") {
         return None;
+    }
+    if let Ok(mut cached) = VALIDATED_ROOK_CHECKOUT.lock() {
+        *cached = Some((checkout.clone(), stamp));
     }
     Some(checkout)
 }
@@ -951,6 +984,7 @@ pub(crate) async fn start_rook_session(
         let restore = prior_session_id
             .as_deref()
             .filter(|saved| sessions.iter().any(|session| session["id"] == *saved));
+        let restored = restore.is_some();
         let session_id = if let Some(saved) = restore {
             let loaded = rook_rpc(
                 &mut stdin,
@@ -989,15 +1023,20 @@ pub(crate) async fn start_rook_session(
                 })?
                 .to_owned()
         };
-        let session_list = rook_rpc(
-            &mut stdin,
-            &mut stdout,
-            4,
-            "session/list",
-            serde_json::json!({}),
-            &request.operation_id,
-        )?;
-        session_summaries = session_list["sessions"].clone();
+        // Reopening a saved session cannot change the listing, so only a newly created session needs a refresh.
+        session_summaries = if restored {
+            session_list["sessions"].clone()
+        } else {
+            rook_rpc(
+                &mut stdin,
+                &mut stdout,
+                4,
+                "session/list",
+                serde_json::json!({}),
+                &request.operation_id,
+            )?["sessions"]
+                .clone()
+        };
         let history = rook_rpc(
             &mut stdin,
             &mut stdout,

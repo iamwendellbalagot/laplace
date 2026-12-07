@@ -1,5 +1,12 @@
 # Status
 
+- Completed: Rook/Laplace inference and startup performance pass after leaving `pi-coding-agent` (see `../rook/status.md` for the Rook side):
+  - Rook now keeps provider wire metadata in history (thinking signatures, text item IDs, redaction, Gemini thought signatures), so OpenAI/Codex reasoning continuity, Anthropic message threads and prompt caches, and Gemini chains survive multi-tool turns.
+  - `rook_service.rs`: reopening a saved session reuses the first `session/list` instead of a second round trip; dev-checkout validation (`node bin/rook.mjs --version`) is cached by the checkout's file mtimes.
+  - Staged the Rook bundle from the local checkout (`pnpm stage:rook -- --local-rook ../rook`).
+  - **Verified:** `cargo fmt --check`, `cargo test --locked --lib rook_` (14 passed).
+  - **Not measured:** no live A/B benchmark against pi-coding-agent yet.
+
 - Completed: Added the Laplace documentation site in `docs-site/` (Astro 6 + Starlight 0.39, JetBrains Mono, Obsidian/Daylight mecha-blueprint theme, 22 pages across Getting Started, Workbench, Rook Agent, Screens, and Reference) with Cloudflare Pages deploy notes (`docs-site/README.md`, `docs-site/public/_headers`) and `.prettierignore` coverage for `docs-site/.astro/`:
   - Pinned to Astro 6 because Starlight 0.43 requires Astro 7, which needs Node `>=22.23.4`, while the repo pins `22.19.0`. `docs-site/.node-version` pins `22.19.0` for Cloudflare.
   - Site URL reads `DOCS_SITE_URL` and falls back to the placeholder `https://laplace.example.com`. Set it to the Cloudflare custom domain before launch.
