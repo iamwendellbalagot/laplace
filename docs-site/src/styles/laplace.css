@@ -1,0 +1,363 @@
+/*
+ * Laplace docs theme: 1990s mecha blueprint console.
+ * Palette mirrors src/styles/tokens.css (Obsidian = dark, Daylight = light).
+ * Every surface is JetBrains Mono, with crisp 1px hairlines and corner reticles.
+ */
+
+:root {
+  --sl-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sl-font-mono: var(--sl-font);
+  --sl-font-system: var(--sl-font);
+  --sl-font-system-mono: var(--sl-font);
+
+  --sl-text-body: 0.9375rem;
+  --sl-text-body-sm: 0.8125rem;
+  --sl-text-h1: 2.25rem;
+  --sl-text-h2: 1.5rem;
+  --sl-text-h3: 1.2rem;
+  --sl-text-h4: 1rem;
+  --sl-text-h5: 0.9rem;
+  --sl-line-height: 1.75;
+  --sl-line-height-headings: 1.25;
+  --sl-content-width: 44rem;
+
+  --sl-color-black: #0b0e12;
+  --sl-color-white: #e6edf3;
+  --sl-color-gray-1: #e6edf3;
+  --sl-color-gray-2: #b6c2cf;
+  --sl-color-gray-3: #7d8998;
+  --sl-color-gray-4: #556170;
+  --sl-color-gray-5: #2a3442;
+  --sl-color-gray-6: #141921;
+  --sl-color-gray-7: #1a212b;
+
+  --sl-color-accent-low: #0f2a1b;
+  --sl-color-accent: #4ade80;
+  --sl-color-accent-high: #86efac;
+  --sl-color-text: #b6c2cf;
+  --sl-color-text-accent: #86efac;
+  --sl-color-text-invert: #07140c;
+  --sl-color-bg: #0b0e12;
+  --sl-color-bg-nav: #10141a;
+  --sl-color-bg-sidebar: #10141a;
+  --sl-color-bg-inline-code: #1a212b;
+  --sl-color-bg-accent: #0f2a1b;
+  --sl-color-hairline: #1f2733;
+  --sl-color-hairline-light: #2a3442;
+  --sl-color-hairline-shade: #0b0e12;
+  --sl-color-backdrop-overlay: rgb(11 14 18 / 70%);
+
+  --sl-color-blue-low: #0c2a2e;
+  --sl-color-blue: #56d4dd;
+  --sl-color-blue-high: #a5f3fc;
+  --sl-color-green-low: #0f2a1b;
+  --sl-color-green: #4ade80;
+  --sl-color-green-high: #bbf7d0;
+  --sl-color-orange-low: #2e2410;
+  --sl-color-orange: #f0b44c;
+  --sl-color-orange-high: #fde68a;
+  --sl-color-red-low: #2e1212;
+  --sl-color-red: #f87171;
+  --sl-color-red-high: #fecaca;
+  --sl-color-purple-low: #22173a;
+  --sl-color-purple: #c4b5fd;
+  --sl-color-purple-high: #ede9fe;
+
+  --ec-brdRad: 2px;
+  --ec-brdWd: 1px;
+}
+
+:root[data-theme="light"] {
+  --sl-color-black: #f6f8fa;
+  --sl-color-white: #0f172a;
+  --sl-color-gray-1: #0f172a;
+  --sl-color-gray-2: #334155;
+  --sl-color-gray-3: #5a6675;
+  --sl-color-gray-4: #7b8794;
+  --sl-color-gray-5: #ccd4df;
+  --sl-color-gray-6: #eef1f5;
+  --sl-color-gray-7: #ffffff;
+
+  --sl-color-accent-low: #dcfce7;
+  --sl-color-accent: #15803d;
+  --sl-color-accent-high: #166534;
+  --sl-color-text: #334155;
+  --sl-color-text-accent: #166534;
+  --sl-color-text-invert: #ffffff;
+  --sl-color-bg: #f6f8fa;
+  --sl-color-bg-nav: #eef1f5;
+  --sl-color-bg-sidebar: #eef1f5;
+  --sl-color-bg-inline-code: #e3e8ef;
+  --sl-color-bg-accent: #dcfce7;
+  --sl-color-hairline: #dde3eb;
+  --sl-color-hairline-light: #ccd4df;
+  --sl-color-hairline-shade: #f6f8fa;
+  --sl-color-backdrop-overlay: rgb(15 23 42 / 36%);
+
+  --sl-color-blue-low: #cffafe;
+  --sl-color-blue: #0e7490;
+  --sl-color-blue-high: #164e63;
+  --sl-color-green-low: #dcfce7;
+  --sl-color-green: #15803d;
+  --sl-color-green-high: #14532d;
+  --sl-color-orange-low: #fef3c7;
+  --sl-color-orange: #b45309;
+  --sl-color-orange-high: #78350f;
+  --sl-color-red-low: #ffe4e6;
+  --sl-color-red: #be123c;
+  --sl-color-red-high: #881337;
+  --sl-color-purple-low: #ede9fe;
+  --sl-color-purple: #6d28d9;
+  --sl-color-purple-high: #4c1d95;
+}
+
+/* Drafting grid behind the whole console, as in the desktop app. */
+body {
+  background-color: var(--sl-color-bg);
+  background-image:
+    radial-gradient(
+      ellipse 70% 30% at 50% 0%,
+      color-mix(in srgb, var(--sl-color-accent) 6%, transparent),
+      transparent 72%
+    ),
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--sl-color-accent) 3%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--sl-color-accent) 3%, transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    100% 100%,
+    32px 32px,
+    32px 32px;
+  background-attachment: fixed;
+}
+
+/* Header: wordmark on a hairline rail. */
+header.header {
+  border-bottom: 1px solid var(--sl-color-hairline-light);
+  background: color-mix(in srgb, var(--sl-color-bg-nav) 94%, transparent);
+  backdrop-filter: blur(6px);
+}
+.site-title img {
+  height: 26px;
+  width: auto;
+}
+
+/* Sidebar: numbered chapters with a phosphor rail on the active page. */
+.sidebar-pane {
+  border-right: 1px solid var(--sl-color-hairline-light);
+}
+.sidebar-content .group-label,
+.sidebar-content .group-label .large {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--sl-color-accent);
+}
+.sidebar-content a {
+  font-size: 0.8125rem;
+  letter-spacing: 0.01em;
+}
+.sidebar-content a[aria-current="page"] {
+  color: var(--sl-color-accent);
+  background: color-mix(in srgb, var(--sl-color-accent) 8%, transparent);
+  box-shadow: inset 2px 0 0 var(--sl-color-accent);
+}
+
+/* Headings: tight tracking, hairline rule under each section. */
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3 {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.sl-markdown-content h2 {
+  display: block;
+  padding-bottom: 0.4em;
+  border-bottom: 1px solid var(--sl-color-hairline-light);
+}
+.sl-markdown-content h3 {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* Spec line under each page title: DOC // designation. */
+.hud-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6em;
+  margin: 0 0 1.25rem;
+  color: var(--sl-color-accent);
+  font: 500 0.72rem/1 var(--sl-font);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.hud-kicker::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: var(--sl-color-accent);
+  box-shadow: 0 0 0 3px
+    color-mix(in srgb, var(--sl-color-accent) 18%, transparent);
+}
+
+/* Corner crop-mark reticles for hero panels and feature frames. */
+.hud-frame {
+  position: relative;
+  margin: 1.5rem 0;
+  padding: 1rem;
+  border: 1px solid var(--sl-color-hairline-light);
+  background: color-mix(in srgb, var(--sl-color-gray-6) 60%, transparent);
+}
+.hud-frame::before,
+.hud-frame::after {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border: 0 solid var(--sl-color-accent);
+  pointer-events: none;
+}
+.hud-frame::before {
+  top: -5px;
+  left: -5px;
+  border-top-width: 2px;
+  border-left-width: 2px;
+}
+.hud-frame::after {
+  right: -5px;
+  bottom: -5px;
+  border-right-width: 2px;
+  border-bottom-width: 2px;
+}
+
+/* Asides: 1px frame, 3px colored rail, flat fill. */
+.starlight-aside {
+  border: 1px solid var(--sl-color-hairline-light);
+  border-left-width: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--sl-color-gray-6) 70%, transparent);
+  box-shadow: none;
+}
+.starlight-aside--note {
+  border-left-color: var(--sl-color-blue);
+}
+.starlight-aside--tip {
+  border-left-color: var(--sl-color-accent);
+}
+.starlight-aside--caution {
+  border-left-color: var(--sl-color-orange);
+}
+.starlight-aside--danger {
+  border-left-color: var(--sl-color-red);
+}
+.starlight-aside__title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Keycaps for shortcuts such as Ctrl + B and Mod + Shift + P. */
+kbd {
+  padding: 0.1em 0.4em 0.15em;
+  border: 1px solid var(--sl-color-hairline-light);
+  border-bottom-width: 2px;
+  border-radius: 2px;
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+  font-family: var(--sl-font-mono);
+  font-size: 0.78em;
+  white-space: nowrap;
+}
+
+/* Inline code reads like a console token. */
+.sl-markdown-content :not(pre) > code {
+  padding: 0.1em 0.35em;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 2px;
+  color: var(--sl-color-gray-1);
+  font-size: 0.85em;
+}
+
+/* Tables: hairline grid, uppercase headers, tabular figures. */
+.sl-markdown-content table {
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+.sl-markdown-content th {
+  color: var(--sl-color-gray-3);
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+/* Hero: chamfered CTAs, mono title block. */
+.hero .tagline {
+  font-size: 1rem;
+  letter-spacing: 0.02em;
+}
+.hero .sl-link-button.primary {
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+  border-radius: 0;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.hero .sl-link-button.secondary {
+  border-radius: 0;
+  letter-spacing: 0.04em;
+}
+
+/* Core loop strip on the landing page. */
+.loop-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--sl-color-hairline-light);
+  background: var(--sl-color-bg-nav);
+}
+.loop-strip > div {
+  padding: 0.9rem 0.8rem;
+  border-right: 1px solid var(--sl-color-hairline-light);
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+  color: var(--sl-color-gray-2);
+}
+/* MDX wraps the cell content in a <p>, so the flex layout lives there. */
+.loop-strip > div > p {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0;
+  line-height: 1.5;
+}
+.loop-strip > div:last-child {
+  border-right: 0;
+}
+.loop-strip > div span {
+  color: var(--sl-color-accent);
+  font-size: 0.68rem;
+  letter-spacing: 0.14em;
+}
+.loop-strip > div strong {
+  color: var(--sl-color-white);
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+@media (max-width: 40rem) {
+  .loop-strip {
+    grid-template-columns: 1fr 1fr;
+  }
+  .loop-strip > div:nth-child(2) {
+    border-right: 0;
+  }
+  .loop-strip > div:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--sl-color-hairline-light);
+  }
+}

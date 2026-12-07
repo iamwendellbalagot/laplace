@@ -1,0 +1,53 @@
+---
+title: laplace.
+description: Documentation for Laplace, a code editor built to get the most out of LLMs.
+template: splash
+hero:
+  title: laplace.
+  tagline: A code editor built to get the most out of LLMs, for engineers who still care about the code.
+  actions:
+    - text: Get started
+      link: /getting-started/installation/
+      icon: right-arrow
+      variant: primary
+    - text: Download for Apple Silicon
+      link: https://github.com/iamwendellbalagot/laplace/releases/latest
+      icon: external
+      variant: secondary
+---
+
+<p class="hud-kicker">DOC-00 // OVERVIEW</p>
+
+Laplace keeps the editor, the agent, and the checks in one loop. The agent is Rook. It works in your repository, shows you what it changed, and runs the checks that prove it works.
+
+## The core loop
+
+<div class="hud-frame">
+  <div class="loop-strip">
+    <div>
+      <span>01</span>
+      <strong>Edit</strong>Monaco workspace with Vim mode
+    </div>
+    <div>
+      <span>02</span>
+      <strong>Ask / Build</strong>Rook works in place or in a worktree
+    </div>
+    <div>
+      <span>03</span>
+      <strong>Verify</strong>Receipts, checks, and evidence
+    </div>
+    <div>
+      <span>04</span>
+      <strong>Review</strong>Delta verdicts before you commit
+    </div>
+  </div>
+</div>
+
+## Start here
+
+- [Install Laplace](/getting-started/installation/) on macOS Apple Silicon.
+- [Learn the core loop](/getting-started/core-loop/) with a worked bug fix.
+- [Browse the screens](/screens/delta/): Delta, System, Arsenal, Defense, and Integrity.
+- [Look up shortcuts](/reference/shortcuts/) and [configuration paths](/reference/configuration-and-data/).
+
+Laplace is in beta. It targets macOS on Apple Silicon and is unsigned. See [Release status](/reference/release-status/) before you rely on it for work you cannot afford to lose.

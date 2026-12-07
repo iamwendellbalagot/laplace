@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Added the Laplace documentation site in `docs-site/` (Astro 6 + Starlight 0.39, JetBrains Mono, Obsidian/Daylight mecha-blueprint theme, 22 pages across Getting Started, Workbench, Rook Agent, Screens, and Reference) with Cloudflare Pages deploy notes (`docs-site/README.md`, `docs-site/public/_headers`) and `.prettierignore` coverage for `docs-site/.astro/`:
+  - Pinned to Astro 6 because Starlight 0.43 requires Astro 7, which needs Node `>=22.23.4`, while the repo pins `22.19.0`. `docs-site/.node-version` pins `22.19.0` for Cloudflare.
+  - Site URL reads `DOCS_SITE_URL` and falls back to the placeholder `https://laplace.example.com`. Set it to the Cloudflare custom domain before launch.
+  - **Verified:** `pnpm build` in `docs-site` (22 pages, Pagefind index, sitemap, 404 page), Prettier check on `docs-site`, and headless Chromium screenshots of the landing page, a content page, and the shortcuts table in Dark, Light, and mobile widths. Not yet deployed to Cloudflare Pages.
+
 - Completed: Optimized Monaco RAM usage across editor lifecycle and TypeScript worker hydration (`src/App.tsx`, `src/features/editor/{CodeEditor,WorkspaceScreen,monaco-lifecycle,ts-project-hydration,editor-phase2.test}.ts(x)`):
   - Fixed doubled `projectId` in `CodeEditor` model URIs via `normalizeProjectRelativePath` and passing relative paths from `WorkspaceScreen` so open editor models match `extraLibs` URIs 1:1 instead of duplicating files inside `ts.worker`.
   - Added deferred per-tab model disposal (`disposeMonacoModel`) on `finalizeCloseDocument` and cleared `extraLibs` (`clearMonacoExtraLibs`) on project switches.
