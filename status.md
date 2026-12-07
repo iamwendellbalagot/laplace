@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Built an unsigned macOS DMG from local checkouts of Rook and PLYTH:
+  - `scripts/stage-rook-runtime.mjs` accepts `--local-plyth <path>`. It packs the PLYTH checkout with `npm pack` (its `prepack` build runs first) and installs that tarball into the staged bundle, instead of the npm `plyth-core` copy.
+  - Staged with `node scripts/stage-rook-runtime.mjs --local-rook ../rook --local-plyth ../plyth`. `manifest.json` records `source: local-checkout` and `plythSource: local-checkout`.
+  - `pnpm tauri:bundle` produced `src-tauri/target/release/bundle/dmg/Laplace_0.1.0_aarch64.dmg` (71 MiB, `hdiutil verify` valid). The packaged app's bundled `plyth-core` matches `../plyth/dist`.
+  - The DMG is not signed or notarized, matching the release-qualification notes. Do not publish it as a release.
 - Completed: Reduced Rook token consumption in long Build sessions (see `../rook/status.md`): shorter inline bash and inspect output, stale command-output pruning in outgoing requests, deduplicated unchanged reads, an 80%/120K compaction threshold with a fixed kept boundary, a stable task handoff, and a compact `rook_task` summary. Laplace code is unchanged; `src-tauri/resources/rook-runtime` is restaged from the new Rook build.
 - Completed: Rook no longer bootstraps environments on its own (see `../rook/status.md`):
   - Package and environment installs (npm/pnpm/yarn, pip/uv/poetry, venv creation, cargo/brew/system installs) always need one-time approval, even with Laplace's auto-approve enabled.

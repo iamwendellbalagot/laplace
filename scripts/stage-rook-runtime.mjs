@@ -3,6 +3,7 @@
 // Usage:
 //   node scripts/stage-rook-runtime.mjs --rook-version 0.1.7 [--node-bin /path/to/node]
 //   node scripts/stage-rook-runtime.mjs --local-rook ../rook   (pre-publish beta bundling only)
+//   add --local-plyth ../plyth to bundle a local plyth-core checkout instead of the registry copy
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -39,6 +40,7 @@ function fail(message) {
 
 const rookVersion = option("--rook-version");
 const localRook = option("--local-rook");
+const localPlyth = option("--local-plyth");
 const nodeBin = resolve(option("--node-bin") ?? process.execPath);
 const outDir = resolve(
   option("--out") ?? join(root, "src-tauri/resources/rook-runtime"),
@@ -49,6 +51,9 @@ if ((rookVersion ? 1 : 0) + (localRook ? 1 : 0) !== 1) {
 }
 if (rookVersion && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(rookVersion)) {
   fail("--rook-version must be an exact version (no ranges or tags).");
+}
+if (localPlyth && !existsSync(join(resolve(localPlyth), "package.json"))) {
+  fail(`No package.json in ${resolve(localPlyth)}.`);
 }
 if (!existsSync(nodeBin)) fail(`Node binary not found: ${nodeBin}`);
 
@@ -119,6 +124,29 @@ try {
     { cwd: rookDir, stdio: "inherit", env: npmEnv },
   );
 
+  if (localPlyth) {
+    // `npm pack` runs plyth-core's prepack build, so the tarball matches the checkout's source.
+    const plythPacked = execFileSync(
+      npm,
+      ["pack", "--pack-destination", scratch, "--json"],
+      { cwd: resolve(localPlyth), encoding: "utf8", env: npmEnv },
+    );
+    const plythTarball = join(scratch, JSON.parse(plythPacked)[0].filename);
+    execFileSync(
+      npm,
+      [
+        "install",
+        "--omit=dev",
+        "--no-save",
+        "--no-audit",
+        "--no-fund",
+        "--package-lock=false",
+        plythTarball,
+      ],
+      { cwd: rookDir, stdio: "inherit", env: npmEnv },
+    );
+  }
+
   for (const forbidden of ["models.json", ".rook", ".git", "auth.json"]) {
     rmSync(join(rookDir, forbidden), { recursive: true, force: true });
   }
@@ -157,6 +185,7 @@ try {
     nodeBin: nodeName,
     rookEntry: "rook/bin/rook.mjs",
     source: localRook ? "local-checkout" : "npm-registry",
+    plythSource: localPlyth ? "local-checkout" : "npm-registry",
     sha256: createHash("sha256").update(readFileSync(stagedNode)).digest("hex"),
   };
   writeFileSync(
