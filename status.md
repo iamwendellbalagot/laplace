@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Rook no longer bootstraps environments on its own (see `../rook/status.md`):
+  - Package and environment installs (npm/pnpm/yarn, pip/uv/poetry, venv creation, cargo/brew/system installs) always need one-time approval, even with Laplace's auto-approve enabled.
+  - Checks that cannot start because a tool or module is missing are recorded as blocked, not failed, so Rook reports them and continues instead of installing packages to fix them.
+  - Restaged the Rook bundle (`pnpm stage:rook -- --local-rook ../rook`).
+
 - Completed: Rook/Laplace inference and startup performance pass after leaving `pi-coding-agent` (see `../rook/status.md` for the Rook side):
   - Rook now keeps provider wire metadata in history (thinking signatures, text item IDs, redaction, Gemini thought signatures), so OpenAI/Codex reasoning continuity, Anthropic message threads and prompt caches, and Gemini chains survive multi-tool turns.
   - `rook_service.rs`: reopening a saved session reuses the first `session/list` instead of a second round trip; dev-checkout validation (`node bin/rook.mjs --version`) is cached by the checkout's file mtimes.
