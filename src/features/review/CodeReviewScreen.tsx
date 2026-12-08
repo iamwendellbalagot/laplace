@@ -153,6 +153,7 @@ function ReviewVerdictWorkspace({
   onOpenDefect,
   onAddNote,
   onFixDefect,
+  onFixSelected,
   onPromoteGuardrail,
 }: {
   result: CodeReviewResult;
@@ -163,6 +164,7 @@ function ReviewVerdictWorkspace({
   onOpenDefect?: (defect: CodeReviewDefect) => void;
   onAddNote?: (defect: CodeReviewDefect) => void;
   onFixDefect?: (defect: CodeReviewDefect) => void;
+  onFixSelected?: (defects: CodeReviewDefect[]) => void;
   onPromoteGuardrail?: (
     defect: CodeReviewDefect,
     target: GuardrailTarget,
@@ -176,6 +178,7 @@ function ReviewVerdictWorkspace({
   >("all");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [guardrailOpen, setGuardrailOpen] = useState(false);
+  const [picked, setPicked] = useState<Set<CodeReviewDefect>>(() => new Set());
 
   const style = VERDICT_STYLE[result.verdict];
   const counts = useMemo(() => {
@@ -212,6 +215,31 @@ function ReviewVerdictWorkspace({
 
   const activeDefect =
     filteredDefects[selectedIndex] ?? filteredDefects[0] ?? null;
+  const pickedDefects = result.defects.filter((defect) => picked.has(defect));
+  const visiblePicked =
+    filteredDefects.length > 0 &&
+    filteredDefects.every((defect) => picked.has(defect));
+
+  function togglePicked(defect: CodeReviewDefect) {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(defect)) next.delete(defect);
+      else next.add(defect);
+      return next;
+    });
+  }
+
+  function toggleVisiblePicked() {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      for (const defect of filteredDefects) {
+        if (visiblePicked) next.delete(defect);
+        else next.add(defect);
+      }
+      return next;
+    });
+  }
+
   const architectureNotes = result.architectureNotes ?? [];
   const testAssessment = result.testAssessment ?? null;
   const omitted = result.omittedPaths.slice(0, 5).join(", ");
@@ -385,6 +413,31 @@ function ReviewVerdictWorkspace({
               </select>
             </div>
 
+            <div className="rev-ai-select-bar">
+              <label className="rev-ai-select-all">
+                <input
+                  type="checkbox"
+                  aria-label="Select all visible findings"
+                  checked={visiblePicked}
+                  disabled={filteredDefects.length === 0}
+                  onChange={toggleVisiblePicked}
+                />
+                <span>{pickedDefects.length} selected</span>
+              </label>
+              {onFixSelected && (
+                <button
+                  type="button"
+                  className="button button-primary anime-cta-chamfer rev-compact-btn"
+                  disabled={pickedDefects.length === 0}
+                  onClick={() => onFixSelected(pickedDefects)}
+                >
+                  {pickedDefects.length
+                    ? `Fix ${pickedDefects.length} selected in Rook →`
+                    : "Select findings to fix"}
+                </button>
+              )}
+            </div>
+
             {filteredDefects.length === 0 ? (
               <p className="rev-muted-copy">
                 No findings match the active filters.
@@ -395,7 +448,21 @@ function ReviewVerdictWorkspace({
                   const active = index === selectedIndex;
                   const cat = defect.category ?? "correctness";
                   return (
-                    <li key={`${defect.filePath}:${defect.line ?? 0}:${index}`}>
+                    <li
+                      key={`${defect.filePath}:${defect.line ?? 0}:${index}`}
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: 6,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${defect.title}`}
+                        checked={picked.has(defect)}
+                        onChange={() => togglePicked(defect)}
+                        style={{ marginTop: 12 }}
+                      />
                       <button
                         type="button"
                         className={`rev-ai-finding-row is-${defect.severity}${active ? " is-active" : ""}`}
@@ -1077,6 +1144,14 @@ export function CodeReviewScreen({
             scopeLabel={activeScopeLabel}
             onOpenDefect={onOpenDefect}
             onAddNote={onAddNote}
+            onFixSelected={
+              sendDraftToRook
+                ? (defects) =>
+                    sendDraftToRook(
+                      buildFixDefectsPrompt(activeScopeLabel, defects),
+                    )
+                : undefined
+            }
             onFixDefect={
               sendDraftToRook
                 ? (defect) =>
