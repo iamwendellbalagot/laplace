@@ -50,6 +50,14 @@ export function useRookEventStream({
     if (!rookSession || browserPreview) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Coalesces rapid mid-run edits into one disk scan; run_settled flushes immediately. */
+    const scheduleWorkspaceSync = (projectId: string) => {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        void syncWorkspaceFromDisk(projectId);
+      }, 500);
+    };
 
     const updateAssistant = (
       runId: string | undefined,
@@ -279,7 +287,7 @@ export function useRookEventStream({
             isMutatingRookTool(toolName) &&
             rookProjectIdRef.current
           ) {
-            void syncWorkspaceFromDisk(rookProjectIdRef.current);
+            scheduleWorkspaceSync(rookProjectIdRef.current);
           }
         } else if (
           agentEvent?.type === "message_complete" &&
@@ -394,6 +402,9 @@ export function useRookEventStream({
           const wasCancelled = agentEvent.aborted === true || store.cancelling;
           store.setCancelling(false);
           const usage = store.contextUsage;
+          const telemetry = agentEvent.telemetry as
+            | { turns?: number; toolErrors?: number; toolMs?: number }
+            | undefined;
           updateAssistant(runId, (message) => ({
             ...message,
             cancelled: wasCancelled ? true : message.cancelled,
@@ -408,6 +419,9 @@ export function useRookEventStream({
                 ? {
                     ...message.stats,
                     elapsedMs: Date.now() - message.stats.startedAt,
+                    turns: telemetry?.turns ?? message.stats.turns,
+                    toolErrors: telemetry?.toolErrors,
+                    toolMs: telemetry?.toolMs ?? message.stats.toolMs,
                     contextTokens: usage?.tokens ?? null,
                     contextWindow: usage?.contextWindow,
                     contextPercent:
@@ -420,6 +434,7 @@ export function useRookEventStream({
           store.setQueueHeld(wasCancelled && store.queuedPrompts.length > 0);
           if (rookModeRef.current === "build" && rookProjectIdRef.current) {
             const projectId = rookProjectIdRef.current;
+            clearTimeout(syncTimer);
             const currentBatch = useRookStore.getState().securityBatch;
             if (
               currentBatch &&
@@ -563,8 +578,7 @@ export function useRookEventStream({
             const latestRook = useRookStore.getState();
             const currentProject = useWorkspaceStore.getState().activeProject;
             const autoEnabled =
-              useAppStore.getState().preferences?.autoReviewAfterBuild !==
-              false;
+              useAppStore.getState().preferences?.autoReviewAfterBuild === true;
             const targetMsg = runId
               ? latestRook.messages.find(
                   (m) => m.role === "assistant" && m.runId === runId,
@@ -613,6 +627,7 @@ export function useRookEventStream({
       if (textDeltaFrame !== undefined)
         window.cancelAnimationFrame(textDeltaFrame);
       pendingTextDelta = null;
+      clearTimeout(syncTimer);
       unlisten?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

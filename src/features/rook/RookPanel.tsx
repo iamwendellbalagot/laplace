@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { AppService } from "../../services/app-service";
+import type {
+  AppService,
+  RookExecutionProfile,
+} from "../../services/app-service";
 import type {
   RookAuthEvent,
   RookAuthPrompt,
@@ -204,6 +207,8 @@ export function RookPanel({
   const [autoApproveConfirmOpen, setAutoApproveConfirmOpen] = useState(false);
   const [autoApprovePending, setAutoApprovePending] = useState(false);
   const [autoApproveError, setAutoApproveError] = useState<string>();
+  const [executionProfile, setExecutionProfile] =
+    useState<RookExecutionProfile>("fast");
   const [worktreeCompareOpen, setWorktreeCompareOpen] = useState(false);
   const [worktreeBusy, setWorktreeBusy] = useState(false);
   const [discardWorktreeConfirm, setDiscardWorktreeConfirm] = useState(false);
@@ -916,6 +921,28 @@ export function RookPanel({
       })
       .catch(() => undefined);
   }, [session, service, setThinkingLevel, setAvailableThinkingLevels]);
+
+  useEffect(() => {
+    if (!session || !service.setRookExecutionProfile) return;
+    void service
+      .setRookExecutionProfile(session)
+      .then((info) => {
+        if (info?.profile) setExecutionProfile(info.profile);
+      })
+      .catch(() => undefined);
+  }, [session, service]);
+
+  async function toggleExecutionProfile() {
+    if (!session || !service.setRookExecutionProfile) return;
+    const next: RookExecutionProfile =
+      executionProfile === "verify" ? "fast" : "verify";
+    try {
+      const res = await service.setRookExecutionProfile(session, next);
+      setExecutionProfile(res?.profile ?? next);
+    } catch (failure) {
+      setError(errorMessage(failure, "Could not change execution profile."));
+    }
+  }
 
   async function cycleThinkingLevel() {
     if (!session) return;
@@ -2521,6 +2548,20 @@ export function RookPanel({
                   </button>
                 )}
 
+                {rookMode === "build" && service.setRookExecutionProfile && (
+                  <button
+                    type="button"
+                    aria-pressed={executionProfile === "verify"}
+                    className={`rook-option-chip${executionProfile === "verify" ? " is-active" : ""}`}
+                    title="Fast settles after edits without verification gating. Verify requires passing checks before the run settles."
+                    disabled={Boolean(runId) || !session}
+                    onClick={() => void toggleExecutionProfile()}
+                  >
+                    <span className="rook-option-dot" aria-hidden="true" />
+                    <span>{executionProfile === "verify" ? "Verify" : "Fast"}</span>
+                  </button>
+                )}
+
                 {rookMode === "build" && workspaceTrusted && (
                   <button
                     type="button"
@@ -2543,33 +2584,33 @@ export function RookPanel({
                   <>
                     <button
                       type="button"
-                      aria-pressed={preferences?.autoReviewAfterBuild !== false}
-                      className={`rook-option-chip is-think${preferences?.autoReviewAfterBuild !== false ? " is-active" : ""}`}
+                      aria-pressed={preferences?.autoReviewAfterBuild === true}
+                      className={`rook-option-chip is-think${preferences?.autoReviewAfterBuild === true ? " is-active" : ""}`}
                       title="Automatically interrogate edited files with adversarial evidence-only checks after Build turns settle"
                       disabled={Boolean(runId)}
                       onClick={() =>
                         void updateAutoReviewPreference({
                           autoReviewAfterBuild:
-                            preferences?.autoReviewAfterBuild === false,
+                            preferences?.autoReviewAfterBuild !== true,
                         })
                       }
                     >
                       <span className="rook-option-dot" aria-hidden="true" />
                       <span>Auto-interrogate</span>
                     </button>
-                    {preferences?.autoReviewAfterBuild !== false && (
+                    {preferences?.autoReviewAfterBuild === true && (
                       <button
                         type="button"
                         aria-pressed={
-                          preferences?.autoFixReviewDefects !== false
+                          preferences?.autoFixReviewDefects === true
                         }
-                        className={`rook-option-chip${preferences?.autoFixReviewDefects !== false ? " is-active" : ""}`}
+                        className={`rook-option-chip${preferences?.autoFixReviewDefects === true ? " is-active" : ""}`}
                         title="Allow up to 1 automatic remediation turn when interrogation finds blocking must-fix defects"
                         disabled={Boolean(runId)}
                         onClick={() =>
                           void updateAutoReviewPreference({
                             autoFixReviewDefects:
-                              preferences?.autoFixReviewDefects === false,
+                              preferences?.autoFixReviewDefects !== true,
                           })
                         }
                       >

@@ -53,6 +53,8 @@ export type RookResponseStats = {
   elapsedMs?: number;
   /** Wall time spent in tool calls, including any approval wait inside them. */
   toolMs?: number;
+  turns?: number;
+  toolErrors?: number;
 };
 
 export type RookChatSegment =

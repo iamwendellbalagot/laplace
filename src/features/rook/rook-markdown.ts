@@ -481,6 +481,9 @@ export function formatResponseStats(stats: RookResponseStats): string {
     if (stats.outputTokens !== undefined && inferenceSeconds > 0)
       parts.push(`${(stats.outputTokens / inferenceSeconds).toFixed(1)} tok/s`);
   }
+  if (stats.turns)
+    parts.push(`${stats.turns} turn${stats.turns === 1 ? "" : "s"}`);
+  if (stats.toolErrors) parts.push(`${stats.toolErrors} tool err`);
   if (stats.model) parts.push(stats.model);
   return parts.join(" · ");
 }

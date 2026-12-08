@@ -101,6 +101,9 @@ import {
   type PullRequestContext,
 } from "./contracts";
 
+/** Rook settlement strictness: `fast` skips verification gating, `verify` requires passing checks. */
+export type RookExecutionProfile = "fast" | "verify";
+
 export interface AppService {
   chooseQualityReport(): Promise<string | null>;
   importQualitySarif(
@@ -501,6 +504,10 @@ export interface AppService {
     sessionId: string,
     level?: string,
   ): Promise<{ current?: string; available?: string[] }>;
+  setRookExecutionProfile?(
+    sessionId: string,
+    profile?: RookExecutionProfile,
+  ): Promise<{ profile?: RookExecutionProfile }>;
   listenRook(listener: (event: RookEvent) => void): Promise<UnlistenFn>;
   stopRookAsk(sessionId: string): Promise<void>;
   cancelRookAsk(sessionId: string, runId: string): Promise<void>;
@@ -1650,6 +1657,21 @@ export class TauriAppService implements AppService {
         sessionId,
         method: "model/thinking",
         params: level !== undefined ? { level } : {},
+      },
+    });
+  }
+
+  async setRookExecutionProfile(
+    sessionId: string,
+    profile?: RookExecutionProfile,
+  ): Promise<{ profile?: RookExecutionProfile }> {
+    return invoke("rook_provider_request", {
+      request: {
+        schemaVersion: IPC_SCHEMA_VERSION,
+        operationId: crypto.randomUUID(),
+        sessionId,
+        method: "execution/profile",
+        params: profile !== undefined ? { profile } : {},
       },
     });
   }

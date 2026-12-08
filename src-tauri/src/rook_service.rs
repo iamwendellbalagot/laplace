@@ -1822,6 +1822,7 @@ pub(crate) async fn rook_provider_request(
                 | "model/list"
                 | "model/select"
                 | "model/thinking"
+                | "execution/profile"
                 | "session/prompt"
                 | "session/list"
                 | "session/new"

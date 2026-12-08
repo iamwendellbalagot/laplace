@@ -1,5 +1,14 @@
 # Status
 
+- Completed: Rook harness overhaul, Laplace side (see `../rook/status.md`, "Harness overhaul"):
+  - **Post-build review off by default (`src/features/shell/use-rook-event-stream.ts`, `src/features/review/post-build-interrogation.ts`, `src/features/rook/RookPanel.tsx`):** Auto-interrogate and Auto-fix 1× run only when the preference is explicitly `true`. Auto-fix 1× shows only when Auto-interrogate is on. Persisted explicit choices are unchanged.
+  - **Fast | Verify chip (`src/features/rook/RookPanel.tsx`, `src/services/app-service.ts`, `src-tauri/src/rook_service.rs`):** Build-mode chip that sends the `execution/profile` RPC through the existing `rook_provider_request` allow-list. It reads the current profile when a session starts. Settling then requires passing checks in Verify.
+  - **Run telemetry in the Dock (`src/state/rook-store.ts`, `src/features/rook/rook-markdown.ts`, `src/features/shell/use-rook-event-stream.ts`):** Stats show `N turns` and `N tool err` from `run_settled.telemetry`. Tool time comes from the same payload.
+  - **Calmer disk sync (`src/features/shell/use-rook-event-stream.ts`):** Mid-run mutating-tool syncs are debounced 500 ms. Settling flushes immediately, and unmounting clears the timer.
+  - **Staged:** `pnpm stage:rook -- --local-rook ../rook` (`src-tauri/resources/rook-runtime`, gitignored).
+  - **Verified:** `pnpm typecheck`; `vitest run` on `src/features/rook/rook-markdown.test.ts` and `src/features/review/post-build-interrogation.test.ts` (17 passed); `cargo test --locked --lib rook_service` (4 passed). `src/services/app-service.test.ts` has one failing test (`read_git_file_diff` invocation expecting no `useMergeBase`). It is not in the code I touched and was not fixed here.
+  - **Not done:** the `fastModel` UI preference (policy file only for now), and the bounded-turn Dock `/interrogate` mode (deferred until a quality benchmark exists).
+
 - Completed: Fixed "Failed to send pull request draft prompt." when drafting a PR with Rook:
   - **Root cause:** `get_pull_request_context` allows diffs up to 120 KB, but `prompt_rook_ask` rejects prompts over 64,000 UTF-8 bytes (`invalid_rook_prompt`). The drafter embedded the whole diff. `TauriAppService.promptRookAsk` also did not normalize IPC errors, so the real message was replaced by the generic fallback.
   - **Fix (`src/features/review/pull-request-drafter.ts`, `src/services/app-service.ts`):** Added `buildPullRequestDraftPrompt`, which caps the prompt at 56,000 UTF-8 bytes. It caps instructions, template, and commits, packs whole diff file sections, truncates the first section if it alone is too large, and lists omitted files. `promptRookAsk` now throws `AppServiceError`. The ephemeral session is stopped when the prompt send fails.

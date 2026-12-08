@@ -386,8 +386,8 @@ export async function triggerTurnInterrogation(options: {
   const preferences = useAppStore.getState().preferences;
   const autoFixEnabled =
     !manual &&
-    preferences?.autoReviewAfterBuild !== false &&
-    preferences?.autoFixReviewDefects !== false;
+    preferences?.autoReviewAfterBuild === true &&
+    preferences?.autoFixReviewDefects === true;
 
   if (!shouldTriggerAutoFix(result, attempt, autoFixEnabled)) {
     return;
