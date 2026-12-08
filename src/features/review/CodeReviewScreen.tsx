@@ -413,14 +413,15 @@ function ReviewVerdictWorkspace({
               </select>
             </div>
 
-            <div className="rev-ai-select-bar">
-              <label className="rev-ai-select-all">
+            <div className="rev-review-controls">
+              <label className="rev-review-model-field">
                 <input
                   type="checkbox"
                   aria-label="Select all visible findings"
                   checked={visiblePicked}
                   disabled={filteredDefects.length === 0}
                   onChange={toggleVisiblePicked}
+                  style={{ accentColor: "var(--brass)" }}
                 />
                 <span>{pickedDefects.length} selected</span>
               </label>
@@ -450,18 +451,14 @@ function ReviewVerdictWorkspace({
                   return (
                     <li
                       key={`${defect.filePath}:${defect.line ?? 0}:${index}`}
-                      style={{
-                        display: "flex",
-                        alignItems: "flex-start",
-                        gap: 6,
-                      }}
+                      style={{ display: "flex", alignItems: "center", gap: 8 }}
                     >
                       <input
                         type="checkbox"
                         aria-label={`Select ${defect.title}`}
                         checked={picked.has(defect)}
                         onChange={() => togglePicked(defect)}
-                        style={{ marginTop: 12 }}
+                        style={{ accentColor: "var(--brass)", flexShrink: 0 }}
                       />
                       <button
                         type="button"
