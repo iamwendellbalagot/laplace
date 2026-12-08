@@ -431,5 +431,19 @@ describe("changeset packing", () => {
     });
     expect(prompt).toContain("=== PRE-COMPUTED IMPACT & CALLER MAP ===");
     expect(prompt).toContain("src/main.ts:4");
+    expect(prompt).toContain("Test Necessity & Simplification");
+
+    const overTested = parseCodeReviewResponse(
+      JSON.stringify({
+        verdict: "good_to_go",
+        testAssessment: {
+          status: "over_tested",
+          summary: "Mocks out internal helper unnecessarily.",
+          recommendedCases: ["Remove redundant mock setup in foo.test.ts"],
+        },
+        defects: [],
+      }),
+    );
+    expect(overTested.testAssessment?.status).toBe("over_tested");
   });
 });

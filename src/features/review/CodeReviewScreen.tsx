@@ -58,6 +58,7 @@ const CATEGORY_LABEL: Record<CodeReviewDefectCategory, string> = {
 const TEST_STATUS_LABEL = {
   adequate: { label: "TESTS ADEQUATE", tone: "is-good" },
   missing_tests: { label: "TESTS NEEDED", tone: "is-caution" },
+  over_tested: { label: "CAN SIMPLIFY TESTS", tone: "is-caution" },
   not_needed: { label: "NO TESTS NEEDED", tone: "is-neutral" },
 } as const;
 

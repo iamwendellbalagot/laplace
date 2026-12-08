@@ -24,7 +24,7 @@ export type CodeReviewDefectCategory =
   | "performance";
 
 export interface CodeReviewTestAssessment {
-  status: "adequate" | "missing_tests" | "not_needed";
+  status: "adequate" | "missing_tests" | "over_tested" | "not_needed";
   summary: string;
   recommendedCases: string[];
 }
@@ -522,14 +522,14 @@ export function buildCodeReviewPrompt(
     "1. Correctness & Edge Cases: bugs, regressions, race conditions, null/empty/error states, broken IPC/wire contracts or missing companion updates.",
     "2. Architecture & Ownership: wrong abstraction boundaries, business logic leaking into UI/components, duplicated helpers, or tight coupling.",
     "3. Code Structure & Cleanliness: overly complex control flow, brittle assumptions, dead/redundant paths, unclear state transitions.",
-    "4. Test Coverage & Necessity: explicitly judge whether automated tests are necessary for this change, whether existing tests cover the new branches, and what test cases are missing.",
+    '4. Test Necessity & Simplification: judge whether automated tests are actually needed (trivial/wiring-only edits need none). If tests were added or changed, check whether they can be simplified, are over-mocked/testing implementation details, or contain redundant/unnecessary tests that should be stripped—emit `category: "testing"` findings with `currentCode` and simplified `suggestedCode` (or removal). Otherwise, note only genuinely missing behavioral/edge-case tests.',
     "5. Security & Performance: trust boundaries, injection/path traversal, unbounded loops/IPC/renders.",
     "Speed & tool discipline: start from the attached diff and pre-computed impact map below. Only call read-only tools (`read`, `rook_search`, `rook_inspect`) when needed to verify a suspected bug or caller not shown in the diff; batch independent reads in parallel and avoid redundant repo-wide scans. Do not edit files or run commands.",
     "Copilot-style concrete suggestions: for every code-level finding, include `currentCode` (exact snippet from the diff/file) and `suggestedCode` (drop-in replacement snippet) whenever a localized code fix applies. Omit trivial formatting/prettier nitpicks.",
-    "Severity: must_fix = proven bug, regression, broken contract, data loss, or security issue. risk = verified non-blocking edge case, structural/architectural flaw likely to cause bugs, or missing required tests. suggestion = meaningful clean-code, simplification, or architectural improvement.",
+    "Severity: must_fix = proven bug, regression, broken contract, data loss, or security issue. risk = verified non-blocking edge case, structural/architectural flaw likely to cause bugs, or missing required tests. suggestion = meaningful clean-code, simplification, or test-trimming improvement.",
     "Verdict: good_to_go = no must_fix and no risk findings. ship_with_caution = no must_fix, but risks or missing verification exist. fix_before_merge = at least one must_fix.",
     "Return ONLY valid JSON, with no markdown outside it:",
-    '{"verdict":"good_to_go|ship_with_caution|fix_before_merge","summary":"2-3 sentence senior review overview","architectureNotes":["concise architectural/structure observation"],"testAssessment":{"status":"adequate|missing_tests|not_needed","summary":"whether tests are necessary and why","recommendedCases":["specific test case to add"]},"reasoning":["why this verdict, grounded in code evidence"],"verified":["what you checked in the diff/codebase"],"gaps":["what you could not verify"],"defects":[{"severity":"must_fix|risk|suggestion","category":"correctness|architecture|structure|testing|security|performance","file":"path","line":1,"endLine":1,"title":"short label","detail":"why this is wrong or risky and what breaks (with file:line evidence)","currentCode":"offending code snippet","suggestedCode":"replacement code snippet","fix":"concrete remediation guidance"}]}',
+    '{"verdict":"good_to_go|ship_with_caution|fix_before_merge","summary":"2-3 sentence senior review overview","architectureNotes":["concise architectural/structure observation"],"testAssessment":{"status":"adequate|missing_tests|over_tested|not_needed","summary":"whether tests are necessary, bloated/simplifiable, or missing","recommendedCases":["specific missing test case or test to simplify/remove"]},"reasoning":["why this verdict, grounded in code evidence"],"verified":["what you checked in the diff/codebase"],"gaps":["what you could not verify"],"defects":[{"severity":"must_fix|risk|suggestion","category":"correctness|architecture|structure|testing|security|performance","file":"path","line":1,"endLine":1,"title":"short label","detail":"why this is wrong or risky and what breaks (with file:line evidence)","currentCode":"offending code snippet","suggestedCode":"replacement code snippet","fix":"concrete remediation guidance"}]}',
     `Limit findings to the ${MAX_LIST_ITEMS} most important.`,
     changeset.impactSummary
       ? `=== PRE-COMPUTED IMPACT & CALLER MAP ===\n${changeset.impactSummary}`
@@ -635,6 +635,7 @@ function parseTestAssessment(raw: unknown): CodeReviewTestAssessment | null {
   const status =
     obj.status === "adequate" ||
     obj.status === "missing_tests" ||
+    obj.status === "over_tested" ||
     obj.status === "not_needed"
       ? obj.status
       : null;
