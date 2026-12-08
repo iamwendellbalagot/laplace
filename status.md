@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Fixed "Failed to send pull request draft prompt." when drafting a PR with Rook:
+  - **Root cause:** `get_pull_request_context` allows diffs up to 120 KB, but `prompt_rook_ask` rejects prompts over 64,000 UTF-8 bytes (`invalid_rook_prompt`). The drafter embedded the whole diff. `TauriAppService.promptRookAsk` also did not normalize IPC errors, so the real message was replaced by the generic fallback.
+  - **Fix (`src/features/review/pull-request-drafter.ts`, `src/services/app-service.ts`):** Added `buildPullRequestDraftPrompt`, which caps the prompt at 56,000 UTF-8 bytes. It caps instructions, template, and commits, packs whole diff file sections, truncates the first section if it alone is too large, and lists omitted files. `promptRookAsk` now throws `AppServiceError`. The ephemeral session is stopped when the prompt send fails.
+  - **Verified:** `pnpm typecheck`; `vitest run src/features/review/pull-request-drafter.test.ts` (new budget tests) and the new `promptRookAsk` error test in `src/services/app-service.test.ts`. One unrelated test, `invokes Plan 12 continuity…` in `app-service.test.ts`, already fails on `2551c40` and is not addressed here.
+
 - Completed: Added multi-select fixing to Rook dock AI review results (`src/features/rook/RookPanel.tsx`):
   - Each interrogation finding has a checkbox keyed by message index and finding content, so re-runs cannot reuse a stale selection.
   - When findings are checked, a `Fix N selected →` button sends them to Rook in one prompt via `buildFixDefectsPrompt`.

@@ -1594,16 +1594,19 @@ export class TauriAppService implements AppService {
     context?: string,
     disposition?: "normal" | "steer" | "follow_up",
   ): Promise<void> {
-    await invoke("prompt_rook_ask", {
-      request: {
-        schemaVersion: IPC_SCHEMA_VERSION,
-        operationId: crypto.randomUUID(),
-        sessionId,
-        text,
-        ...(context ? { context } : {}),
-        ...(disposition ? { disposition } : {}),
-      },
-    });
+    const request = {
+      schemaVersion: IPC_SCHEMA_VERSION,
+      operationId: crypto.randomUUID(),
+      sessionId,
+      text,
+      ...(context ? { context } : {}),
+      ...(disposition ? { disposition } : {}),
+    };
+    try {
+      await invoke("prompt_rook_ask", { request });
+    } catch (error) {
+      throw normalizeError(error, request.operationId);
+    }
   }
 
   async compactRookSession(

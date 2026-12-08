@@ -365,6 +365,25 @@ describe("TauriAppService", () => {
     });
   });
 
+  it("surfaces structured Rook prompt rejections as AppServiceError", async () => {
+    mocks.invoke.mockRejectedValueOnce({
+      schemaVersion: 1,
+      code: "invalid_rook_prompt",
+      message: "The Ask prompt exceeds supported limits.",
+      operationId: "op-prompt-1",
+      retryable: false,
+    });
+
+    await expect(
+      new TauriAppService().promptRookAsk("session1", "Huge prompt"),
+    ).rejects.toMatchObject({
+      name: "AppServiceError",
+      code: "invalid_rook_prompt",
+      message: "The Ask prompt exceeds supported limits.",
+      retryable: false,
+    });
+  });
+
   it("requests Rook models and submits selected model through native IPC", async () => {
     mocks.invoke
       .mockResolvedValueOnce({ models: [], currentModel: null })
