@@ -363,6 +363,7 @@ export interface AppService {
       checkpointId?: string;
       baseRef?: string;
       headRef?: string;
+      useMergeBase?: boolean;
     },
   ): Promise<GitDiffPair>;
   getGitFileBlame?(
@@ -378,6 +379,7 @@ export interface AppService {
     projectId: string,
     baseRef: string,
     headRef: string,
+    options?: { useMergeBase?: boolean },
   ): Promise<GitRefDiffFile[]>;
   toggleReviewCommentResolved(
     projectId: string,
@@ -1181,6 +1183,7 @@ export class TauriAppService implements AppService {
       checkpointId?: string;
       baseRef?: string;
       headRef?: string;
+      useMergeBase?: boolean;
     },
   ): Promise<GitDiffPair> {
     const request = {
@@ -1191,6 +1194,7 @@ export class TauriAppService implements AppService {
       checkpointId: options?.checkpointId ?? null,
       baseRef: options?.baseRef ?? null,
       headRef: options?.headRef ?? null,
+      useMergeBase: options?.useMergeBase ?? false,
     };
     try {
       return await invoke<GitDiffPair>("read_git_file_diff_pair", { request });
@@ -1238,11 +1242,13 @@ export class TauriAppService implements AppService {
     projectId: string,
     baseRef: string,
     headRef: string,
+    options?: { useMergeBase?: boolean },
   ): Promise<GitRefDiffFile[]> {
     const request = {
       ...this.workspaceRequest(projectId),
       baseRef,
       headRef,
+      useMergeBase: options?.useMergeBase ?? false,
     };
     try {
       return await invoke<GitRefDiffFile[]>("list_git_ref_diff_files", {

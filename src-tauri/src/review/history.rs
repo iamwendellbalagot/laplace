@@ -302,9 +302,10 @@ pub(crate) fn list_git_ref_diff_files_at(
     root: &Path,
     base_ref: &str,
     head_ref: &str,
+    use_merge_base: bool,
     operation_id: &str,
 ) -> Result<Vec<GitRefDiffFile>, IpcError> {
-    let base_sha = resolve_git_commit_or_empty_tree(root, base_ref, operation_id)?;
+    let raw_base_sha = resolve_git_commit_or_empty_tree(root, base_ref, operation_id)?;
     let head_sha = resolve_git_commit_or_empty_tree(root, head_ref, operation_id)?;
     if head_sha == EMPTY_TREE_SHA {
         return Err(terminal_error(
@@ -313,6 +314,8 @@ pub(crate) fn list_git_ref_diff_files_at(
             operation_id,
         ));
     }
+    let base_sha =
+        resolve_effective_base_sha(root, &raw_base_sha, &head_sha, use_merge_base, operation_id)?;
 
     let status_out = git_read_raw(
         root,

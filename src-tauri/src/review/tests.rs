@@ -551,7 +551,7 @@ async fn blame_commit_history_and_ref_compare_handle_worktree_root_and_invalid_r
     // Root commit diff against EMPTY_TREE
     let root_sha = &history.commits[1].sha;
     let root_files =
-        list_git_ref_diff_files_at(&root, "EMPTY_TREE", root_sha, "op-root-diff").unwrap();
+        list_git_ref_diff_files_at(&root, "EMPTY_TREE", root_sha, false, "op-root-diff").unwrap();
     assert_eq!(root_files.len(), 2);
     assert!(root_files
         .iter()
@@ -559,9 +559,15 @@ async fn blame_commit_history_and_ref_compare_handle_worktree_root_and_invalid_r
 
     // Second commit diff pair against parent
     let head_sha = &history.commits[0].sha;
-    let pair =
-        read_git_file_diff_pair_refs_at(&root, "added.ts", root_sha, head_sha, "op-ref-pair")
-            .unwrap();
+    let pair = read_git_file_diff_pair_refs_at(
+        &root,
+        "added.ts",
+        root_sha,
+        head_sha,
+        false,
+        "op-ref-pair",
+    )
+    .unwrap();
     assert_eq!(pair.status, "added");
     assert_eq!(pair.original.as_deref(), Some(""));
     assert_eq!(
@@ -570,11 +576,56 @@ async fn blame_commit_history_and_ref_compare_handle_worktree_root_and_invalid_r
     );
 
     // Unsafe refs rejected
-    let bad_ref = list_git_ref_diff_files_at(&root, "--exec=sh", "HEAD", "op-bad").unwrap_err();
+    let bad_ref =
+        list_git_ref_diff_files_at(&root, "--exec=sh", "HEAD", false, "op-bad").unwrap_err();
     assert_eq!(bad_ref.code, "invalid_git_ref");
     let range_ref =
-        list_git_ref_diff_files_at(&root, "HEAD~1..HEAD", "HEAD", "op-bad2").unwrap_err();
+        list_git_ref_diff_files_at(&root, "HEAD~1..HEAD", "HEAD", false, "op-bad2").unwrap_err();
     assert_eq!(range_ref.code, "invalid_git_ref");
+
+    // Merge-base branch comparison isolates feature changes from base branch advances
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?} failed", args);
+    };
+    run_git(&["checkout", "-b", "feature/review-test"]);
+    fs::write(root.join("feature.ts"), "export const feature = 1;\n").unwrap();
+    run_git(&["add", "feature.ts"]);
+    run_git(&["commit", "-m", "feat: branch change"]);
+    run_git(&["checkout", "-"]);
+    fs::write(root.join("base-only.ts"), "export const baseOnly = 1;\n").unwrap();
+    run_git(&["add", "base-only.ts"]);
+    run_git(&["commit", "-m", "chore: base advance"]);
+    let two_dot =
+        list_git_ref_diff_files_at(&root, "HEAD", "feature/review-test", false, "op-2dot").unwrap();
+    assert!(two_dot.iter().any(|f| f.path == "base-only.ts"));
+    let merge_base_files =
+        list_git_ref_diff_files_at(&root, "HEAD", "feature/review-test", true, "op-3dot").unwrap();
+    assert_eq!(
+        merge_base_files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["feature.ts"]
+    );
+    let merge_base_pair = read_git_file_diff_pair_refs_at(
+        &root,
+        "feature.ts",
+        "HEAD",
+        "feature/review-test",
+        true,
+        "op-3dot-pair",
+    )
+    .unwrap();
+    assert_eq!(merge_base_pair.status, "added");
+    assert_eq!(
+        merge_base_pair.modified.as_deref(),
+        Some("export const feature = 1;\n")
+    );
 
     // Untracked subdirectories expand to real files, never trailing-slash directories
     fs::create_dir_all(root.join("nested/sub")).unwrap();

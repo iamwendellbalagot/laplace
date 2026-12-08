@@ -9,6 +9,7 @@ import {
   changesetFromWorktreeSnapshot,
   collectHunkChangeset,
   formatExecutionChecksSummary,
+  formatImpactSummary,
   formatReceiptChecksSummary,
   parseCodeReviewResponse,
   shouldTriggerAutoFix,
@@ -330,5 +331,105 @@ describe("changeset packing", () => {
       "pnpm test: passed exit=0 digest=digestne [FRESH]",
     );
     expect(checkSummary).not.toContain("old failure");
+  });
+
+  it("parses senior-engineer fields (architectureNotes, testAssessment, suggestions, code diffs) and attaches impact summary", () => {
+    const parsed = parseCodeReviewResponse(
+      JSON.stringify({
+        verdict: "good_to_go",
+        summary: "Clean handler with one structural suggestion.",
+        architectureNotes: ["Keep validation in service layer instead of UI."],
+        testAssessment: {
+          status: "missing_tests",
+          summary: "New edge case in parser lacks unit coverage.",
+          recommendedCases: ["Handle empty branch list"],
+        },
+        defects: [
+          {
+            severity: "suggestion",
+            category: "structure",
+            file: "src/app.ts",
+            line: 10,
+            endLine: 14,
+            title: "Extract shared guard",
+            detail: "Duplicated check across two handlers.",
+            currentCode: "if (!x) return;\nif (!x.id) return;",
+            suggestedCode: "if (!x?.id) return;",
+            fix: "Combine into a single early guard.",
+          },
+        ],
+      }),
+    );
+
+    expect(parsed.verdict).toBe("good_to_go");
+    expect(parsed.architectureNotes).toEqual([
+      "Keep validation in service layer instead of UI.",
+    ]);
+    expect(parsed.testAssessment).toEqual({
+      status: "missing_tests",
+      summary: "New edge case in parser lacks unit coverage.",
+      recommendedCases: ["Handle empty branch list"],
+    });
+    expect(parsed.defects[0]).toMatchObject({
+      severity: "suggestion",
+      category: "structure",
+      filePath: "src/app.ts",
+      line: 10,
+      endLine: 14,
+      currentCode: "if (!x) return;\nif (!x.id) return;",
+      suggestedCode: "if (!x?.id) return;",
+    });
+
+    const impactSummary = formatImpactSummary({
+      projectId: "/repo",
+      sourceDigest: "abc",
+      changedFilesCount: 1,
+      warnings: [
+        {
+          kind: "missing_test",
+          severity: "medium",
+          message: "No test updated",
+          paths: ["src/app.ts"],
+        },
+      ],
+      files: [
+        {
+          path: "src/app.ts",
+          role: "api_service",
+          summary: "Service",
+          directCallers: [
+            {
+              filePath: "src/main.ts",
+              line: 4,
+              provenance: "observed",
+              evidence: "import",
+              alsoChanged: false,
+            },
+          ],
+          relatedTests: [
+            {
+              filePath: "src/app.test.ts",
+              provenance: "observed",
+              evidence: "import",
+              alsoChanged: false,
+            },
+          ],
+          staleNote: null,
+        },
+      ],
+      recommendedChecks: [],
+    });
+    expect(impactSummary).toContain("src/app.ts: role=api_service");
+    expect(impactSummary).toContain("callers=[src/main.ts:4]");
+    expect(impactSummary).toContain("tests=[src/app.test.ts]");
+
+    const prompt = buildCodeReviewPrompt("Branch feat vs main", {
+      text: "diff",
+      fileCount: 1,
+      omittedPaths: [],
+      impactSummary,
+    });
+    expect(prompt).toContain("=== PRE-COMPUTED IMPACT & CALLER MAP ===");
+    expect(prompt).toContain("src/main.ts:4");
   });
 });

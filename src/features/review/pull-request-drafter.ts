@@ -1,7 +1,10 @@
 import type { AppService } from "../../services/app-service";
 import type { PullRequestContext } from "../../services/contracts";
 import { useRookStore } from "../../state/rook-store";
-import { joinRookTurnText } from "../rook/rook-markdown";
+import {
+  extractRookPermissionRequestId,
+  joinRookTurnText,
+} from "../rook/rook-markdown";
 
 export interface PullRequestDraft {
   title: string;
@@ -116,12 +119,7 @@ export async function draftPullRequestWithRook(options: {
           | undefined;
         const agentEvent = params?.event as Record<string, unknown> | undefined;
         if (method === "session/request_permission") {
-          const requestId =
-            typeof params?.requestId === "string"
-              ? params.requestId
-              : typeof params?.id === "string"
-                ? params.id
-                : "";
+          const requestId = extractRookPermissionRequestId(event.message);
           if (requestId) {
             void service
               .respondRookPermission(sessionId, requestId, "deny")

@@ -98,6 +98,8 @@ pub(crate) struct DiffPairRequest {
     base_ref: Option<String>,
     #[serde(default)]
     head_ref: Option<String>,
+    #[serde(default)]
+    use_merge_base: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -190,6 +192,8 @@ pub(crate) struct ListGitRefDiffFilesRequest {
     project_id: String,
     base_ref: String,
     head_ref: String,
+    #[serde(default)]
+    use_merge_base: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -399,6 +403,26 @@ fn resolve_git_commit_or_empty_tree(
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+pub(super) fn resolve_effective_base_sha(
+    root: &Path,
+    base_sha: &str,
+    head_sha: &str,
+    use_merge_base: bool,
+    operation_id: &str,
+) -> Result<String, IpcError> {
+    if !use_merge_base || base_sha == EMPTY_TREE_SHA || head_sha == EMPTY_TREE_SHA {
+        return Ok(base_sha.to_owned());
+    }
+    let output = git_read_raw(root, &["merge-base", base_sha, head_sha], operation_id)?;
+    if output.status.success() {
+        let merged = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !merged.is_empty() {
+            return Ok(merged);
+        }
+    }
+    Ok(base_sha.to_owned())
+}
+
 fn read_git_file_at_revision(
     root: &Path,
     rev_sha: &str,
@@ -491,10 +515,11 @@ pub(crate) fn read_git_file_diff_pair_refs_at(
     relative_path: &str,
     base_ref: &str,
     head_ref: &str,
+    use_merge_base: bool,
     operation_id: &str,
 ) -> Result<GitDiffPair, IpcError> {
     validate_safe_relative_path(relative_path, operation_id)?;
-    let base_sha = resolve_git_commit_or_empty_tree(root, base_ref, operation_id)?;
+    let raw_base_sha = resolve_git_commit_or_empty_tree(root, base_ref, operation_id)?;
     let head_sha = resolve_git_commit_or_empty_tree(root, head_ref, operation_id)?;
     if head_sha == EMPTY_TREE_SHA {
         return Err(terminal_error(
@@ -503,6 +528,8 @@ pub(crate) fn read_git_file_diff_pair_refs_at(
             operation_id,
         ));
     }
+    let base_sha =
+        resolve_effective_base_sha(root, &raw_base_sha, &head_sha, use_merge_base, operation_id)?;
 
     let base_read = read_git_file_at_revision(root, &base_sha, relative_path, operation_id)?;
     let head_read = read_git_file_at_revision(root, &head_sha, relative_path, operation_id)?;
@@ -1106,6 +1133,7 @@ pub(crate) async fn read_git_file_diff_pair(
             &request.relative_path,
             base_ref,
             head_ref,
+            request.use_merge_base.unwrap_or(false),
             &request.operation_id,
         );
     }
@@ -3092,9 +3120,10 @@ pub(crate) async fn list_git_ref_diff_files(
     let root = canonical_git_root(&request.project_id, &request.operation_id)?;
     let base_ref = request.base_ref.clone();
     let head_ref = request.head_ref.clone();
+    let use_merge_base = request.use_merge_base.unwrap_or(false);
     let operation_id = request.operation_id.clone();
     tokio::task::spawn_blocking(move || {
-        list_git_ref_diff_files_at(&root, &base_ref, &head_ref, &operation_id)
+        list_git_ref_diff_files_at(&root, &base_ref, &head_ref, use_merge_base, &operation_id)
     })
     .await
     .map_err(|_| {

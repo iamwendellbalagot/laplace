@@ -5,16 +5,19 @@ import type {
   RookEvent,
   RookModel,
   RookTaskReceiptSummary,
+  WorkspaceImpactReport,
 } from "../../services/contracts";
 import { useRookStore } from "../../state/rook-store";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import {
   extractReadFileFromToolSummary,
+  extractRookPermissionRequestId,
   joinRookTurnText,
 } from "../rook/rook-markdown";
 import {
   buildCodeReviewPrompt,
   formatExecutionChecksSummary,
+  formatImpactSummary,
   formatReceiptChecksSummary,
   parseCodeReviewResponse,
   type CodeReviewChangeset,
@@ -182,6 +185,7 @@ export async function runCodeReview(options: {
   label: string;
   collect: () => Promise<CodeReviewChangeset>;
   executions?: readonly ExecutionRecord[];
+  impactReport?: WorkspaceImpactReport;
   receipt?: RookTaskReceiptSummary | null;
   worktreePath?: string;
   modelOverride?: { provider: string; id: string } | null;
@@ -193,6 +197,7 @@ export async function runCodeReview(options: {
     label,
     collect,
     executions,
+    impactReport,
     receipt,
     worktreePath,
     modelOverride,
@@ -253,9 +258,13 @@ export async function runCodeReview(options: {
     const checksSummary = checkSections.length
       ? checkSections.join("\n")
       : undefined;
-    const changeset: CodeReviewChangeset = checksSummary
-      ? { ...rawChangeset, checksSummary }
-      : rawChangeset;
+    const impactSummary =
+      rawChangeset.impactSummary ?? formatImpactSummary(impactReport);
+    const changeset: CodeReviewChangeset = {
+      ...rawChangeset,
+      ...(checksSummary ? { checksSummary } : {}),
+      ...(impactSummary ? { impactSummary } : {}),
+    };
 
     progress.fileCount = changeset.fileCount;
     emitProgress(
@@ -335,9 +344,10 @@ export async function runCodeReview(options: {
       progress: snapshotProgress(progress),
     });
 
-    const { fullReply, lastTurnReply } = await new Promise<{
+    const { fullReply, lastTurnReply, streamError } = await new Promise<{
       fullReply: string;
       lastTurnReply: string;
+      streamError?: string;
     }>((resolve, reject) => {
       let buffer = "";
       let lastTurnReply = "";
@@ -372,11 +382,14 @@ export async function runCodeReview(options: {
         settle();
       };
       const settleRun = () =>
-        finish(() =>
-          streamError
-            ? reject(new Error(streamError))
-            : resolve({ fullReply: buffer, lastTurnReply }),
-        );
+        finish(() => {
+          // If Rook recovered from a non-fatal tool error and produced output, let the parser validate it.
+          if (streamError && !buffer.trim() && !lastTurnReply.trim()) {
+            reject(new Error(streamError));
+            return;
+          }
+          resolve({ fullReply: buffer, lastTurnReply, streamError });
+        });
       const timer = window.setTimeout(
         () =>
           finish(() =>
@@ -410,12 +423,7 @@ export async function runCodeReview(options: {
           | Record<string, unknown>
           | undefined;
         if (method === "session/request_permission") {
-          const requestId =
-            typeof params?.requestId === "string"
-              ? params.requestId
-              : typeof params?.id === "string"
-                ? params.id
-                : "";
+          const requestId = extractRookPermissionRequestId(event.message);
           if (requestId) {
             void service
               .respondRookPermission(sessionId, requestId, "deny")
@@ -675,7 +683,12 @@ export async function runCodeReview(options: {
           // Fall back to full transcript buffer if the final JSON spanned turns.
         }
       }
-      return parseCodeReviewResponse(fullReply);
+      try {
+        return parseCodeReviewResponse(fullReply);
+      } catch (parseError) {
+        if (streamError) throw new Error(streamError);
+        throw parseError;
+      }
     })();
     const result: CodeReviewResult = {
       ...parts,

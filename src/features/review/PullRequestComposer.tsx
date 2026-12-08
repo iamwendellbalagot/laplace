@@ -6,7 +6,7 @@ import type {
   UiPreferences,
 } from "../../services/contracts";
 import { RookMarkdown } from "../rook/RookMarkdown";
-import { CodeReviewDialog } from "./CodeReviewDialog";
+import { CodeReviewScreen } from "./CodeReviewScreen";
 import { codeReviewKey, useCodeReviewStore } from "./code-review-runner";
 import {
   getCodeReviewButtonPresentation,
@@ -82,7 +82,7 @@ export function PullRequestComposer({
   const prReviewKey = context
     ? codeReviewKey(
         projectId,
-        `pr:${context.headBranch}..${context.baseBranch}`,
+        `pr:${context.headBranch}..${baseBranch || context.baseBranch}`,
       )
     : "";
   const prReviewEntry = useCodeReviewStore((s) =>
@@ -308,6 +308,27 @@ export function PullRequestComposer({
   async function copyMarkdown() {
     await navigator.clipboard.writeText(`# ${title.trim()}\n\n${description}`);
     setSaved(true);
+  }
+
+  if (reviewOpen && context) {
+    return (
+      <CodeReviewScreen
+        service={service}
+        projectId={projectId}
+        onDismiss={() => setReviewOpen(false)}
+        currentScopeKey={`pr:${context.headBranch}..${baseBranch || context.baseBranch}`}
+        currentScopeLabel={`PR ${context.headBranch} → ${baseBranch || context.baseBranch}`}
+        currentFileCount={fileCount}
+        collectCurrent={async () => changesetFromGitDiff(context.diff)}
+        defaultScopeKind={context.commits.length > 0 ? "current" : "branch"}
+        defaultBaseBranch={baseBranch || context.baseBranch}
+        defaultHeadBranch={context.headBranch}
+        executions={executions}
+        preferences={preferences}
+        onSavePreferences={onSavePreferences}
+        onSendToRook={onSendToRook}
+      />
+    );
   }
 
   return (
@@ -580,19 +601,6 @@ export function PullRequestComposer({
               available.
             </p>
           )}
-          <CodeReviewDialog
-            service={service}
-            projectId={projectId}
-            open={reviewOpen}
-            onDismiss={() => setReviewOpen(false)}
-            scopeKey={`pr:${context.headBranch}..${context.baseBranch}`}
-            scopeLabel={`PR ${context.headBranch} → ${context.baseBranch}`}
-            collect={async () => changesetFromGitDiff(context.diff)}
-            executions={executions}
-            preferences={preferences}
-            onSavePreferences={onSavePreferences}
-            onSendToRook={onSendToRook}
-          />
         </>
       ) : null}
     </main>

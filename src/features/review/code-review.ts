@@ -2,6 +2,7 @@ import type {
   ExecutionRecord,
   GitDiffPair,
   RookTaskReceiptSummary,
+  WorkspaceImpactReport,
   WorktreeExperimentSnapshot,
 } from "../../services/contracts";
 import { computeDiffHunks, type DiffHunk } from "./diff-hunks";
@@ -12,18 +13,40 @@ export type CodeReviewVerdict =
   | "ship_with_caution"
   | "fix_before_merge";
 
+export type CodeReviewDefectSeverity = "must_fix" | "risk" | "suggestion";
+
+export type CodeReviewDefectCategory =
+  | "correctness"
+  | "architecture"
+  | "structure"
+  | "testing"
+  | "security"
+  | "performance";
+
+export interface CodeReviewTestAssessment {
+  status: "adequate" | "missing_tests" | "not_needed";
+  summary: string;
+  recommendedCases: string[];
+}
+
 export interface CodeReviewDefect {
-  severity: "must_fix" | "risk";
+  severity: CodeReviewDefectSeverity;
+  category?: CodeReviewDefectCategory;
   filePath: string;
   line: number | null;
+  endLine?: number | null;
   title: string;
   detail: string;
+  currentCode?: string;
+  suggestedCode?: string;
   fix: string;
 }
 
 export interface CodeReviewParts {
   verdict: CodeReviewVerdict;
   summary: string;
+  architectureNotes?: string[];
+  testAssessment?: CodeReviewTestAssessment | null;
   reasoning: string[];
   verified: string[];
   gaps: string[];
@@ -42,6 +65,7 @@ export interface CodeReviewChangeset {
   fileCount: number;
   omittedPaths: string[];
   checksSummary?: string;
+  impactSummary?: string;
   resolvedLabel?: string;
   sourceDigest?: string;
 }
@@ -130,18 +154,25 @@ export function buildFixDefectsPrompt(
   const formatted = defects
     .map((defect, index) => {
       const loc = defect.line
-        ? `${defect.filePath}:${defect.line}`
+        ? `${defect.filePath}:${defect.line}${defect.endLine && defect.endLine > defect.line ? `-${defect.endLine}` : ""}`
         : defect.filePath;
-      const lines = [
-        `${index + 1}. [${defect.severity === "must_fix" ? "MUST FIX" : "RISK"}] ${defect.title} (${loc})`,
-      ];
+      const sevLabel =
+        defect.severity === "must_fix"
+          ? "MUST FIX"
+          : defect.severity === "risk"
+            ? "RISK"
+            : "SUGGESTION";
+      const lines = [`${index + 1}. [${sevLabel}] ${defect.title} (${loc})`];
       if (defect.detail) lines.push(`   Problem: ${defect.detail}`);
+      if (defect.suggestedCode) {
+        lines.push(`   Suggested code:\n${defect.suggestedCode}`);
+      }
       if (defect.fix) lines.push(`   Suggested fix: ${defect.fix}`);
       return lines.join("\n");
     })
     .join("\n\n");
   return [
-    `Fix the following review defect${defects.length === 1 ? "" : "s"} identified in "${scopeLabel}":`,
+    `Fix the following review finding${defects.length === 1 ? "" : "s"} identified in "${scopeLabel}":`,
     "",
     formatted,
     "",
@@ -449,22 +480,63 @@ export function changesetFromWorktreeSnapshot(
   );
 }
 
+const MAX_IMPACT_SUMMARY_CHARS = 4_000;
+
+/** Format pre-computed WorkspaceImpactReport callers, tests, and warnings so Rook skips redundant discovery turns. */
+export function formatImpactSummary(
+  impact: WorkspaceImpactReport | undefined,
+): string | undefined {
+  if (!impact) return undefined;
+  const lines: string[] = [];
+  for (const w of impact.warnings.slice(0, 6)) {
+    lines.push(
+      `- warning [${w.severity}]: ${w.message}${w.paths.length ? ` (${w.paths.slice(0, 4).join(", ")})` : ""}`,
+    );
+  }
+  for (const f of impact.files.slice(0, 16)) {
+    const callers = f.directCallers
+      .slice(0, 4)
+      .map((c) => `${c.filePath}${c.line ? `:${c.line}` : ""}`)
+      .join(", ");
+    const tests = f.relatedTests
+      .slice(0, 3)
+      .map((t) => t.filePath)
+      .join(", ");
+    const parts = [`role=${f.role}`];
+    if (callers) parts.push(`callers=[${callers}]`);
+    if (tests) parts.push(`tests=[${tests}]`);
+    if (f.staleNote) parts.push(`stale_note="${f.staleNote.summary}"`);
+    lines.push(`- ${f.path}: ${parts.join(" · ")}`);
+  }
+  if (lines.length === 0) return undefined;
+  return lines.join("\n").slice(0, MAX_IMPACT_SUMMARY_CHARS);
+}
+
 export function buildCodeReviewPrompt(
   label: string,
   changeset: CodeReviewChangeset,
 ): string {
   return [
-    `Adversarially interrogate the change set "${label}" and decide whether it is ready to ship in this repository.`,
-    "Investigate before you judge. Read AGENTS.md/CLAUDE.md if present, read changed files in full where context matters, and trace changed exported symbols, IPC/contract shapes, and callers to try to break the change (edge cases, broken invariants, missing companion updates, state/error gaps, or weakened test assertions). Use read-only tools only. Do not edit files or run commands.",
-    "Evidence-only rule: discard style, formatting, naming taste, speculative 'what-if' worries, and anything a linter or type checker would catch. Keep only concrete defects proven by contradicting code (`file:line`) or failing checks, consolidated by root cause. A solid change gets good_to_go with an empty defects list.",
-    "Severity: must_fix = a proven bug, regression, broken contract between files, data loss, security or trust-boundary issue, or a required companion change that is missing. risk = a verified non-blocking edge case or missing behavioral test.",
-    "Verdict: good_to_go = no must_fix defects. ship_with_caution = only risks, or an unverified area that matters. fix_before_merge = at least one must_fix.",
+    `Review the change set "${label}" like a staff/senior software engineer (GitHub Copilot Review style) and decide whether it is ready to merge.`,
+    "Review rubric — check all 5 dimensions:",
+    "1. Correctness & Edge Cases: bugs, regressions, race conditions, null/empty/error states, broken IPC/wire contracts or missing companion updates.",
+    "2. Architecture & Ownership: wrong abstraction boundaries, business logic leaking into UI/components, duplicated helpers, or tight coupling.",
+    "3. Code Structure & Cleanliness: overly complex control flow, brittle assumptions, dead/redundant paths, unclear state transitions.",
+    "4. Test Coverage & Necessity: explicitly judge whether automated tests are necessary for this change, whether existing tests cover the new branches, and what test cases are missing.",
+    "5. Security & Performance: trust boundaries, injection/path traversal, unbounded loops/IPC/renders.",
+    "Speed & tool discipline: start from the attached diff and pre-computed impact map below. Only call read-only tools (`read`, `rook_search`, `rook_inspect`) when needed to verify a suspected bug or caller not shown in the diff; batch independent reads in parallel and avoid redundant repo-wide scans. Do not edit files or run commands.",
+    "Copilot-style concrete suggestions: for every code-level finding, include `currentCode` (exact snippet from the diff/file) and `suggestedCode` (drop-in replacement snippet) whenever a localized code fix applies. Omit trivial formatting/prettier nitpicks.",
+    "Severity: must_fix = proven bug, regression, broken contract, data loss, or security issue. risk = verified non-blocking edge case, structural/architectural flaw likely to cause bugs, or missing required tests. suggestion = meaningful clean-code, simplification, or architectural improvement.",
+    "Verdict: good_to_go = no must_fix and no risk findings. ship_with_caution = no must_fix, but risks or missing verification exist. fix_before_merge = at least one must_fix.",
     "Return ONLY valid JSON, with no markdown outside it:",
-    '{"verdict":"good_to_go|ship_with_caution|fix_before_merge","summary":"1-2 sentences","reasoning":["why this verdict, grounded in what you read"],"verified":["what you checked in the codebase"],"gaps":["what you could not verify"],"defects":[{"severity":"must_fix|risk","file":"path","line":1,"title":"short label","detail":"root cause and contradicting file:line evidence","fix":"concrete fix"}]}',
-    `Limit defects to the ${MAX_LIST_ITEMS} most important.`,
+    '{"verdict":"good_to_go|ship_with_caution|fix_before_merge","summary":"2-3 sentence senior review overview","architectureNotes":["concise architectural/structure observation"],"testAssessment":{"status":"adequate|missing_tests|not_needed","summary":"whether tests are necessary and why","recommendedCases":["specific test case to add"]},"reasoning":["why this verdict, grounded in code evidence"],"verified":["what you checked in the diff/codebase"],"gaps":["what you could not verify"],"defects":[{"severity":"must_fix|risk|suggestion","category":"correctness|architecture|structure|testing|security|performance","file":"path","line":1,"endLine":1,"title":"short label","detail":"why this is wrong or risky and what breaks (with file:line evidence)","currentCode":"offending code snippet","suggestedCode":"replacement code snippet","fix":"concrete remediation guidance"}]}',
+    `Limit findings to the ${MAX_LIST_ITEMS} most important.`,
+    changeset.impactSummary
+      ? `=== PRE-COMPUTED IMPACT & CALLER MAP ===\n${changeset.impactSummary}`
+      : "",
     changeset.checksSummary
-      ? `=== DETERMINISTIC VERIFICATION EVIDENCE ===\nUse these check records when filling "verified" and "gaps" (note whether checks passed, failed, became stale, or reproduced a failure before editing):\n${changeset.checksSummary}`
-      : "No deterministic verification checks are recorded for this change yet; note missing verification in gaps if relevant.",
+      ? `=== DETERMINISTIC VERIFICATION EVIDENCE ===\nUse these check records when filling "verified", "gaps", and "testAssessment":\n${changeset.checksSummary}`
+      : "No deterministic verification checks are recorded for this change yet; note missing verification in gaps and testAssessment if relevant.",
     changeset.omittedPaths.length > 0
       ? `Not included in the diff below (${changeset.omittedPaths.length} file${changeset.omittedPaths.length === 1 ? "" : "s"}). Read these yourself if they matter: ${changeset.omittedPaths.slice(0, 40).join(", ")}`
       : "",
@@ -481,11 +553,32 @@ function cleanText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function cleanCodeBlock(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.replace(/^\n+|\n+$/g, "");
+  return trimmed.trim().length > 0 ? trimmed : undefined;
+}
+
 function cleanList(value: unknown): string[] {
   return Array.isArray(value)
     ? value.map(cleanText).filter(Boolean).slice(0, MAX_LIST_ITEMS)
     : [];
 }
+
+const VALID_SEVERITIES = new Set<CodeReviewDefectSeverity>([
+  "must_fix",
+  "risk",
+  "suggestion",
+]);
+
+const VALID_CATEGORIES = new Set<CodeReviewDefectCategory>([
+  "correctness",
+  "architecture",
+  "structure",
+  "testing",
+  "security",
+  "performance",
+]);
 
 function parseDefect(item: unknown): CodeReviewDefect[] {
   if (typeof item !== "object" || item === null) return [];
@@ -493,21 +586,67 @@ function parseDefect(item: unknown): CodeReviewDefect[] {
   const filePath = cleanText(record.file);
   const title = cleanText(record.title);
   if (!filePath || !title) return [];
+  const severity: CodeReviewDefectSeverity = VALID_SEVERITIES.has(
+    record.severity as CodeReviewDefectSeverity,
+  )
+    ? (record.severity as CodeReviewDefectSeverity)
+    : "risk";
+  const category: CodeReviewDefectCategory = VALID_CATEGORIES.has(
+    record.category as CodeReviewDefectCategory,
+  )
+    ? (record.category as CodeReviewDefectCategory)
+    : "correctness";
+  const line =
+    typeof record.line === "number" &&
+    Number.isInteger(record.line) &&
+    record.line >= 1
+      ? record.line
+      : null;
+  const endLine =
+    line !== null &&
+    typeof record.endLine === "number" &&
+    Number.isInteger(record.endLine) &&
+    record.endLine >= line
+      ? record.endLine
+      : null;
+  const currentCode = cleanCodeBlock(record.currentCode);
+  const suggestedCode = cleanCodeBlock(record.suggestedCode);
   return [
     {
-      severity: record.severity === "must_fix" ? "must_fix" : "risk",
+      severity,
+      category,
       filePath,
-      line:
-        typeof record.line === "number" &&
-        Number.isInteger(record.line) &&
-        record.line >= 1
-          ? record.line
-          : null,
+      line,
+      ...(endLine !== null ? { endLine } : {}),
       title,
       detail: cleanText(record.detail),
+      ...(currentCode !== undefined ? { currentCode } : {}),
+      ...(suggestedCode !== undefined ? { suggestedCode } : {}),
       fix: cleanText(record.fix),
     },
   ];
+}
+
+function parseTestAssessment(raw: unknown): CodeReviewTestAssessment | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const status =
+    obj.status === "adequate" ||
+    obj.status === "missing_tests" ||
+    obj.status === "not_needed"
+      ? obj.status
+      : null;
+  const summary = cleanText(obj.summary);
+  const recommendedCases = cleanList(obj.recommendedCases);
+  if (!status && !summary && recommendedCases.length === 0) return null;
+  return {
+    status:
+      status ?? (recommendedCases.length > 0 ? "missing_tests" : "adequate"),
+    summary,
+    recommendedCases,
+  };
 }
 
 export function parseCodeReviewResponse(rawText: string): CodeReviewParts {
@@ -529,17 +668,19 @@ export function parseCodeReviewResponse(rawText: string): CodeReviewParts {
     .flatMap(parseDefect)
     .slice(0, MAX_LIST_ITEMS);
   // The verdict must follow the verified defects, not the model's label alone.
-  const verdict: CodeReviewVerdict = defects.some(
-    (defect) => defect.severity === "must_fix",
-  )
+  const hasMustFix = defects.some((defect) => defect.severity === "must_fix");
+  const hasRisk = defects.some((defect) => defect.severity === "risk");
+  const verdict: CodeReviewVerdict = hasMustFix
     ? "fix_before_merge"
-    : reported === "good_to_go" && defects.length === 0
+    : reported === "good_to_go" && !hasRisk
       ? "good_to_go"
       : "ship_with_caution";
 
   return {
     verdict,
     summary: cleanText(record.summary),
+    architectureNotes: cleanList(record.architectureNotes),
+    testAssessment: parseTestAssessment(record.testAssessment),
     reasoning: cleanList(record.reasoning),
     verified: cleanList(record.verified),
     gaps: cleanList(record.gaps),

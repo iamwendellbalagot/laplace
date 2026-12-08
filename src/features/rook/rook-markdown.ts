@@ -602,3 +602,16 @@ export function segmentsForMessage(message: {
   }
   return fallback;
 }
+
+/** Resolve the JSON-RPC permission id from a `session/request_permission` event. */
+export function extractRookPermissionRequestId(
+  message: Record<string, unknown>,
+): string {
+  if (typeof message.id === "string" && message.id) return message.id;
+  const params = message.params as Record<string, unknown> | undefined;
+  if (typeof params?.requestId === "string" && params.requestId) {
+    return params.requestId;
+  }
+  if (typeof params?.id === "string" && params.id) return params.id;
+  return "";
+}

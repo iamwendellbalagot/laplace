@@ -343,4 +343,59 @@ describe("runCodeReview live progress telemetry", () => {
     expect(result?.verdict).toBe("good_to_go");
     expect(result?.summary).toBe("Verified clean.");
   });
+
+  it("denies session/request_permission using top-level event.message.id and recovers if Rook still finishes", async () => {
+    const { service } = createReviewService((emit) => {
+      emit({
+        method: "session/request_permission",
+        id: "rook:permission:1",
+        params: {
+          sessionId: "sess",
+          request: { toolName: "rook_agent" },
+        },
+      });
+      emit({
+        method: "session/update",
+        params: {
+          event: {
+            type: "error",
+            message: "Permission denied; tool requires approval.",
+          },
+        },
+      });
+      emit({
+        method: "session/update",
+        params: {
+          event: {
+            type: "message_complete",
+            text: '{"verdict":"good_to_go","summary":"Recovered cleanly.","reasoning":[],"verified":[],"gaps":[],"defects":[]}',
+          },
+        },
+      });
+      emit({
+        method: "session/update",
+        params: { event: { type: "run_settled", aborted: false } },
+      });
+    });
+
+    const result = await runCodeReview({
+      service,
+      projectId: "proj-1",
+      scopeKey: "delta:working:head",
+      label: "Working tree",
+      collect: async () => ({
+        text: "diff --git a/src/a.ts b/src/a.ts\n+1\n",
+        fileCount: 1,
+        omittedPaths: [],
+      }),
+    });
+
+    expect(service.respondRookPermission).toHaveBeenCalledWith(
+      expect.any(String),
+      "rook:permission:1",
+      "deny",
+    );
+    expect(result?.verdict).toBe("good_to_go");
+    expect(result?.summary).toBe("Recovered cleanly.");
+  });
 });

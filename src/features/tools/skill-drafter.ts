@@ -1,6 +1,9 @@
 import type { AppService } from "../../services/app-service";
 import { useRookStore } from "../../state/rook-store";
-import { joinRookTurnText } from "../rook/rook-markdown";
+import {
+  extractRookPermissionRequestId,
+  joinRookTurnText,
+} from "../rook/rook-markdown";
 import {
   buildSkillDraftPrompt,
   cleanDraftedSkillMarkdown,
@@ -93,12 +96,7 @@ export async function draftSkillWithRook({
         const agentEvent = params?.event as Record<string, unknown> | undefined;
 
         if (method === "session/request_permission") {
-          const requestId =
-            typeof params?.requestId === "string"
-              ? params.requestId
-              : typeof params?.id === "string"
-                ? params.id
-                : "";
+          const requestId = extractRookPermissionRequestId(event.message);
           if (requestId) {
             void service
               .respondRookPermission(sessionId, requestId, "deny")

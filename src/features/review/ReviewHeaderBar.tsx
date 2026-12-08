@@ -88,8 +88,8 @@ export function ReviewHeaderBar({
     codeReviewEntry,
     reviewNow,
     fileCount === 0
-      ? "No uncommitted changes here. Review the whole branch from the PR tab."
-      : "Ask Rook whether these changes are good to go",
+      ? "Open AI Review to compare branches"
+      : "Open full-page senior AI Review",
   );
   const isArchive = scopeMode === "history" && Boolean(compareRange);
   const beaconTone = prSelected
@@ -239,7 +239,7 @@ export function ReviewHeaderBar({
           <button
             type="button"
             className={`button button-primary anime-cta-chamfer rev-compact-btn${reviewButton.toneClass ? ` ${reviewButton.toneClass}` : ""}`}
-            disabled={fileCount === 0 || actionPending || loading}
+            disabled={actionPending || loading}
             title={reviewButton.title}
             onClick={onOpenCodeReview}
           >

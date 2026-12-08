@@ -6,7 +6,10 @@ import {
   classifyXRayRuntimeError,
   type FileXRayError,
 } from "../editor/file-xray";
-import { joinRookTurnText } from "../rook/rook-markdown";
+import {
+  extractRookPermissionRequestId,
+  joinRookTurnText,
+} from "../rook/rook-markdown";
 import type { DiffHunk } from "./diff-hunks";
 import {
   buildDiffLensPrompt,
@@ -258,12 +261,7 @@ export async function runDiffLens(options: {
             | undefined;
 
           if (method === "session/request_permission") {
-            const requestId =
-              typeof params?.requestId === "string"
-                ? params.requestId
-                : typeof params?.id === "string"
-                  ? params.id
-                  : "";
+            const requestId = extractRookPermissionRequestId(event.message);
             if (requestId) {
               void service
                 .respondRookPermission(sessionId, requestId, "deny")

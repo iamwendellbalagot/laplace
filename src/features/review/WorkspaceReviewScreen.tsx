@@ -43,7 +43,7 @@ import {
   useDiffLensStore,
 } from "./diff-lens-runner";
 import { ReviewCommitTimeline } from "./ReviewCommitTimeline";
-import { CodeReviewDialog } from "./CodeReviewDialog";
+import { CodeReviewScreen } from "./CodeReviewScreen";
 import { codeReviewKey, useCodeReviewStore } from "./code-review-runner";
 import { collectHunkChangeset } from "./code-review";
 import { PullRequestComposer } from "./PullRequestComposer";
@@ -1641,7 +1641,7 @@ export function WorkspaceReviewScreen({
 
   return (
     <section
-      className={`review-page${prSelected ? " is-pr" : ""}`}
+      className={`review-page${prSelected ? " is-pr" : codeReviewOpen ? " is-ai-review" : ""}`}
       aria-label="Working tree review and commit"
     >
       <ReviewHeaderBar
@@ -1714,13 +1714,20 @@ export function WorkspaceReviewScreen({
         executions={executions}
         onSelectScope={(next) => {
           setPrSelected(false);
+          setCodeReviewOpen(false);
           handleSelectScope(next);
         }}
-        onSelectPR={() => setPrSelected(true)}
+        onSelectPR={() => {
+          setCodeReviewOpen(false);
+          setPrSelected(true);
+        }}
         onClearCompare={() => handleSelectScope("head")}
         onRunDiffLens={handleRunBatchDiffLens}
         onCancelDiffLens={handleCancelDiffLens}
-        onOpenCodeReview={() => setCodeReviewOpen(true)}
+        onOpenCodeReview={() => {
+          setPrSelected(false);
+          setCodeReviewOpen(true);
+        }}
         onCopySummary={handleCopyBundle}
         onRefresh={() => {
           void loadReview(true);
@@ -1729,32 +1736,46 @@ export function WorkspaceReviewScreen({
         onOpenQuality={onOpenQuality}
       />
 
-      <CodeReviewDialog
-        service={service}
-        projectId={project.id}
-        open={codeReviewOpen}
-        onDismiss={() => setCodeReviewOpen(false)}
-        scopeKey={`delta:${activeLensScope}`}
-        scopeLabel={
-          isArchiveMode
-            ? (compareRange?.label ?? "Archive compare")
-            : workingBaseline === "last_review"
-              ? "Since checkpoint"
-              : "Working tree vs HEAD"
-        }
-        collect={collectReviewChangeset}
-        executions={executions}
-        preferences={preferences}
-        onSavePreferences={onSavePreferences}
-        onOpenDefect={(defect) => {
-          setCodeReviewOpen(false);
-          openReviewDefect(defect.filePath, defect.line);
-        }}
-        onSendToRook={(prompt) => {
-          setCodeReviewOpen(false);
-          onSendNotesToRook(prompt);
-        }}
-      />
+      {codeReviewOpen && !prSelected && (
+        <CodeReviewScreen
+          service={service}
+          projectId={project.id}
+          onDismiss={() => setCodeReviewOpen(false)}
+          currentScopeKey={`delta:${activeLensScope}`}
+          currentScopeLabel={
+            isArchiveMode
+              ? (compareRange?.label ?? "Archive compare")
+              : workingBaseline === "last_review"
+                ? "Since checkpoint"
+                : "Working tree vs HEAD"
+          }
+          currentFileCount={rawVisibleFiles.length}
+          collectCurrent={collectReviewChangeset}
+          branchRefs={commitsSnapshot?.refs ?? []}
+          impactReport={impactReport}
+          executions={executions}
+          preferences={preferences}
+          onSavePreferences={onSavePreferences}
+          onOpenDefect={(defect) => {
+            setCodeReviewOpen(false);
+            openReviewDefect(defect.filePath, defect.line);
+          }}
+          onAddNote={(defect) => {
+            setCodeReviewOpen(false);
+            openReviewDefect(defect.filePath, defect.line);
+            setCommentLine(defect.line ? String(defect.line) : "");
+            setCommentBody(
+              `[${defect.severity.toUpperCase()}] ${defect.title}: ${defect.detail}`,
+            );
+            setInspectorTab("notes");
+            window.setTimeout(() => commentInputRef.current?.focus(), 0);
+          }}
+          onSendToRook={(prompt) => {
+            setCodeReviewOpen(false);
+            onSendNotesToRook(prompt);
+          }}
+        />
+      )}
 
       {prSelected && (
         <PullRequestComposer
