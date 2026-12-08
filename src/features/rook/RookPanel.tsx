@@ -59,6 +59,10 @@ import {
 import { RookSetupDialog } from "./RookSetupDialog";
 import { WorktreeCompareModal } from "./WorktreeCompareModal";
 
+function defectPickKey(messageIndex: number, defect: CodeReviewDefect): string {
+  return `${messageIndex}:${defect.severity}:${defect.filePath}:${defect.line ?? 0}:${defect.title}`;
+}
+
 export function RookPanel({
   service,
   variant,
@@ -217,6 +221,18 @@ export function RookPanel({
   const [expandedDefectGuardrail, setExpandedDefectGuardrail] = useState<
     string | null
   >(null);
+  const [pickedDefects, setPickedDefects] = useState<Set<string>>(
+    () => new Set(),
+  );
+
+  function togglePickedDefect(key: string) {
+    setPickedDefects((cur) => {
+      const next = new Set(cur);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
 
   const [search, setSearch] = useState("");
   const [providerFilter, setProviderFilter] = useState("all");
@@ -1897,6 +1913,10 @@ export function RookPanel({
                         busyReview && liveProgress
                           ? liveProgress.activities.slice(-3)
                           : [];
+                      const pickedForMessage =
+                        result?.defects.filter((defect) =>
+                          pickedDefects.has(defectPickKey(index, defect)),
+                        ) ?? [];
                       return (
                         <div className={`rook-auto-review-strip ${tone}`}>
                           <button
@@ -2034,6 +2054,18 @@ export function RookPanel({
                                           className={`rook-auto-review-defect is-${defect.severity}`}
                                         >
                                           <div className="rook-auto-review-defect-head">
+                                            <input
+                                              type="checkbox"
+                                              aria-label={`Select ${defect.title}`}
+                                              checked={pickedDefects.has(
+                                                defectPickKey(index, defect),
+                                              )}
+                                              onChange={() =>
+                                                togglePickedDefect(
+                                                  defectPickKey(index, defect),
+                                                )
+                                              }
+                                            />
                                             <span
                                               className={`rook-auto-review-sev is-${defect.severity}`}
                                             >
@@ -2122,6 +2154,25 @@ export function RookPanel({
                                     },
                                   )}
                                 </ul>
+                              )}
+                              {pickedForMessage.length > 0 && (
+                                <div className="rook-auto-review-defect-actions">
+                                  <button
+                                    type="button"
+                                    className="button button-primary"
+                                    onClick={() =>
+                                      sendOrStagePrompt(
+                                        `Fix ${pickedForMessage.length} selected interrogation defect${pickedForMessage.length === 1 ? "" : "s"}`,
+                                        buildFixDefectsPrompt(
+                                          ar.scopeLabel ?? "Latest Rook Build",
+                                          pickedForMessage,
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    Fix {pickedForMessage.length} selected →
+                                  </button>
+                                </div>
                               )}
                             </div>
                           )}

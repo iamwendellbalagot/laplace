@@ -1,5 +1,10 @@
 # Status
 
+- Completed: Added multi-select fixing to Rook dock AI review results (`src/features/rook/RookPanel.tsx`):
+  - Each interrogation finding has a checkbox keyed by message index and finding content, so re-runs cannot reuse a stale selection.
+  - When findings are checked, a `Fix N selected →` button sends them to Rook in one prompt via `buildFixDefectsPrompt`.
+  - **Verified:** `pnpm typecheck`, `vitest run src/features/rook` (18 passed), Prettier. No new automated test: `RookPanel` has no render harness; the UI path was checked by typecheck only.
+
 - Completed: Fixed AI Review permission-timeout hang, sped up review context, added merge-base branch comparison, and replaced the AI Review modal with a full-page senior-engineer review overlay:
   - **Permission timeout & non-interactive Ask fix (`src/features/rook/rook-markdown.ts`, `src/features/review/{code-review-runner,diff-lens-runner,pull-request-drafter}.ts`, `src/features/tools/skill-drafter.ts`, `../rook/src/protocol/stdio.ts`):** Added `extractRookPermissionRequestId` reading top-level `event.message.id` (instead of missing `params.requestId`), made non-fatal tool errors recoverable when Rook produces a valid verdict, and excluded interactive/approval tools (`rook_agent`, `rook_playbook`, MCP) from ephemeral Ask sessions in `../rook`.
   - **Branch comparison (`src-tauri/src/review/{mod,history,tests}.rs`, `src/services/app-service.ts`):** Added optional `useMergeBase` support to `list_git_ref_diff_files` and `read_git_file_diff_pair` so comparing branches inspects merge-base diffs cleanly.
