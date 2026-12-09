@@ -210,13 +210,16 @@ export function BranchExplainView({
     });
   };
 
+  const progress = entry?.progress;
   const statusText =
     status === "collecting"
       ? "Collecting changed code…"
       : status === "running"
-        ? "Rook is explaining the logic blocks…"
+        ? progress
+          ? `Explaining part ${progress.done + 1} of ${progress.total}…`
+          : "Rook is explaining the logic blocks…"
         : result
-          ? `Explained with ${result.modelName ?? "Rook"}${result.omittedPaths.length > 0 ? ` · ${result.omittedPaths.length} file(s) did not fit in one request` : ""}`
+          ? `Explained with ${result.modelName ?? "Rook"}${result.omittedPaths.length > 0 ? ` · ${result.omittedPaths.length} file(s) beyond the 6-part limit; explain them individually` : ""}`
           : "Read-only diff. Run Explain branch to walk through each logic block.";
 
   const theme = resolveTheme(preferences ?? { theme: "dark" });

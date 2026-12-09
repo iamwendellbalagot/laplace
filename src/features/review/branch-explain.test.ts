@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildBranchExplainPrompt,
+  joinBranchExplain,
   mergeBranchExplain,
   parseBranchExplainResponse,
+  planBranchExplain,
   type BranchExplainSource,
 } from "./branch-explain";
 
@@ -20,61 +21,85 @@ const sources: BranchExplainSource[] = [
   },
 ];
 
-function fullPlan() {
-  return buildBranchExplainPrompt({
+const twoBlockSource: BranchExplainSource = {
+  path: "src/two.ts",
+  original:
+    "export function a() {\n  return 1;\n}\n\nexport function b() {\n  return 2;\n}\n",
+  modified:
+    "export function a() {\n  return 10;\n}\n\nexport function b() {\n  return 20;\n}\n",
+};
+
+function planFor(full: boolean, input = sources) {
+  return planBranchExplain({
     baseRef: "main",
     headRef: "feature",
     files,
-    sources,
-    full: true,
+    sources: input,
+    full,
   });
 }
 
-describe("buildBranchExplainPrompt", () => {
+function wideFile(i: number, fill: string): BranchExplainSource {
+  const body = Array.from(
+    { length: 60 },
+    (_, k) => `  const v${k} = "${fill.repeat(240)}";`,
+  ).join("\n");
+  return {
+    path: `src/wide${i}.ts`,
+    original: `export function wide${i}() {\n${body.replaceAll(fill, "a")}\n}\n`,
+    modified: `export function wide${i}() {\n${body}\n}\n`,
+  };
+}
+
+function bytes(text: string) {
+  return new TextEncoder().encode(text).length;
+}
+
+describe("planBranchExplain", () => {
   it("numbers each logic block with its lines, current code, and removed code", () => {
-    const plan = fullPlan();
+    const plan = planFor(true);
+    const [batch] = plan.batches;
 
-    expect(plan.prompt).toContain("Changed files (3 total, +42/-13):");
-    expect(plan.prompt).toContain("- src/ui.tsx (added, +30/-0)");
-    expect(plan.prompt).toContain("=== FILE src/auth.ts ===");
-    expect(plan.prompt).toContain("[BLOCK 0] L1-L3 · export function ok() {");
-    expect(plan.prompt).toContain("2:   return false;");
-    expect(plan.prompt).toContain("Removed from base:\n-   return true;");
-    expect(plan.prompt).toContain("Do not invoke any tools");
-    expect(plan.explainedPaths).toEqual(["src/auth.ts"]);
-    expect(plan.blockCountByPath).toEqual({ "src/auth.ts": 1 });
+    expect(batch.full).toBe(true);
+    expect(batch.prompt).toContain("Changed files (3 total, +42/-13):");
+    expect(batch.prompt).toContain("- src/ui.tsx (added, +30/-0)");
+    expect(batch.prompt).toContain("=== FILE src/auth.ts ===");
+    expect(batch.prompt).toContain("[BLOCK 0] L1-L3 · export function ok() {");
+    expect(batch.prompt).toContain("2:   return false;");
+    expect(batch.prompt).toContain("Removed from base:\n-   return true;");
+    expect(batch.prompt).toContain("Do not invoke any tools");
+    expect(batch.explainedPaths).toEqual(["src/auth.ts"]);
+    expect(batch.blockCountByPath).toEqual({ "src/auth.ts": 1 });
+    expect(plan.omittedPaths).toEqual([]);
   });
 
-  it("drops the branch overview from file-scoped requests", () => {
-    const plan = buildBranchExplainPrompt({
-      baseRef: "main",
-      headRef: "feature",
-      files,
-      sources,
-      full: false,
-    });
+  it("asks for block explanations only in file-scoped requests", () => {
+    const [batch] = planFor(false).batches;
 
-    expect(plan.prompt).not.toContain('"overview"');
-    expect(plan.prompt).toContain('"why"');
+    expect(batch.full).toBe(false);
+    expect(batch.prompt).not.toContain('"overview"');
+    expect(batch.prompt).toContain('"why"');
   });
 
-  it("keeps the request inside the budget and reports files that did not fit", () => {
-    const large: BranchExplainSource[] = Array.from({ length: 40 }, (_, i) => ({
-      path: `src/big${i}.ts`,
-      original: `export const v${i} = "${"a".repeat(3000)}";\n`,
-      modified: `export const v${i} = "${"b".repeat(3000)}";\n`,
-    }));
-    const plan = buildBranchExplainPrompt({
-      baseRef: "main",
-      headRef: "feature",
-      files,
-      sources: large,
-      full: true,
-    });
+  it("keeps every request under the prompt byte limit and covers all files", () => {
+    const large = Array.from({ length: 10 }, (_, i) => wideFile(i, "b"));
+    const plan = planFor(true, large);
 
-    expect(plan.explainedPaths.length).toBeGreaterThan(0);
+    expect(plan.batches.length).toBeGreaterThan(1);
+    for (const batch of plan.batches) {
+      expect(bytes(batch.prompt)).toBeLessThan(64_000);
+    }
+    const covered = new Set(plan.batches.flatMap((b) => b.explainedPaths));
+    expect(covered.size).toBe(10);
+    expect(plan.omittedPaths).toEqual([]);
+  });
+
+  it("caps the number of requests and reports files beyond the cap", () => {
+    const huge = Array.from({ length: 60 }, (_, i) => wideFile(i, "b"));
+    const plan = planFor(true, huge);
+
+    expect(plan.batches).toHaveLength(6);
     expect(plan.omittedPaths.length).toBeGreaterThan(0);
-    expect(plan.prompt.length).toBeLessThan(60_000);
   });
 });
 
@@ -119,8 +144,7 @@ describe("parseBranchExplainResponse", () => {
     const result = parseBranchExplainResponse({
       rawText,
       files,
-      plan: fullPlan(),
-      full: true,
+      plan: planFor(true).batches[0],
       modelName: "Claude Sonnet 4",
       createdAt: 1,
     });
@@ -156,8 +180,7 @@ describe("parseBranchExplainResponse", () => {
         ],
       }),
       files,
-      plan: fullPlan(),
-      full: false,
+      plan: planFor(false).batches[0],
       modelName: null,
       createdAt: 1,
     });
@@ -181,8 +204,7 @@ describe("parseBranchExplainResponse", () => {
       parseBranchExplainResponse({
         rawText: '{"overview":"no files"}',
         files,
-        plan: fullPlan(),
-        full: true,
+        plan: planFor(true).batches[0],
         modelName: null,
         createdAt: 1,
       }),
@@ -190,7 +212,48 @@ describe("parseBranchExplainResponse", () => {
   });
 });
 
-describe("mergeBranchExplain", () => {
+describe("joinBranchExplain and mergeBranchExplain", () => {
+  it("combines blocks from separate requests for the same file", () => {
+    const plan = planFor(false, [twoBlockSource]).batches[0];
+    expect(plan.blockCountByPath).toEqual({ "src/two.ts": 2 });
+
+    const first = parseBranchExplainResponse({
+      rawText: JSON.stringify({
+        files: [
+          {
+            path: "src/two.ts",
+            blocks: [{ block: 0, kind: "function", why: "A.", how: "A." }],
+          },
+        ],
+      }),
+      files,
+      plan,
+      modelName: null,
+      createdAt: 1,
+    });
+    const second = parseBranchExplainResponse({
+      rawText: JSON.stringify({
+        files: [
+          {
+            path: "src/two.ts",
+            blocks: [{ block: 1, kind: "function", why: "B.", how: "B." }],
+          },
+        ],
+      }),
+      files,
+      plan,
+      modelName: null,
+      createdAt: 2,
+    });
+
+    const joined = joinBranchExplain(first, second);
+
+    expect(joined.blocksByPath["src/two.ts"].map((b) => b.index)).toEqual([
+      0, 1,
+    ]);
+    expect(joined.createdAt).toBe(2);
+  });
+
   it("keeps the branch overview and replaces blocks for re-explained files", () => {
     const previous = parseBranchExplainResponse({
       rawText: JSON.stringify({
@@ -206,8 +269,7 @@ describe("mergeBranchExplain", () => {
         ],
       }),
       files,
-      plan: fullPlan(),
-      full: true,
+      plan: planFor(true).batches[0],
       modelName: null,
       createdAt: 1,
     });
@@ -223,14 +285,7 @@ describe("mergeBranchExplain", () => {
         ],
       }),
       files,
-      plan: buildBranchExplainPrompt({
-        baseRef: "main",
-        headRef: "feature",
-        files,
-        sources,
-        full: false,
-      }),
-      full: false,
+      plan: planFor(false).batches[0],
       modelName: null,
       createdAt: 2,
     });

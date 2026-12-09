@@ -49,20 +49,38 @@ export interface BranchExplainSource {
   modified: string;
 }
 
+/** One request's worth of blocks. `full` batches also ask for the branch overview and chapters. */
 export interface BranchExplainPromptPlan {
   prompt: string;
+  full: boolean;
   explainedPaths: string[];
-  omittedPaths: string[];
   blockCountByPath: Record<string, number>;
 }
 
+export interface BranchExplainPlan {
+  batches: BranchExplainPromptPlan[];
+  /** Files with at least one block that did not fit within the batch limit. */
+  omittedPaths: string[];
+}
+
 const MAX_MANIFEST_FILES = 120;
-const MAX_BLOCK_CHARS = 48_000;
+/** Rook rejects Ask prompts over 64,000 bytes; stay well under that. */
+const MAX_PROMPT_BYTES = 60_000;
+const MAX_BATCHES = 6;
 const MAX_CURRENT_LINES = 80;
 const MAX_REMOVED_LINES = 30;
+const MAX_LINE_CHARS = 300;
+const PROMPT_SLACK_BYTES = 1_024;
 const OTHER_CHAPTER_TITLE = "Other changes";
 const UNREADABLE_MESSAGE =
   "Rook returned an unreadable branch explanation. Run it again.";
+const FULL_SCHEMA =
+  '{"overview":"2-4 sentences: what this branch does end to end.","chapters":[{"title":"short theme","files":["path"]}],"files":[{"path":"path","blocks":[{"block":0,"kind":"function|component|hook|state|types|logic|io|ui|tests|config|setup|other","name":"function, component or section name","why":"1-2 sentences: why this was added or changed, and the problem it solves.","how":"2-3 sentences: how the logic works, step by step, in plain English.","beforeAfter":"1 sentence on how behavior differs from the base branch, or null for new code."}]}]}';
+const FILE_SCHEMA =
+  '{"files":[{"path":"path","blocks":[{"block":0,"kind":"function|component|hook|state|types|logic|io|ui|tests|config|setup|other","name":"function, component or section name","why":"1-2 sentences: why this was added or changed, and the problem it solves.","how":"2-3 sentences: how the logic works, step by step, in plain English.","beforeAfter":"1 sentence on how behavior differs from the base branch, or null for new code."}]}]}';
+
+const encoder = new TextEncoder();
+const byteLength = (text: string) => encoder.encode(text).length;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -88,17 +106,23 @@ function parseJsonObject(rawText: string): Record<string, unknown> {
   return parsed;
 }
 
+function clipLine(text: string): string {
+  return text.length > MAX_LINE_CHARS
+    ? `${text.slice(0, MAX_LINE_CHARS)} …`
+    : text;
+}
+
 function formatBlock(
   block: LogicBlock,
   modifiedLines: readonly string[],
 ): string {
   const lines = [
-    `[BLOCK ${block.index}] L${block.startLine}-L${block.endLine} · ${block.header}`,
+    `[BLOCK ${block.index}] L${block.startLine}-L${block.endLine} · ${clipLine(block.header)}`,
     "Current code:",
   ];
   const current = modifiedLines.slice(block.startLine - 1, block.endLine);
   current.slice(0, MAX_CURRENT_LINES).forEach((text, offset) => {
-    lines.push(`${block.startLine + offset}: ${text}`);
+    lines.push(`${block.startLine + offset}: ${clipLine(text)}`);
   });
   if (current.length > MAX_CURRENT_LINES) {
     lines.push(`... ${current.length - MAX_CURRENT_LINES} more lines`);
@@ -108,7 +132,7 @@ function formatBlock(
   } else {
     lines.push("Removed from base:");
     block.removedLines.slice(0, MAX_REMOVED_LINES).forEach((text) => {
-      lines.push(`- ${text}`);
+      lines.push(`- ${clipLine(text)}`);
     });
     if (block.removedLines.length > MAX_REMOVED_LINES) {
       lines.push(
@@ -119,21 +143,61 @@ function formatBlock(
   return lines.join("\n");
 }
 
+interface PromptContext {
+  baseRef: string;
+  headRef: string;
+  manifest: string[];
+  added: number;
+  removed: number;
+}
+
+function renderPrompt(
+  context: PromptContext,
+  full: boolean,
+  sections: string[],
+): string {
+  const task = full
+    ? `Explain the branch "${context.headRef}" compared with "${context.baseRef}" for a teammate who is new to this change. For each logic block, say what it is, why it exists, and how it works. Explain purpose and flow, not syntax. Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`
+    : `Explain each logic block shown below, compared with "${context.baseRef}", for a teammate who is new to this change. For each block, say what it is, why it exists, and how it works. Explain purpose and flow, not syntax. Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`;
+  const rules = full
+    ? "Rules: put every changed file in exactly one chapter, ordered from foundations (data, contracts, state) to UI to tests. Give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown."
+    : "Rules: give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown.";
+
+  return [
+    task,
+    "Return ONLY valid JSON matching this schema (no markdown outside JSON):",
+    full ? FULL_SCHEMA : FILE_SCHEMA,
+    rules,
+    `Changed files (${context.manifest.length} total, +${context.added}/-${context.removed}):`,
+    ...context.manifest,
+    sections.length > 0
+      ? "Logic blocks:"
+      : "No text blocks are available; rely on the file list.",
+    "```",
+    sections.join("\n\n"),
+    "```",
+  ].join("\n");
+}
+
+interface BlockItem {
+  path: string;
+  text: string;
+  bytes: number;
+  headerBytes: number;
+}
+
 /**
- * Numbers each logic block so Rook can explain it by index, with the code the
- * block contains and the lines it replaced. Blocks are packed in file order
- * until the budget is spent; a file keeps the blocks that fit.
+ * Splits the branch's logic blocks into requests that each stay under the prompt
+ * byte limit. The first request also asks for the branch overview and chapters.
  */
-export function buildBranchExplainPrompt(options: {
+export function planBranchExplain(options: {
   baseRef: string;
   headRef: string;
   files: readonly GitRefDiffFile[];
   sources: readonly BranchExplainSource[];
   full: boolean;
-}): BranchExplainPromptPlan {
+}): BranchExplainPlan {
   const { baseRef, headRef, files, sources, full } = options;
-  const added = files.reduce((sum, file) => sum + file.addedLines, 0);
-  const removed = files.reduce((sum, file) => sum + file.removedLines, 0);
   const manifest = files
     .slice(0, MAX_MANIFEST_FILES)
     .map(
@@ -143,84 +207,99 @@ export function buildBranchExplainPrompt(options: {
   if (files.length > MAX_MANIFEST_FILES) {
     manifest.push(`- ...and ${files.length - MAX_MANIFEST_FILES} more files`);
   }
+  const context: PromptContext = {
+    baseRef,
+    headRef,
+    manifest,
+    added: files.reduce((sum, file) => sum + file.addedLines, 0),
+    removed: files.reduce((sum, file) => sum + file.removedLines, 0),
+  };
 
   const blockCountByPath: Record<string, number> = {};
-  const explainedPaths: string[] = [];
-  const omittedPaths: string[] = [];
-  const sections: string[] = [];
-  let chars = 0;
-
+  const items: BlockItem[] = [];
   for (const source of sources) {
     const blocks = deriveLogicBlocks(source.original, source.modified);
     if (blocks.length === 0) continue;
     blockCountByPath[source.path] = blocks.length;
     const modifiedLines = source.modified.replace(/\r\n/g, "\n").split("\n");
-    const included: string[] = [];
-    let truncated = false;
     for (const block of blocks) {
       const text = formatBlock(block, modifiedLines);
-      if (chars + text.length > MAX_BLOCK_CHARS) {
-        truncated = true;
-        break;
-      }
-      included.push(text);
-      chars += text.length + 2;
+      items.push({
+        path: source.path,
+        text,
+        bytes: byteLength(text) + 2,
+        headerBytes: byteLength(`=== FILE ${source.path} ===\n`),
+      });
     }
-    if (included.length === 0) {
-      omittedPaths.push(source.path);
-      continue;
-    }
-    explainedPaths.push(source.path);
-    sections.push(
-      [
-        `=== FILE ${source.path} ===`,
-        included.join("\n\n"),
-        truncated
-          ? `... ${blocks.length - included.length} more blocks omitted from this request`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
   }
 
-  const schema = full
-    ? '{"overview":"2-4 sentences: what this branch does end to end.","chapters":[{"title":"short theme","files":["path"]}],"files":[{"path":"path","blocks":[{"block":0,"kind":"function|component|hook|state|types|logic|io|ui|tests|config|setup|other","name":"function, component or section name","why":"1-2 sentences: why this was added or changed, and the problem it solves.","how":"2-3 sentences: how the logic works, step by step, in plain English.","beforeAfter":"1 sentence on how behavior differs from the base branch, or null for new code."}]}]}'
-    : '{"files":[{"path":"path","blocks":[{"block":0,"kind":"function|component|hook|state|types|logic|io|ui|tests|config|setup|other","name":"function, component or section name","why":"1-2 sentences: why this was added or changed, and the problem it solves.","how":"2-3 sentences: how the logic works, step by step, in plain English.","beforeAfter":"1 sentence on how behavior differs from the base branch, or null for new code."}]}]}';
-  const task = full
-    ? `Explain the branch "${headRef}" compared with "${baseRef}" for a teammate who is new to this change. For each logic block, say what it is, why it exists, and how it works. Explain purpose and flow, not syntax. Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`
-    : `Explain each logic block of the files below, compared with "${baseRef}", for a teammate who is new to this change. For each block, say what it is, why it exists, and how it works. Explain purpose and flow, not syntax. Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`;
-  const rules = full
-    ? "Rules: put every changed file in exactly one chapter, ordered from foundations (data, contracts, state) to UI to tests. Give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown."
-    : "Rules: give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown.";
+  const overhead = (index: number) =>
+    byteLength(renderPrompt(context, full && index === 0, [])) +
+    PROMPT_SLACK_BYTES;
 
-  const prompt = [
-    task,
-    "Return ONLY valid JSON matching this schema (no markdown outside JSON):",
-    schema,
-    rules,
-    `Changed files (${files.length} total, +${added}/-${removed}):`,
-    ...manifest,
-    sections.length > 0
-      ? "Logic blocks:"
-      : "No text blocks are available; rely on the file list.",
-    "```",
-    sections.join("\n\n"),
-    "```",
-  ].join("\n");
+  const batches: BlockItem[][] = [[]];
+  const omitted = new Set<string>();
+  let openPaths = new Set<string>();
+  let used = overhead(0);
+  for (const item of items) {
+    let batch = batches[batches.length - 1];
+    let cost = item.bytes + (openPaths.has(item.path) ? 0 : item.headerBytes);
+    if (batch.length > 0 && used + cost > MAX_PROMPT_BYTES) {
+      if (batches.length === MAX_BATCHES) {
+        omitted.add(item.path);
+        continue;
+      }
+      batches.push([]);
+      batch = batches[batches.length - 1];
+      openPaths = new Set();
+      used = overhead(batches.length - 1);
+      cost = item.bytes + item.headerBytes;
+    }
+    batch.push(item);
+    openPaths.add(item.path);
+    used += cost;
+  }
 
-  return { prompt, explainedPaths, omittedPaths, blockCountByPath };
+  return {
+    batches: batches.map((batch, index) => {
+      const sections: string[] = [];
+      let currentPath: string | undefined;
+      let lines: string[] = [];
+      const flush = () => {
+        if (currentPath !== undefined) {
+          sections.push([`=== FILE ${currentPath} ===`, ...lines].join("\n"));
+        }
+      };
+      for (const item of batch) {
+        if (item.path !== currentPath) {
+          flush();
+          currentPath = item.path;
+          lines = [];
+        }
+        lines.push(item.text);
+      }
+      flush();
+      const isFull = full && index === 0;
+      return {
+        prompt: renderPrompt(context, isFull, sections),
+        full: isFull,
+        explainedPaths: [...new Set(batch.map((item) => item.path))],
+        blockCountByPath,
+      };
+    }),
+    omittedPaths: [...omitted],
+  };
 }
 
 export function parseBranchExplainResponse(options: {
   rawText: string;
   files: readonly GitRefDiffFile[];
   plan: BranchExplainPromptPlan;
-  full: boolean;
   modelName: string | null;
   createdAt: number;
 }): BranchExplainResult {
-  const { rawText, files, plan, full, modelName, createdAt } = options;
+  const { rawText, files, plan, modelName, createdAt } = options;
+  const full = plan.full;
   const parsed = parseJsonObject(rawText);
   const requested = new Set(plan.explainedPaths);
   const blocksByPath = new Map<string, BranchExplainBlock[]>();
@@ -304,9 +383,40 @@ export function parseBranchExplainResponse(options: {
     chapters,
     blocksByPath: Object.fromEntries(blocksByPath),
     explainedPaths: plan.explainedPaths,
-    omittedPaths: plan.omittedPaths,
+    omittedPaths: [],
     modelName,
     createdAt,
+  };
+}
+
+/** Adds one batch's blocks to the result so far. Blocks with the same index are replaced. */
+export function joinBranchExplain(
+  previous: BranchExplainResult | null,
+  next: BranchExplainResult,
+): BranchExplainResult {
+  if (!previous) return next;
+  const blocksByPath: Record<string, BranchExplainBlock[]> = {
+    ...previous.blocksByPath,
+  };
+  for (const [path, blocks] of Object.entries(next.blocksByPath)) {
+    const byIndex = new Map(
+      (previous.blocksByPath[path] ?? []).map((item) => [item.index, item]),
+    );
+    for (const item of blocks) byIndex.set(item.index, item);
+    blocksByPath[path] = [...byIndex.values()].sort(
+      (a, b) => a.index - b.index,
+    );
+  }
+  return {
+    ...previous,
+    overview: previous.overview || next.overview,
+    chapters: previous.chapters.length > 0 ? previous.chapters : next.chapters,
+    blocksByPath,
+    explainedPaths: [
+      ...new Set([...previous.explainedPaths, ...next.explainedPaths]),
+    ],
+    modelName: next.modelName,
+    createdAt: next.createdAt,
   };
 }
 

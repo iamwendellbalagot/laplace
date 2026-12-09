@@ -3,9 +3,10 @@ import type { AppService } from "../../services/app-service";
 import type { GitRefDiffFile, RookModel } from "../../services/contracts";
 import { useRookStore } from "../../state/rook-store";
 import {
-  buildBranchExplainPrompt,
+  joinBranchExplain,
   mergeBranchExplain,
   parseBranchExplainResponse,
+  planBranchExplain,
   type BranchExplainResult,
   type BranchExplainSource,
 } from "./branch-explain";
@@ -26,12 +27,15 @@ export interface BranchExplainEntry {
   status: BranchExplainStatus;
   result: BranchExplainResult | null;
   error: string | null;
+  /** Requests finished out of the total planned for this run. */
+  progress: { done: number; total: number } | null;
 }
 
 const EMPTY_ENTRY: BranchExplainEntry = {
   status: "idle",
   result: null,
   error: null,
+  progress: null,
 };
 
 export const useBranchExplainStore = create<{
@@ -70,12 +74,79 @@ export function cancelBranchExplain(service: AppService, key: string): void {
   patchEntry(key, {
     status: current?.result ? "ready" : "idle",
     error: null,
+    progress: null,
   });
 }
 
+async function askBatch(options: {
+  service: AppService;
+  projectId: string;
+  prompt: string;
+  modelOverride?: { provider: string; id: string } | null;
+  setSession: (sessionId: string) => void;
+  isCurrent: () => boolean;
+}): Promise<{ rawText: string; modelName: string | null }> {
+  const { service, projectId, prompt, modelOverride, setSession, isCurrent } =
+    options;
+  const sessionId = crypto.randomUUID().replaceAll("-", "");
+  setSession(sessionId);
+  try {
+    const init = await service.startRookAsk(sessionId, projectId, {
+      ephemeral: true,
+      singleShot: true,
+    });
+    if (!isCurrent()) throw new Error("Branch explain was cancelled.");
+
+    const rookState = useRookStore.getState();
+    const providers =
+      rookState.providers.length > 0 ? rookState.providers : init.providers;
+    const override = modelOverride
+      ? (rookState.models.find(
+          (candidate) =>
+            candidate.provider === modelOverride.provider &&
+            candidate.id === modelOverride.id,
+        ) ?? {
+          provider: modelOverride.provider,
+          id: modelOverride.id,
+          name: `${modelOverride.provider}/${modelOverride.id}`,
+        })
+      : null;
+    let model: RookModel | null =
+      override ?? rookState.currentModel ?? init.currentModel ?? null;
+    if (!model && init.capabilities.modelCatalog === true) {
+      const catalog = await service.listRookModels(sessionId).catch(() => null);
+      if (!isCurrent()) throw new Error("Branch explain was cancelled.");
+      model = catalog?.currentModel ?? null;
+    }
+    const modelError = validateDiffLensModel(model, providers);
+    if (modelError) throw new Error(modelError.message);
+    if (
+      model &&
+      (init.currentModel?.provider !== model.provider ||
+        init.currentModel?.id !== model.id)
+    ) {
+      await service.selectRookModel(sessionId, model);
+      if (!isCurrent()) throw new Error("Branch explain was cancelled.");
+    }
+
+    const rawText = await askRookSingleShot({
+      service,
+      sessionId,
+      prompt,
+      label: "Branch explain",
+      timeoutMs: EXPLAIN_TIMEOUT_MS,
+      isCurrent,
+    });
+    return { rawText, modelName: model?.name ?? null };
+  } finally {
+    void service.stopRookAsk(sessionId).catch(() => undefined);
+  }
+}
+
 /**
- * Explains the branch when `paths` is omitted. With `paths`, explains only those
- * files' blocks and merges them into the existing result.
+ * Explains the whole branch when `paths` is omitted. With `paths`, explains only
+ * those files' blocks and merges them into the existing result. Each request
+ * stores its blocks as it finishes.
  */
 export async function runBranchExplain(options: {
   service: AppService;
@@ -93,15 +164,16 @@ export async function runBranchExplain(options: {
 
   const full = paths === undefined;
   const targets = paths ?? files.map((file) => file.path);
-  const sessionId = crypto.randomUUID().replaceAll("-", "");
-  const run = { sessionId };
+  const run = { sessionId: "" };
   activeRuns.set(key, run);
   const isCurrent = () => activeRuns.get(key) === run;
   const update = (patch: Partial<BranchExplainEntry>) => {
     if (isCurrent()) patchEntry(key, patch);
   };
+  const previous =
+    useBranchExplainStore.getState().entries[key]?.result ?? null;
 
-  update({ status: "collecting", error: null });
+  update({ status: "collecting", error: null, progress: null });
   try {
     const sources: BranchExplainSource[] = [];
     for (let i = 0; i < targets.length; i += LOAD_CONCURRENCY) {
@@ -129,88 +201,54 @@ export async function runBranchExplain(options: {
       });
     }
 
-    const plan = buildBranchExplainPrompt({
-      baseRef,
-      headRef,
-      files,
-      sources,
-      full,
-    });
-    if (!full && plan.explainedPaths.length === 0) {
+    const plan = planBranchExplain({ baseRef, headRef, files, sources, full });
+    if (
+      !full &&
+      plan.batches.every((batch) => batch.explainedPaths.length === 0)
+    ) {
       throw new Error("This file has no text changes to explain.");
     }
 
-    const init = await service.startRookAsk(sessionId, projectId, {
-      ephemeral: true,
-      singleShot: true,
-    });
-    if (!isCurrent()) return;
-
-    const rookState = useRookStore.getState();
-    const providers =
-      rookState.providers.length > 0 ? rookState.providers : init.providers;
-    const override = modelOverride
-      ? (rookState.models.find(
-          (candidate) =>
-            candidate.provider === modelOverride.provider &&
-            candidate.id === modelOverride.id,
-        ) ?? {
-          provider: modelOverride.provider,
-          id: modelOverride.id,
-          name: `${modelOverride.provider}/${modelOverride.id}`,
-        })
-      : null;
-    let model: RookModel | null =
-      override ?? rookState.currentModel ?? init.currentModel ?? null;
-    if (!model && init.capabilities.modelCatalog === true) {
-      const catalog = await service.listRookModels(sessionId).catch(() => null);
+    const total = plan.batches.length;
+    let combined: BranchExplainResult | null = null;
+    for (const [done, batch] of plan.batches.entries()) {
+      update({ status: "running", progress: { done, total } });
+      const { rawText, modelName } = await askBatch({
+        service,
+        projectId,
+        prompt: batch.prompt,
+        modelOverride,
+        setSession: (sessionId) => {
+          run.sessionId = sessionId;
+        },
+        isCurrent,
+      });
       if (!isCurrent()) return;
-      model = catalog?.currentModel ?? null;
-    }
-    const modelError = validateDiffLensModel(model, providers);
-    if (modelError) throw new Error(modelError.message);
-    if (
-      model &&
-      (init.currentModel?.provider !== model.provider ||
-        init.currentModel?.id !== model.id)
-    ) {
-      await service.selectRookModel(sessionId, model);
-      if (!isCurrent()) return;
-    }
 
-    update({ status: "running" });
-    const rawText = await askRookSingleShot({
-      service,
-      sessionId,
-      prompt: plan.prompt,
-      label: "Branch explain",
-      timeoutMs: EXPLAIN_TIMEOUT_MS,
-      isCurrent,
-    });
-    if (!isCurrent()) return;
-
-    const next = parseBranchExplainResponse({
-      rawText,
-      files,
-      plan,
-      full,
-      modelName: model?.name ?? null,
-      createdAt: Date.now(),
-    });
-    const previous =
-      useBranchExplainStore.getState().entries[key]?.result ?? null;
-    update({
-      status: "ready",
-      result: full ? next : mergeBranchExplain(previous, next),
-      error: null,
-    });
+      const next = parseBranchExplainResponse({
+        rawText,
+        files,
+        plan: batch,
+        modelName,
+        createdAt: Date.now(),
+      });
+      combined = joinBranchExplain(combined, next);
+      const snapshot: BranchExplainResult = {
+        ...combined,
+        omittedPaths: plan.omittedPaths,
+      };
+      update({
+        result: full ? snapshot : mergeBranchExplain(previous, snapshot),
+        progress: { done: done + 1, total },
+      });
+    }
+    update({ status: "ready", error: null, progress: null });
   } catch (failure) {
     if (!isCurrent()) return;
     const message =
       failure instanceof Error ? failure.message : "Branch explanation failed.";
-    update({ status: "error", error: message });
+    update({ status: "error", error: message, progress: null });
   } finally {
     if (activeRuns.get(key) === run) activeRuns.delete(key);
-    void service.stopRookAsk(sessionId).catch(() => undefined);
   }
 }
