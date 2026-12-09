@@ -109,6 +109,7 @@ export function InlineCommandBar({
     try {
       await service.startRookAsk(ephemeralSessionId, projectId, {
         ephemeral: true,
+        singleShot: true,
       });
       if (currentModel) {
         await service.selectRookModel(ephemeralSessionId, currentModel);

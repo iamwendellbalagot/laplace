@@ -32,6 +32,7 @@ export async function draftSkillWithRook({
 
   const init = await service.startRookAsk(sessionId, projectId, {
     ephemeral: true,
+    singleShot: true,
   });
 
   if (signal?.aborted) {

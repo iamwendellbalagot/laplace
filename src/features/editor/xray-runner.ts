@@ -93,6 +93,7 @@ export async function runFileXRay(options: {
   try {
     const init = await service.startRookAsk(ephemeralSessionId, projectId, {
       ephemeral: true,
+      singleShot: true,
     });
     if (!isStillCurrent()) return;
 

@@ -191,6 +191,7 @@ export async function runDiffLens(options: {
   try {
     const init = await service.startRookAsk(sessionId, projectId, {
       ephemeral: true,
+      singleShot: true,
     });
     if (!isCurrent()) return;
 

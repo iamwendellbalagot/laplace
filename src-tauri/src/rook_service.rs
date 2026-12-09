@@ -221,6 +221,8 @@ pub(crate) struct RookRequest {
     pub(crate) ephemeral: bool,
     #[serde(default)]
     pub(crate) isolated_review: bool,
+    #[serde(default)]
+    pub(crate) single_shot: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -687,6 +689,9 @@ pub(crate) fn validate_rook_request_flags(request: &RookRequest, mode: RookMode)
     if request.isolated_review && (!request.ephemeral || mode != RookMode::Ask) {
         return false;
     }
+    if request.single_shot && (!request.ephemeral || mode != RookMode::Ask) {
+        return false;
+    }
     true
 }
 
@@ -881,7 +886,7 @@ pub(crate) async fn start_rook_session(
     } else {
         None
     };
-    let init = build_rook_initialize_message(host_context, request.ephemeral);
+    let init = build_rook_initialize_message(host_context, request.ephemeral, request.single_shot);
     writeln!(stdin, "{}", init).map_err(|_| {
         terminal_error(
             "rook_protocol_failed",
@@ -1604,10 +1609,14 @@ pub(crate) fn build_rook_host_context(
 pub(crate) fn build_rook_initialize_message(
     host_context: Option<serde_json::Value>,
     ephemeral: bool,
+    single_shot: bool,
 ) -> serde_json::Value {
     let mut params = serde_json::json!({ "protocolVersion": 1 });
     if ephemeral {
         params["ephemeral"] = serde_json::json!(true);
+    }
+    if single_shot {
+        params["singleShot"] = serde_json::json!(true);
     }
     if let Some(ctx) = host_context {
         params["hostContext"] = ctx;
@@ -2261,6 +2270,25 @@ mod rook_build_hmr_guard_tests {
             worktree_path: None,
             ephemeral: false,
             isolated_review: true,
+            single_shot: false,
+        };
+        assert!(!validate_rook_request_flags(&req, RookMode::Ask));
+        req.ephemeral = true;
+        assert!(!validate_rook_request_flags(&req, RookMode::Build));
+        assert!(validate_rook_request_flags(&req, RookMode::Ask));
+    }
+
+    #[test]
+    fn single_shot_requires_ephemeral_ask_mode() {
+        let mut req = RookRequest {
+            schema_version: IPC_SCHEMA_VERSION,
+            operation_id: "op-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            workspace_id: "/tmp".to_owned(),
+            worktree_path: None,
+            ephemeral: false,
+            isolated_review: false,
+            single_shot: true,
         };
         assert!(!validate_rook_request_flags(&req, RookMode::Ask));
         req.ephemeral = true;
@@ -2298,16 +2326,19 @@ mod rook_build_hmr_guard_tests {
         let host = build_rook_host_context(&annotations, &links).unwrap();
         assert_eq!(host["annotations"].as_array().unwrap().len(), 32);
         assert_eq!(host["pinnedLinks"].as_array().unwrap().len(), 1);
-        let init = build_rook_initialize_message(Some(host), true);
+        let init = build_rook_initialize_message(Some(host), true, true);
         assert_eq!(init["method"], "initialize");
         assert_eq!(init["params"]["protocolVersion"], 1);
         assert_eq!(init["params"]["ephemeral"], true);
+        assert_eq!(init["params"]["singleShot"], true);
         assert_eq!(
             init["params"]["hostContext"]["pinnedLinks"][0]["relationKind"],
             "feeds"
         );
-        let empty_init = build_rook_initialize_message(build_rook_host_context(&[], &[]), false);
+        let empty_init =
+            build_rook_initialize_message(build_rook_host_context(&[], &[]), false, false);
         assert!(empty_init["params"].get("hostContext").is_none());
         assert!(empty_init["params"].get("ephemeral").is_none());
+        assert!(empty_init["params"].get("singleShot").is_none());
     }
 }

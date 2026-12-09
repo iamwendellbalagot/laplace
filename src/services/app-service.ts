@@ -447,6 +447,8 @@ export interface AppService {
     options?: {
       ephemeral?: boolean;
       isolatedReview?: boolean;
+      /** One provider request, no tools: for one-off features that send all context inline. */
+      singleShot?: boolean;
       worktreePath?: string;
     },
   ): Promise<RookInitResponse>;
@@ -1508,6 +1510,8 @@ export class TauriAppService implements AppService {
     options?: {
       ephemeral?: boolean;
       isolatedReview?: boolean;
+      /** One provider request, no tools: for one-off features that send all context inline. */
+      singleShot?: boolean;
       worktreePath?: string;
     },
   ): Promise<RookInitResponse> {
@@ -1519,6 +1523,7 @@ export class TauriAppService implements AppService {
       ...(options?.worktreePath ? { worktreePath: options.worktreePath } : {}),
       ...(options?.ephemeral ? { ephemeral: true } : {}),
       ...(options?.isolatedReview ? { isolatedReview: true } : {}),
+      ...(options?.singleShot ? { singleShot: true } : {}),
     };
     try {
       return await invoke("start_rook_ask", { request });
