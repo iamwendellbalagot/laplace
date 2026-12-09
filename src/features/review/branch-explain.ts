@@ -58,7 +58,7 @@ const MAX_MANIFEST_FILES = 120;
 /** Rook rejects Ask prompts over 64,000 bytes; stay well under that. */
 const MAX_PROMPT_BYTES = 60_000;
 const MAX_BATCHES = 6;
-const MAX_CURRENT_LINES = 80;
+const MAX_CURRENT_LINES = 40;
 const MAX_REMOVED_LINES = 30;
 const MAX_LINE_CHARS = 300;
 const PROMPT_SLACK_BYTES = 1_024;
@@ -66,7 +66,7 @@ const OTHER_CHAPTER_TITLE = "Other changes";
 const UNREADABLE_MESSAGE =
   "Rook returned an unreadable branch explanation. Run it again.";
 const BLOCK_SCHEMA =
-  '{"block":0,"title":"short plain title for this stop","explanation":"2-4 sentences in plain English: why this code exists and how it works.","beforeAfter":"one sentence on what behaves differently from before, or null for new code"}';
+  '{"block":0,"title":"short plain title for this stop","explanation":"1-2 short sentences in plain English: why this code exists and how it works.","beforeAfter":"one short sentence on what behaves differently from before, or null for new code"}';
 const FULL_SCHEMA = `{"overview":"2-4 plain sentences on what this branch does.","chapters":[{"title":"short theme","files":["path"]}],"files":[{"path":"path","blocks":[${BLOCK_SCHEMA}]}]}`;
 const FILE_SCHEMA = `{"files":[{"path":"path","blocks":[${BLOCK_SCHEMA}]}]}`;
 
@@ -136,7 +136,7 @@ interface PromptContext {
 }
 
 const WRITING_RULES =
-  "Write for a teammate who has not seen the diff: plain words, no code snippets, and do not restate the diff line by line. Say what the code is for and how it works, not how each line is written.";
+  "Write for a teammate who has not seen the diff: plain words, no code snippets, and do not restate the diff line by line. Say what the code is for and how it works, not how each line is written. Keep each explanation under 50 words.";
 
 function renderPrompt(
   context: PromptContext,

@@ -239,7 +239,7 @@ export function BranchExplainView({
       ? "Collecting changed code…"
       : status === "running"
         ? progress
-          ? `Explaining part ${progress.done + 1} of ${progress.total}`
+          ? `Explaining · ${progress.done} of ${progress.total} parts done`
           : "Explaining…"
         : result
           ? `Explained with ${result.modelName ?? "Rook"}`
