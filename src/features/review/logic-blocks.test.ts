@@ -47,17 +47,20 @@ describe("deriveLogicBlocks", () => {
 
     const blocks = deriveLogicBlocks("", modified);
 
-    expect(blocks.map((block) => block.name)).toEqual([
-      "import a from 'a';",
-      "one",
-      "two",
-    ]);
+    expect(blocks.map((block) => block.name)).toEqual(["one", "two"]);
     expect(blocks.map((block) => [block.startLine, block.endLine])).toEqual([
-      [1, 1],
       [3, 5],
       [7, 9],
     ]);
     expect(blocks.every((block) => block.removedLines.length === 0)).toBe(true);
+  });
+
+  it("leaves out import-only and comment-only changes", () => {
+    const original = "import a from 'a';\n\nexport const x = 1;\n";
+    const modified =
+      "import a from 'a';\nimport {\n  b,\n} from 'b';\n\n// note\nexport const x = 1;\n";
+
+    expect(deriveLogicBlocks(original, modified)).toEqual([]);
   });
 
   it("splits a long declaration at blank-line sections and reports only the changed one", () => {

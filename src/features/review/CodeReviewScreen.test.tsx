@@ -9,7 +9,10 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppService } from "../../services/app-service";
 import { codeReviewKey, useCodeReviewStore } from "./code-review-runner";
-import { useBranchExplainStore } from "./branch-explain-runner";
+import {
+  branchExplainKey,
+  useBranchExplainStore,
+} from "./branch-explain-runner";
 import { CodeReviewScreen } from "./CodeReviewScreen";
 
 vi.mock("./ReviewDiffEditor", () => ({
@@ -214,10 +217,8 @@ describe("CodeReviewScreen", () => {
                     blocks: [
                       {
                         block: 0,
-                        kind: "function",
-                        name: "Guard the header check",
-                        why: "Only runs once the header exists.",
-                        how: "Compares the header before splitting it.",
+                        title: "Guard the header check",
+                        explanation: "Only runs once the header exists.",
                         beforeAfter: null,
                       },
                     ],
@@ -283,7 +284,37 @@ describe("CodeReviewScreen", () => {
     );
   });
 
-  it("steps from the last block of one file to the first block of the next", async () => {
+  it("steps through walkthrough stops across files", async () => {
+    const key = branchExplainKey("proj-1", "main", "feature/clean-review");
+    const stop = (path: string, title: string) => ({
+      [path]: [
+        {
+          index: 0,
+          title,
+          explanation: `${title} explained.`,
+          beforeAfter: null,
+          startLine: 1,
+          endLine: 1,
+        },
+      ],
+    });
+    useBranchExplainStore.getState().setEntry(key, {
+      status: "ready",
+      error: null,
+      progress: null,
+      result: {
+        overview: "Two stops.",
+        chapters: [],
+        blocksByPath: {
+          ...stop("src/auth.ts", "Auth stop"),
+          ...stop("src/ui.tsx", "UI stop"),
+        },
+        explainedPaths: ["src/auth.ts", "src/ui.tsx"],
+        omittedPaths: [],
+        modelName: "Test model",
+        createdAt: 1,
+      },
+    });
     const service = {
       ...createMockService(),
       listGitRefDiffFiles: vi.fn(async () => [
@@ -300,13 +331,6 @@ describe("CodeReviewScreen", () => {
           removedLines: 1,
         },
       ]),
-      readGitFileDiffPair: vi.fn(async (_projectId: string, path: string) => ({
-        path,
-        status: "modified",
-        kind: "text",
-        original: "a\n",
-        modified: "b\n",
-      })),
     } as unknown as AppService;
     render(
       <CodeReviewScreen
@@ -326,15 +350,16 @@ describe("CodeReviewScreen", () => {
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Explain" }));
-    expect(await screen.findByText("Block 1 / 1")).toBeTruthy();
-    const activeFile = () =>
-      document.querySelector(".rev-explain-file.is-active strong")?.textContent;
-    expect(activeFile()).toBe("auth.ts");
+    const activeStop = () =>
+      document.querySelector(
+        '.rev-explain-stop[aria-current="step"] .rev-explain-stop-title',
+      )?.textContent;
+    await waitFor(() => expect(activeStop()).toBe("Auth stop"));
 
-    fireEvent.click(screen.getByRole("button", { name: "Next block →" }));
-    await waitFor(() => expect(activeFile()).toBe("ui.tsx"));
+    fireEvent.click(screen.getByRole("button", { name: "Next →" }));
+    await waitFor(() => expect(activeStop()).toBe("UI stop"));
 
-    fireEvent.click(screen.getByRole("button", { name: "← Prev block" }));
-    await waitFor(() => expect(activeFile()).toBe("auth.ts"));
+    fireEvent.click(screen.getByRole("button", { name: "← Previous" }));
+    await waitFor(() => expect(activeStop()).toBe("Auth stop"));
   });
 });

@@ -3,7 +3,7 @@ import { computeDiffHunks } from "./diff-hunks";
 /**
  * A logic block is a unit a developer reads as one idea: a top-level declaration,
  * or a section of a long one split at blank lines. Both the explain prompt and the
- * workbench call `deriveLogicBlocks`, so block indices match everywhere.
+ * walkthrough call `deriveLogicBlocks`, so block indices match everywhere.
  */
 export interface LogicBlock {
   index: number;
@@ -36,6 +36,8 @@ const CALL_KEYWORDS = new Set([
   "else",
   "try",
 ]);
+const BOILERPLATE =
+  /^(export\s+\*\s+from\b|export\s+\{[^}]*\}(\s+from\b.*)?;?$|["']use (client|server)["'];?$|\/\/|\/\*|\*)/;
 
 function splitLines(text: string): string[] {
   if (!text) return [];
@@ -55,6 +57,26 @@ function isBlank(line: string): boolean {
 
 function isCloser(trimmed: string): boolean {
   return /^[)\]}][)\]}.;,]*$/.test(trimmed);
+}
+
+/** Import blocks, re-exports, directives, and comments carry no logic worth a walkthrough stop. */
+function isBoilerplate(lines: readonly string[]): boolean {
+  let inImport = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (inImport) {
+      if (/\bfrom\b|;\s*$/.test(trimmed)) inImport = false;
+      continue;
+    }
+    if (/^import\b/.test(trimmed)) {
+      inImport = !/;\s*$/.test(trimmed) && !/\bfrom\b/.test(trimmed);
+      continue;
+    }
+    if (BOILERPLATE.test(trimmed)) continue;
+    return false;
+  }
+  return true;
 }
 
 function trimEnd(lines: readonly string[], chunk: Chunk): Chunk {
@@ -143,9 +165,17 @@ function nameFromHeader(header: string): string {
   return header.length > 60 ? `${header.slice(0, 57)}...` : header;
 }
 
+interface Span {
+  chunk: Chunk;
+  header: string;
+  removedLines: string[];
+  addedCount: number;
+}
+
 /**
  * Derives the logic blocks that changed between `original` and `modified`, in
- * file order. Blocks with no changes are left out.
+ * file order. Unchanged code and boilerplate-only changes (imports, re-exports,
+ * comments) are left out.
  */
 export function deriveLogicBlocks(
   original: string,
@@ -205,21 +235,35 @@ export function deriveLogicBlocks(
     touch(chunkOf(clampLine(hunk.newStart)), { removed: hunk.removedLines });
   }
 
-  return [...touched.entries()]
+  const spans: Span[] = [...touched.entries()]
     .sort(([a], [b]) => a - b)
-    .map(([position, entry], index) => {
+    .map(([position, entry]) => {
       const chunk = chunks[position];
       let first = chunk.start;
       while (first < chunk.end && isBlank(modifiedLines[first])) first++;
-      const header = modifiedLines[first].trim();
       return {
-        index,
-        name: nameFromHeader(header),
-        header,
-        startLine: chunk.start + 1,
-        endLine: chunk.end + 1,
+        chunk,
+        header: modifiedLines[first].trim(),
         removedLines: entry.removed,
         addedCount: entry.added,
       };
-    });
+    })
+    .filter(
+      (span) =>
+        !(
+          isBoilerplate(
+            modifiedLines.slice(span.chunk.start, span.chunk.end + 1),
+          ) && isBoilerplate(span.removedLines)
+        ),
+    );
+
+  return spans.map((span, index) => ({
+    index,
+    name: nameFromHeader(span.header),
+    header: span.header,
+    startLine: span.chunk.start + 1,
+    endLine: span.chunk.end + 1,
+    removedLines: span.removedLines,
+    addedCount: span.addedCount,
+  }));
 }

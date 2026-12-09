@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildAskAboutStopPrompt,
   joinBranchExplain,
   mergeBranchExplain,
   parseBranchExplainResponse,
@@ -56,7 +57,7 @@ function bytes(text: string) {
 }
 
 describe("planBranchExplain", () => {
-  it("numbers each logic block with its lines, current code, and removed code", () => {
+  it("numbers each block with its lines, current code, and removed code", () => {
     const plan = planFor(true);
     const [batch] = plan.batches;
 
@@ -69,7 +70,9 @@ describe("planBranchExplain", () => {
     expect(batch.prompt).toContain("Removed from base:\n-   return true;");
     expect(batch.prompt).toContain("Do not invoke any tools");
     expect(batch.explainedPaths).toEqual(["src/auth.ts"]);
-    expect(batch.blockCountByPath).toEqual({ "src/auth.ts": 1 });
+    expect(batch.blockRanges).toEqual({
+      "src/auth.ts": [{ name: "ok", startLine: 1, endLine: 3 }],
+    });
     expect(plan.omittedPaths).toEqual([]);
   });
 
@@ -78,7 +81,7 @@ describe("planBranchExplain", () => {
 
     expect(batch.full).toBe(false);
     expect(batch.prompt).not.toContain('"overview"');
-    expect(batch.prompt).toContain('"why"');
+    expect(batch.prompt).toContain('"explanation"');
   });
 
   it("keeps every request under the prompt byte limit and covers all files", () => {
@@ -104,7 +107,7 @@ describe("planBranchExplain", () => {
 });
 
 describe("parseBranchExplainResponse", () => {
-  it("maps logic-block explanations to their blocks and keeps only valid entries", () => {
+  it("maps stop explanations to their block ranges and keeps only valid entries", () => {
     const rawText = [
       "```json",
       JSON.stringify({
@@ -121,20 +124,18 @@ describe("parseBranchExplainResponse", () => {
             blocks: [
               {
                 block: 0,
-                kind: "FUNCTION",
-                name: "ok()",
-                why: "Returns the guard result for callers.",
-                how: "Returns false instead of true.",
+                title: "Returns the guard result",
+                explanation: "Callers receive the result of the guard.",
                 beforeAfter: "Callers now get a rejection.",
               },
-              { block: 5, kind: "function", why: "out", how: "of range" },
-              { block: 0, kind: "function", why: "dup", how: "dup" },
-              { block: 0, kind: "function", why: "", how: "" },
+              { block: 5, title: "Out of range", explanation: "x" },
+              { block: 0, title: "Duplicate", explanation: "y" },
+              { block: 0, title: "No text", explanation: "   " },
             ],
           },
           {
             path: "src/ui.tsx",
-            blocks: [{ block: 0, kind: "ui", why: "not requested", how: "x" }],
+            blocks: [{ block: 0, title: "Not requested", explanation: "z" }],
           },
         ],
       }),
@@ -158,24 +159,24 @@ describe("parseBranchExplainResponse", () => {
       "src/auth.ts": [
         {
           index: 0,
-          kind: "function",
-          name: "ok()",
-          why: "Returns the guard result for callers.",
-          how: "Returns false instead of true.",
+          title: "Returns the guard result",
+          explanation: "Callers receive the result of the guard.",
           beforeAfter: "Callers now get a rejection.",
+          startLine: 1,
+          endLine: 3,
         },
       ],
     });
     expect(result.explainedPaths).toEqual(["src/auth.ts"]);
   });
 
-  it("falls back to the logic kind for unknown kinds and no beforeAfter", () => {
+  it("uses the derived name as the title when Rook gives none", () => {
     const result = parseBranchExplainResponse({
       rawText: JSON.stringify({
         files: [
           {
             path: "src/auth.ts",
-            blocks: [{ block: 0, kind: "mystery", why: "Why.", how: "How." }],
+            blocks: [{ block: 0, explanation: "Checks the flag." }],
           },
         ],
       }),
@@ -190,11 +191,11 @@ describe("parseBranchExplainResponse", () => {
     expect(result.blocksByPath["src/auth.ts"]).toEqual([
       {
         index: 0,
-        kind: "logic",
-        name: "",
-        why: "Why.",
-        how: "How.",
+        title: "ok",
+        explanation: "Checks the flag.",
         beforeAfter: null,
+        startLine: 1,
+        endLine: 3,
       },
     ]);
   });
@@ -213,48 +214,42 @@ describe("parseBranchExplainResponse", () => {
 });
 
 describe("joinBranchExplain and mergeBranchExplain", () => {
-  it("combines blocks from separate requests for the same file", () => {
+  it("combines stops from separate requests for the same file", () => {
     const plan = planFor(false, [twoBlockSource]).batches[0];
-    expect(plan.blockCountByPath).toEqual({ "src/two.ts": 2 });
+    expect(plan.blockRanges["src/two.ts"]).toEqual([
+      { name: "a", startLine: 1, endLine: 3 },
+      { name: "b", startLine: 5, endLine: 7 },
+    ]);
 
-    const first = parseBranchExplainResponse({
-      rawText: JSON.stringify({
-        files: [
-          {
-            path: "src/two.ts",
-            blocks: [{ block: 0, kind: "function", why: "A.", how: "A." }],
-          },
-        ],
-      }),
-      files,
-      plan,
-      modelName: null,
-      createdAt: 1,
-    });
-    const second = parseBranchExplainResponse({
-      rawText: JSON.stringify({
-        files: [
-          {
-            path: "src/two.ts",
-            blocks: [{ block: 1, kind: "function", why: "B.", how: "B." }],
-          },
-        ],
-      }),
-      files,
-      plan,
-      modelName: null,
-      createdAt: 2,
-    });
+    const parse = (block: number, title: string, createdAt: number) =>
+      parseBranchExplainResponse({
+        rawText: JSON.stringify({
+          files: [
+            {
+              path: "src/two.ts",
+              blocks: [{ block, title, explanation: `${title} text.` }],
+            },
+          ],
+        }),
+        files,
+        plan,
+        modelName: null,
+        createdAt,
+      });
 
-    const joined = joinBranchExplain(first, second);
+    const joined = joinBranchExplain(parse(0, "A", 1), parse(1, "B", 2));
 
     expect(joined.blocksByPath["src/two.ts"].map((b) => b.index)).toEqual([
       0, 1,
     ]);
+    expect(joined.blocksByPath["src/two.ts"][1]).toMatchObject({
+      title: "B",
+      startLine: 5,
+    });
     expect(joined.createdAt).toBe(2);
   });
 
-  it("keeps the branch overview and replaces blocks for re-explained files", () => {
+  it("keeps the branch overview and replaces stops for re-explained files", () => {
     const previous = parseBranchExplainResponse({
       rawText: JSON.stringify({
         overview: "Branch overview.",
@@ -262,9 +257,7 @@ describe("joinBranchExplain and mergeBranchExplain", () => {
         files: [
           {
             path: "src/auth.ts",
-            blocks: [
-              { block: 0, kind: "function", why: "Old why.", how: "Old how." },
-            ],
+            blocks: [{ block: 0, title: "Old", explanation: "Old text." }],
           },
         ],
       }),
@@ -278,9 +271,7 @@ describe("joinBranchExplain and mergeBranchExplain", () => {
         files: [
           {
             path: "src/auth.ts",
-            blocks: [
-              { block: 0, kind: "function", why: "New why.", how: "New how." },
-            ],
+            blocks: [{ block: 0, title: "New", explanation: "New text." }],
           },
         ],
       }),
@@ -295,8 +286,28 @@ describe("joinBranchExplain and mergeBranchExplain", () => {
     expect(merged.overview).toBe("Branch overview.");
     expect(merged.chapters).toEqual(previous.chapters);
     expect(merged.blocksByPath["src/auth.ts"]).toEqual([
-      expect.objectContaining({ why: "New why.", how: "New how." }),
+      expect.objectContaining({ title: "New", explanation: "New text." }),
     ]);
     expect(merged.createdAt).toBe(2);
+  });
+});
+
+describe("buildAskAboutStopPrompt", () => {
+  it("names the stop, its lines, and asks for a read-only check", () => {
+    const prompt = buildAskAboutStopPrompt({
+      baseRef: "main",
+      headRef: "feature",
+      path: "src/auth.ts",
+      startLine: 1,
+      endLine: 3,
+      title: "Returns the guard result",
+      explanation: "Callers receive the result of the guard.",
+      beforeAfter: "Callers now get a rejection.",
+    });
+
+    expect(prompt).toContain('"feature" compared with "main"');
+    expect(prompt).toContain("src/auth.ts L1-L3: Returns the guard result");
+    expect(prompt).toContain("What changed: Callers now get a rejection.");
+    expect(prompt).toContain("Do not edit any files.");
   });
 });

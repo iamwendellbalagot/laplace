@@ -206,7 +206,9 @@ export async function runBranchExplain(options: {
       !full &&
       plan.batches.every((batch) => batch.explainedPaths.length === 0)
     ) {
-      throw new Error("This file has no text changes to explain.");
+      throw new Error(
+        "Nothing to walk through in this file. Only imports, comments, or unchanged code differ.",
+      );
     }
 
     const total = plan.batches.length;

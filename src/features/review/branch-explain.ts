@@ -2,35 +2,19 @@ import type { GitRefDiffFile } from "../../services/contracts";
 import { cleanJsonCandidate } from "./diff-lens";
 import { deriveLogicBlocks, type LogicBlock } from "./logic-blocks";
 
-export const LOGIC_KINDS = [
-  "setup",
-  "function",
-  "component",
-  "hook",
-  "state",
-  "types",
-  "logic",
-  "io",
-  "ui",
-  "tests",
-  "config",
-  "other",
-] as const;
-
-export type LogicKind = (typeof LOGIC_KINDS)[number];
-
 export interface BranchExplainChapter {
   title: string;
   files: string[];
 }
 
+/** One walkthrough stop. Its line range comes from the derived block, not from Rook. */
 export interface BranchExplainBlock {
   index: number;
-  kind: LogicKind;
-  name: string;
-  why: string;
-  how: string;
+  title: string;
+  explanation: string;
   beforeAfter: string | null;
+  startLine: number;
+  endLine: number;
 }
 
 export interface BranchExplainResult {
@@ -49,12 +33,19 @@ export interface BranchExplainSource {
   modified: string;
 }
 
+export interface BlockRange {
+  name: string;
+  startLine: number;
+  endLine: number;
+}
+
 /** One request's worth of blocks. `full` batches also ask for the branch overview and chapters. */
 export interface BranchExplainPromptPlan {
   prompt: string;
   full: boolean;
   explainedPaths: string[];
-  blockCountByPath: Record<string, number>;
+  /** Every block of every file in the branch, indexed by block index. */
+  blockRanges: Record<string, BlockRange[]>;
 }
 
 export interface BranchExplainPlan {
@@ -74,23 +65,16 @@ const PROMPT_SLACK_BYTES = 1_024;
 const OTHER_CHAPTER_TITLE = "Other changes";
 const UNREADABLE_MESSAGE =
   "Rook returned an unreadable branch explanation. Run it again.";
-const FULL_SCHEMA =
-  '{"overview":"2-4 sentences: what this branch does end to end.","chapters":[{"title":"short theme","files":["path"]}],"files":[{"path":"path","blocks":[{"block":0,"kind":"function|component|hook|state|types|logic|io|ui|tests|config|setup|other","name":"function, component or section name","why":"1-2 sentences: why this was added or changed, and the problem it solves.","how":"2-3 sentences: how the logic works, step by step, in plain English.","beforeAfter":"1 sentence on how behavior differs from the base branch, or null for new code."}]}]}';
-const FILE_SCHEMA =
-  '{"files":[{"path":"path","blocks":[{"block":0,"kind":"function|component|hook|state|types|logic|io|ui|tests|config|setup|other","name":"function, component or section name","why":"1-2 sentences: why this was added or changed, and the problem it solves.","how":"2-3 sentences: how the logic works, step by step, in plain English.","beforeAfter":"1 sentence on how behavior differs from the base branch, or null for new code."}]}]}';
+const BLOCK_SCHEMA =
+  '{"block":0,"title":"short plain title for this stop","explanation":"2-4 sentences in plain English: why this code exists and how it works.","beforeAfter":"one sentence on what behaves differently from before, or null for new code"}';
+const FULL_SCHEMA = `{"overview":"2-4 plain sentences on what this branch does.","chapters":[{"title":"short theme","files":["path"]}],"files":[{"path":"path","blocks":[${BLOCK_SCHEMA}]}]}`;
+const FILE_SCHEMA = `{"files":[{"path":"path","blocks":[${BLOCK_SCHEMA}]}]}`;
 
 const encoder = new TextEncoder();
 const byteLength = (text: string) => encoder.encode(text).length;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function normalizeKind(value: unknown): LogicKind {
-  return typeof value === "string" &&
-    (LOGIC_KINDS as readonly string[]).includes(value.trim().toLowerCase())
-    ? (value.trim().toLowerCase() as LogicKind)
-    : "logic";
 }
 
 function parseJsonObject(rawText: string): Record<string, unknown> {
@@ -151,14 +135,17 @@ interface PromptContext {
   removed: number;
 }
 
+const WRITING_RULES =
+  "Write for a teammate who has not seen the diff: plain words, no code snippets, and do not restate the diff line by line. Say what the code is for and how it works, not how each line is written.";
+
 function renderPrompt(
   context: PromptContext,
   full: boolean,
   sections: string[],
 ): string {
   const task = full
-    ? `Explain the branch "${context.headRef}" compared with "${context.baseRef}" for a teammate who is new to this change. For each logic block, say what it is, why it exists, and how it works. Explain purpose and flow, not syntax. Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`
-    : `Explain each logic block shown below, compared with "${context.baseRef}", for a teammate who is new to this change. For each block, say what it is, why it exists, and how it works. Explain purpose and flow, not syntax. Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`;
+    ? `Walk a teammate through the branch "${context.headRef}" compared with "${context.baseRef}". For each block, say what it is for, why it exists, and how it works. ${WRITING_RULES} Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`
+    : `Walk a teammate through each block shown below, compared with "${context.baseRef}". For each block, say what it is for, why it exists, and how it works. ${WRITING_RULES} Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`;
   const rules = full
     ? "Rules: put every changed file in exactly one chapter, ordered from foundations (data, contracts, state) to UI to tests. Give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown."
     : "Rules: give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown.";
@@ -172,7 +159,7 @@ function renderPrompt(
     ...context.manifest,
     sections.length > 0
       ? "Logic blocks:"
-      : "No text blocks are available; rely on the file list.",
+      : "No walkthrough blocks are available; rely on the file list.",
     "```",
     sections.join("\n\n"),
     "```",
@@ -215,12 +202,16 @@ export function planBranchExplain(options: {
     removed: files.reduce((sum, file) => sum + file.removedLines, 0),
   };
 
-  const blockCountByPath: Record<string, number> = {};
+  const blockRanges: Record<string, BlockRange[]> = {};
   const items: BlockItem[] = [];
   for (const source of sources) {
     const blocks = deriveLogicBlocks(source.original, source.modified);
     if (blocks.length === 0) continue;
-    blockCountByPath[source.path] = blocks.length;
+    blockRanges[source.path] = blocks.map((block) => ({
+      name: block.name,
+      startLine: block.startLine,
+      endLine: block.endLine,
+    }));
     const modifiedLines = source.modified.replace(/\r\n/g, "\n").split("\n");
     for (const block of blocks) {
       const text = formatBlock(block, modifiedLines);
@@ -284,7 +275,7 @@ export function planBranchExplain(options: {
         prompt: renderPrompt(context, isFull, sections),
         full: isFull,
         explainedPaths: [...new Set(batch.map((item) => item.path))],
-        blockCountByPath,
+        blockRanges,
       };
     }),
     omittedPaths: [...omitted],
@@ -307,7 +298,7 @@ export function parseBranchExplainResponse(options: {
   for (const item of parsed.files as unknown[]) {
     if (!isRecord(item) || typeof item.path !== "string") continue;
     if (!requested.has(item.path) || blocksByPath.has(item.path)) continue;
-    const count = plan.blockCountByPath[item.path] ?? 0;
+    const ranges = plan.blockRanges[item.path] ?? [];
     const seen = new Set<number>();
     const blocks: BranchExplainBlock[] = [];
     for (const block of Array.isArray(item.blocks) ? item.blocks : []) {
@@ -317,25 +308,29 @@ export function parseBranchExplainResponse(options: {
         typeof index !== "number" ||
         !Number.isInteger(index) ||
         index < 0 ||
-        index >= count ||
+        index >= ranges.length ||
         seen.has(index)
       ) {
         continue;
       }
-      const why = typeof block.why === "string" ? block.why.trim() : "";
-      const how = typeof block.how === "string" ? block.how.trim() : "";
-      if (!why && !how) continue;
+      const explanation =
+        typeof block.explanation === "string" ? block.explanation.trim() : "";
+      if (!explanation) continue;
+      const range = ranges[index];
       seen.add(index);
       blocks.push({
         index,
-        kind: normalizeKind(block.kind),
-        name: typeof block.name === "string" ? block.name.trim() : "",
-        why,
-        how,
+        title:
+          typeof block.title === "string" && block.title.trim()
+            ? block.title.trim()
+            : range.name,
+        explanation,
         beforeAfter:
           typeof block.beforeAfter === "string" && block.beforeAfter.trim()
             ? block.beforeAfter.trim()
             : null,
+        startLine: range.startLine,
+        endLine: range.endLine,
       });
     }
     blocksByPath.set(item.path, blocks);
@@ -448,4 +443,29 @@ export function mergeBranchExplain(
     modelName: next.modelName,
     createdAt: next.createdAt,
   };
+}
+
+/** Message that opens a follow-up chat about one walkthrough stop. */
+export function buildAskAboutStopPrompt(options: {
+  baseRef: string;
+  headRef: string;
+  path: string;
+  startLine: number;
+  endLine: number;
+  title: string;
+  explanation: string;
+  beforeAfter: string | null;
+}): string {
+  const { baseRef, headRef, path, startLine, endLine } = options;
+  return [
+    `I am reviewing the branch "${headRef}" compared with "${baseRef}" and want to understand this change:`,
+    `${path} L${startLine}-L${endLine}: ${options.title}`,
+    "",
+    `The walkthrough says: ${options.explanation}`,
+    options.beforeAfter ? `What changed: ${options.beforeAfter}` : "",
+    "",
+    "Check that explanation against the code, and tell me what I should double-check before merging. Do not edit any files.",
+  ]
+    .filter((line, index, all) => line !== "" || all[index - 1] !== "")
+    .join("\n");
 }

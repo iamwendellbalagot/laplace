@@ -952,7 +952,7 @@ export function CodeReviewScreen({
             </span>
             <h2>
               {explainActive
-                ? "What changed, block by block"
+                ? "Walk through this branch"
                 : "Comprehensive Diff & Architecture Review"}
             </h2>
           </div>
@@ -1224,6 +1224,7 @@ export function CodeReviewScreen({
           canRun={branchReady}
           modelOverride={effectiveOverride}
           preferences={preferences}
+          onAskRook={sendDraftToRook}
         />
       ) : (
         <div className="rev-ai-scroll">

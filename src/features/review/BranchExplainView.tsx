@@ -11,8 +11,10 @@ import {
   runBranchExplain,
   useBranchExplainStore,
 } from "./branch-explain-runner";
-import type { BranchExplainBlock, LogicKind } from "./branch-explain";
-import { deriveLogicBlocks } from "./logic-blocks";
+import {
+  buildAskAboutStopPrompt,
+  type BranchExplainBlock,
+} from "./branch-explain";
 
 const ReviewDiffEditor = lazy(() =>
   import("./ReviewDiffEditor").then((module) => ({
@@ -20,22 +22,11 @@ const ReviewDiffEditor = lazy(() =>
   })),
 );
 
-const LAST_BLOCK = Number.MAX_SAFE_INTEGER;
+const LONG_LIST_STOPS = 12;
 
-const KIND_LABEL: Record<LogicKind, string> = {
-  setup: "SETUP",
-  function: "FUNCTION",
-  component: "COMPONENT",
-  hook: "HOOK",
-  state: "STATE",
-  types: "TYPES",
-  logic: "LOGIC",
-  io: "I/O",
-  ui: "UI",
-  tests: "TESTS",
-  config: "CONFIG",
-  other: "OTHER",
-};
+interface Stop extends BranchExplainBlock {
+  path: string;
+}
 
 function fileName(path: string): string {
   const clean = path.replace(/\/+$/, "");
@@ -63,6 +54,7 @@ export function BranchExplainView({
   canRun,
   modelOverride,
   preferences,
+  onAskRook,
 }: {
   service: AppService;
   projectId: string;
@@ -73,11 +65,13 @@ export function BranchExplainView({
   canRun: boolean;
   modelOverride: { provider: string; id: string } | null;
   preferences?: UiPreferences;
+  onAskRook?: (prompt: string) => void;
 }) {
   const key = branchExplainKey(projectId, baseRef, headRef);
   const entry = useBranchExplainStore((state) => state.entries[key]);
   const status = entry?.status ?? "idle";
   const busy = status === "collecting" || status === "running";
+  const progress = entry?.progress ?? null;
   const result = entry?.result ?? null;
 
   const fileByPath = useMemo(
@@ -104,17 +98,45 @@ export function BranchExplainView({
     () => railGroups.flatMap((group) => group.files),
     [railGroups],
   );
+  const stops = useMemo<Stop[]>(
+    () =>
+      orderedPaths.flatMap((path) =>
+        [...(result?.blocksByPath[path] ?? [])]
+          .sort((a, b) => a.index - b.index)
+          .map((block) => ({ ...block, path })),
+      ),
+    [orderedPaths, result],
+  );
+  const stopCountByPath = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const stop of stops) {
+      counts.set(stop.path, (counts.get(stop.path) ?? 0) + 1);
+    }
+    return counts;
+  }, [stops]);
 
-  const [cursor, setCursor] = useState<{ path?: string; block: number }>({
-    block: 0,
-  });
+  const [cursor, setCursor] = useState<{ path?: string; index?: number }>({});
+  const [tab, setTab] = useState<"story" | "files">("story");
   const [sideBySide, setSideBySide] = useState(false);
-  const [hideUnchanged, setHideUnchanged] = useState(true);
-  const activePath =
-    cursor.path !== undefined && orderedPaths.includes(cursor.path)
-      ? cursor.path
-      : orderedPaths[0];
-  const activeFileIndex = activePath ? orderedPaths.indexOf(activePath) : -1;
+  const [hideUnchanged, setHideUnchanged] = useState(false);
+
+  const selection: { path?: string; index?: number } =
+    cursor.path !== undefined && fileByPath.has(cursor.path)
+      ? cursor
+      : stops[0]
+        ? { path: stops[0].path, index: stops[0].index }
+        : { path: orderedPaths[0] };
+  const activePath = selection.path;
+  const activeStop =
+    selection.index === undefined
+      ? undefined
+      : stops.find(
+          (stop) => stop.path === activePath && stop.index === selection.index,
+        );
+  const stopPosition = activeStop ? stops.indexOf(activeStop) : -1;
+  const fileExplained = Boolean(
+    activePath && result?.explainedPaths.includes(activePath),
+  );
 
   const [loaded, setLoaded] = useState<{
     pair?: GitDiffPair;
@@ -158,44 +180,43 @@ export function BranchExplainView({
   const pair = loaded.path === activePath ? loaded.pair : undefined;
   const pairError = loaded.path === activePath ? loaded.error : undefined;
   const diffLoading = loadingPath === activePath && !pair && !pairError;
-  const blocks = useMemo(
-    () =>
-      pair?.kind === "text"
-        ? deriveLogicBlocks(pair.original ?? "", pair.modified ?? "")
-        : [],
-    [pair],
-  );
-  const activeBlock = Math.min(cursor.block, Math.max(0, blocks.length - 1));
-  const block = blocks[activeBlock];
-  const explanation: BranchExplainBlock | undefined =
-    activePath && block
-      ? result?.blocksByPath[activePath]?.find(
-          (item) => item.index === block.index,
-        )
-      : undefined;
-  const fileExplained = Boolean(
-    activePath && result?.explainedPaths.includes(activePath),
-  );
 
-  function goTo(path: string, index: number) {
-    setCursor({ path, block: index });
+  function goToStop(stop: Stop) {
+    setCursor({ path: stop.path, index: stop.index });
+  }
+
+  function nextStop(delta: 1 | -1): Stop | undefined {
+    if (stops.length === 0) return undefined;
+    if (stopPosition < 0) {
+      return delta === 1 ? stops[0] : stops[stops.length - 1];
+    }
+    return stops[stopPosition + delta];
   }
 
   function step(delta: 1 | -1) {
-    const nextBlock = activeBlock + delta;
-    if (nextBlock >= 0 && nextBlock < blocks.length) {
-      goTo(activePath!, nextBlock);
-      return;
-    }
-    const nextPath = orderedPaths[activeFileIndex + delta];
-    if (!nextPath) return;
-    goTo(nextPath, delta === 1 ? 0 : LAST_BLOCK);
+    const next = nextStop(delta);
+    if (next) goToStop(next);
   }
 
-  const atStart = activeFileIndex <= 0 && activeBlock <= 0;
-  const atEnd =
-    activeFileIndex >= orderedPaths.length - 1 &&
-    activeBlock >= blocks.length - 1;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key !== "j" && event.key !== "k") return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "input, select, textarea, [contenteditable='true'], .monaco-editor",
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const next = nextStop(event.key === "j" ? 1 : -1);
+      if (next) setCursor({ path: next.path, index: next.index });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   const explainFile = () => {
     if (!activePath) return;
@@ -210,155 +231,281 @@ export function BranchExplainView({
     });
   };
 
-  const progress = entry?.progress;
-  const statusText =
+  const theme = resolveTheme(preferences ?? { theme: "dark" });
+  const fontSize = preferences?.editorFontSize ?? 13;
+
+  const statusLine =
     status === "collecting"
       ? "Collecting changed code…"
       : status === "running"
         ? progress
-          ? `Explaining part ${progress.done + 1} of ${progress.total}…`
-          : "Rook is explaining the logic blocks…"
+          ? `Explaining part ${progress.done + 1} of ${progress.total}`
+          : "Explaining…"
         : result
-          ? `Explained with ${result.modelName ?? "Rook"}${result.omittedPaths.length > 0 ? ` · ${result.omittedPaths.length} file(s) beyond the 6-part limit; explain them individually` : ""}`
-          : "Read-only diff. Run Explain branch to walk through each logic block.";
+          ? `Explained with ${result.modelName ?? "Rook"}`
+          : null;
 
-  const theme = resolveTheme(preferences ?? { theme: "dark" });
-  const fontSize = preferences?.editorFontSize ?? 13;
-
-  return (
-    <section className="rev-explain" aria-label="Branch explanation">
-      <div className="rev-explain-status-line">
-        <span>{statusText}</span>
-        {entry?.error && (
-          <span className="rev-explain-error" role="alert">
-            {entry.error}
-          </span>
-        )}
-      </div>
-
-      {result?.overview && (
-        <details className="rev-explain-overview" open>
-          <summary>What this branch does</summary>
-          <p>{result.overview}</p>
-        </details>
+  const story = (
+    <>
+      {(statusLine || entry?.error) && (
+        <div className="rev-explain-status">
+          {statusLine && <span>{statusLine}</span>}
+          {busy && progress && (
+            <span
+              className="rev-explain-progress"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={progress.total}
+              aria-valuenow={progress.done}
+            >
+              <span
+                style={{
+                  width: `${Math.round((progress.done / progress.total) * 100)}%`,
+                }}
+              />
+            </span>
+          )}
+          {entry?.error && (
+            <span className="rev-explain-error" role="alert">
+              {entry.error}
+            </span>
+          )}
+        </div>
       )}
 
-      <div className="rev-explain-workbench">
-        <aside className="rev-explain-rail" aria-label="Changed files">
-          {files.length === 0 ? (
-            <p className="rev-muted-copy">
-              {filesLoading
-                ? "Comparing branches…"
-                : "No changed files between these branches."}
-            </p>
-          ) : (
-            railGroups.map((group, groupIndex) => (
-              <div className="rev-explain-chapter" key={groupIndex}>
-                {group.title && (
-                  <span className="rev-explain-chapter-title">
-                    {groupIndex + 1}. {group.title} ({group.files.length})
-                  </span>
-                )}
-                {group.files.map((path) => {
-                  const file = fileByPath.get(path);
-                  if (!file) return null;
-                  const active = path === activePath;
-                  const explained = result?.explainedPaths.includes(path);
-                  return (
-                    <div key={path} className="rev-explain-file-group">
-                      <button
-                        type="button"
-                        className={`rev-explain-file${active ? " is-active" : ""}`}
-                        aria-current={active ? "true" : undefined}
-                        onClick={() => goTo(path, 0)}
-                      >
-                        <span className="rev-explain-tag">
-                          {statusTag(file.status)}
-                        </span>
-                        <span className="rev-explain-file-name">
-                          <strong>{fileName(path)}</strong>
-                          {fileDir(path) && <small>{fileDir(path)}</small>}
-                        </span>
-                        <span className="rev-explain-file-meta">
-                          {explained && (
-                            <span
-                              className="rev-explain-explained"
-                              title="Blocks explained"
-                            >
-                              ✓
-                            </span>
-                          )}
-                          <span className="rev-file-delta">
-                            +{file.addedLines}/-{file.removedLines}
-                          </span>
-                        </span>
-                      </button>
-                      {active && blocks.length > 0 && (
-                        <ol
-                          className="rev-explain-blocks"
-                          aria-label="Logic blocks in this file"
-                        >
-                          {blocks.map((item, index) => {
-                            const described = result?.blocksByPath[path]?.find(
-                              (entry) => entry.index === item.index,
-                            );
-                            return (
-                              <li key={item.index}>
-                                <button
-                                  type="button"
-                                  className={`rev-explain-block-link${index === activeBlock ? " is-active" : ""}`}
-                                  aria-current={
-                                    index === activeBlock ? "true" : undefined
-                                  }
-                                  onClick={() => goTo(path, index)}
-                                >
-                                  <span className="rev-explain-kind">
-                                    {described
-                                      ? KIND_LABEL[described.kind]
-                                      : "BLOCK"}
-                                  </span>
-                                  <span className="rev-explain-block-name">
-                                    {described?.name || item.name}
-                                  </span>
-                                  <small>
-                                    L{item.startLine}–{item.endLine}
-                                  </small>
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ol>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </aside>
+      {result?.overview && (
+        <p className="rev-explain-overview">{result.overview}</p>
+      )}
 
-        <section
-          className="rev-explain-stage"
-          aria-label="Read-only branch diff"
+      {result && result.omittedPaths.length > 0 && (
+        <p className="rev-explain-note">
+          {result.omittedPaths.length} file(s) are beyond the request limit.
+          Open them in Files and choose Explain this file.
+        </p>
+      )}
+
+      {activeStop ? (
+        <article className="rev-explain-card" aria-live="polite">
+          <p className="rev-explain-location">
+            {activeStop.path} · L{activeStop.startLine}
+            {activeStop.endLine > activeStop.startLine
+              ? `–${activeStop.endLine}`
+              : ""}
+          </p>
+          <h3 className="rev-explain-card-title">{activeStop.title}</h3>
+          <p className="rev-explain-prose">{activeStop.explanation}</p>
+          {activeStop.beforeAfter && (
+            <p className="rev-explain-change">
+              <span>What changed</span>
+              {activeStop.beforeAfter}
+            </p>
+          )}
+          {onAskRook && (
+            <div className="rev-explain-card-actions">
+              <button
+                type="button"
+                className="button button-quiet rev-compact-btn"
+                onClick={() =>
+                  onAskRook(
+                    buildAskAboutStopPrompt({
+                      baseRef,
+                      headRef,
+                      path: activeStop.path,
+                      startLine: activeStop.startLine,
+                      endLine: activeStop.endLine,
+                      title: activeStop.title,
+                      explanation: activeStop.explanation,
+                      beforeAfter: activeStop.beforeAfter,
+                    }),
+                  )
+                }
+              >
+                Ask Rook about this ↗
+              </button>
+            </div>
+          )}
+        </article>
+      ) : !result ? (
+        busy ? null : (
+          <p className="rev-explain-empty">
+            Run Explain branch to walk through the {files.length} changed
+            file(s), one stop at a time.
+          </p>
+        )
+      ) : fileExplained ? (
+        <p className="rev-explain-empty">
+          Nothing to walk through in this file. Only imports, comments, or
+          unchanged code differ.
+        </p>
+      ) : (
+        <div className="rev-explain-empty">
+          <p>No walkthrough stop for this file yet.</p>
+          <button
+            type="button"
+            className="button button-quiet rev-compact-btn"
+            disabled={busy || !canRun || !activePath}
+            onClick={explainFile}
+          >
+            Explain this file ↗
+          </button>
+        </div>
+      )}
+
+      {stops.length > 0 && (
+        <nav className="rev-explain-nav" aria-label="Walkthrough navigation">
+          <button
+            type="button"
+            className="button button-quiet rev-compact-btn"
+            disabled={stopPosition === 0}
+            onClick={() => step(-1)}
+          >
+            ← Previous
+          </button>
+          <span className="rev-explain-position">
+            {stopPosition < 0
+              ? `${stops.length} stops`
+              : `${stopPosition + 1} of ${stops.length}`}
+          </span>
+          <button
+            type="button"
+            className="button button-quiet rev-compact-btn"
+            disabled={stopPosition === stops.length - 1}
+            onClick={() => step(1)}
+          >
+            Next →
+          </button>
+          <span className="rev-explain-hint" aria-hidden="true">
+            j / k
+          </span>
+        </nav>
+      )}
+
+      {stops.length > 0 && (
+        <details
+          className="rev-explain-all"
+          open={stops.length <= LONG_LIST_STOPS}
         >
+          <summary>All {stops.length} stops</summary>
+          <ol className="rev-explain-stops" aria-label="Walkthrough stops">
+            {stops.map((stop, position) => {
+              const active = stop === activeStop;
+              return (
+                <li key={`${stop.path}#${stop.index}`}>
+                  <button
+                    type="button"
+                    className={`rev-explain-stop${active ? " is-active" : ""}`}
+                    aria-current={active ? "step" : undefined}
+                    onClick={() => goToStop(stop)}
+                  >
+                    <span className="rev-explain-stop-num">{position + 1}</span>
+                    <span className="rev-explain-stop-body">
+                      <span className="rev-explain-stop-title">
+                        {stop.title}
+                      </span>
+                      <small>
+                        {fileName(stop.path)} · L{stop.startLine}
+                      </small>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </details>
+      )}
+    </>
+  );
+
+  const filesPane = (
+    <>
+      {activePath && (
+        <div className="rev-explain-file-action">
+          <span>
+            {stopCountByPath.get(activePath) ?? 0} stop(s) in{" "}
+            <code>{fileName(activePath)}</code>
+          </span>
+          {!fileExplained && (
+            <button
+              type="button"
+              className="button button-quiet rev-compact-btn"
+              disabled={busy || !canRun}
+              onClick={explainFile}
+            >
+              Explain this file ↗
+            </button>
+          )}
+        </div>
+      )}
+      {files.length === 0 ? (
+        <p className="rev-explain-empty">
+          {filesLoading
+            ? "Comparing branches…"
+            : "No changed files between these branches."}
+        </p>
+      ) : (
+        railGroups.map((group, groupIndex) => (
+          <section className="rev-explain-chapter" key={groupIndex}>
+            {group.title && (
+              <h4 className="rev-explain-chapter-title">
+                {groupIndex + 1}. {group.title}
+              </h4>
+            )}
+            <ul className="rev-explain-filelist">
+              {group.files.map((path) => {
+                const file = fileByPath.get(path);
+                if (!file) return null;
+                const active = path === activePath;
+                const count = stopCountByPath.get(path) ?? 0;
+                return (
+                  <li key={path}>
+                    <button
+                      type="button"
+                      className={`rev-explain-file${active ? " is-active" : ""}`}
+                      aria-current={active ? "true" : undefined}
+                      onClick={() => setCursor({ path })}
+                    >
+                      <span className="rev-explain-tag">
+                        {statusTag(file.status)}
+                      </span>
+                      <span className="rev-explain-file-name">
+                        <strong>{fileName(path)}</strong>
+                        {fileDir(path) && <small>{fileDir(path)}</small>}
+                      </span>
+                      <span className="rev-explain-file-meta">
+                        {count > 0 && (
+                          <span
+                            className="rev-explain-explained"
+                            title={`${count} stop(s)`}
+                          >
+                            {count}
+                          </span>
+                        )}
+                        <span className="rev-file-delta">
+                          +{file.addedLines}/-{file.removedLines}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))
+      )}
+    </>
+  );
+
+  return (
+    <section className="rev-explain" aria-label="Branch walkthrough">
+      <div className="rev-explain-workbench">
+        <section className="rev-explain-stage" aria-label="Read-only diff">
           {activePath && (
-            <div className="rev-explain-stage-head">
-              <div className="rev-explain-crumb">
+            <header className="rev-explain-stage-bar">
+              <div className="rev-explain-path">
                 <code>{activePath}</code>
-                <span className="rev-explain-readonly">READ-ONLY</span>
-                <span className="rev-explain-position">
-                  File {activeFileIndex + 1} / {orderedPaths.length}
-                </span>
+                <span className="rev-explain-readonly">Read-only</span>
               </div>
               <div className="rev-explain-controls">
-                <button
-                  type="button"
-                  className="rev-mini-btn"
-                  aria-pressed={hideUnchanged}
-                  onClick={() => setHideUnchanged((value) => !value)}
-                >
-                  {hideUnchanged ? "Show all lines" : "Hide unchanged"}
-                </button>
                 <button
                   type="button"
                   className="rev-mini-btn"
@@ -367,121 +514,17 @@ export function BranchExplainView({
                 >
                   {sideBySide ? "Inline" : "Side-by-side"}
                 </button>
+                <button
+                  type="button"
+                  className="rev-mini-btn"
+                  aria-pressed={hideUnchanged}
+                  onClick={() => setHideUnchanged((value) => !value)}
+                >
+                  {hideUnchanged ? "Show all lines" : "Hide unchanged"}
+                </button>
               </div>
-            </div>
+            </header>
           )}
-
-          {blocks.length > 0 && (
-            <div className="rev-explain-nav">
-              <button
-                type="button"
-                className="button button-quiet rev-compact-btn"
-                disabled={atStart}
-                onClick={() => step(-1)}
-              >
-                ← Prev block
-              </button>
-              <span className="rev-explain-block-count">
-                Block {activeBlock + 1} / {blocks.length}
-              </span>
-              <button
-                type="button"
-                className="button button-quiet rev-compact-btn"
-                disabled={atEnd}
-                onClick={() => step(1)}
-              >
-                Next block →
-              </button>
-              <div
-                className="rev-explain-pills"
-                role="group"
-                aria-label="Jump to block"
-              >
-                {blocks.map((_, index) => (
-                  <button
-                    type="button"
-                    key={index}
-                    className={`rev-explain-pill${index === activeBlock ? " is-active" : ""}`}
-                    aria-pressed={index === activeBlock}
-                    onClick={() => goTo(activePath!, index)}
-                  >
-                    {index + 1}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {activePath && (
-            <div className="rev-explain-card" aria-live="polite">
-              {pairError ? (
-                <p className="inline-error" role="alert">
-                  {pairError}
-                </p>
-              ) : diffLoading ? (
-                <p className="rev-muted-copy">Loading diff…</p>
-              ) : blocks.length === 0 ? (
-                <p className="rev-muted-copy">
-                  {pair?.kind === "binary"
-                    ? "Binary file. No text blocks to explain."
-                    : pair?.kind === "text"
-                      ? "No text changes in this file."
-                      : "This file is too large to explain inline."}
-                </p>
-              ) : explanation ? (
-                <>
-                  <div className="rev-explain-card-head">
-                    <span className="rev-explain-kind">
-                      {KIND_LABEL[explanation.kind]}
-                    </span>
-                    <strong>{explanation.name || block?.name}</strong>
-                    <code>
-                      L{block?.startLine}–{block?.endLine}
-                    </code>
-                  </div>
-                  <dl className="rev-explain-sections">
-                    <div>
-                      <dt>Why</dt>
-                      <dd>{explanation.why}</dd>
-                    </div>
-                    <div>
-                      <dt>How it works</dt>
-                      <dd>{explanation.how}</dd>
-                    </div>
-                    {explanation.beforeAfter && (
-                      <div>
-                        <dt>Before → after</dt>
-                        <dd>{explanation.beforeAfter}</dd>
-                      </div>
-                    )}
-                  </dl>
-                </>
-              ) : busy ? (
-                <p className="rev-muted-copy">
-                  Rook is explaining this file’s blocks…
-                </p>
-              ) : (
-                <div className="rev-explain-card-empty">
-                  <p className="rev-muted-copy">
-                    {fileExplained
-                      ? "Rook did not explain this block. Explain the file again to retry."
-                      : "This file has not been explained yet."}
-                  </p>
-                  <button
-                    type="button"
-                    className="button button-quiet rev-compact-btn"
-                    disabled={busy || !canRun}
-                    onClick={explainFile}
-                  >
-                    {fileExplained
-                      ? "Explain file again ↗"
-                      : "Explain this file ↗"}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           <div className="rev-explain-editor">
             {pair?.kind === "text" ? (
               <Suspense
@@ -495,23 +538,57 @@ export function BranchExplainView({
                   fontSize={fontSize}
                   sideBySide={sideBySide}
                   readOnly
-                  revealLine={block?.startLine}
+                  revealLine={activeStop?.startLine}
                   hideUnchanged={hideUnchanged}
                   showBlame={false}
                   onChange={() => undefined}
                 />
               </Suspense>
+            ) : pairError ? (
+              <p className="inline-error" role="alert">
+                {pairError}
+              </p>
             ) : pair ? (
               <p className="review-binary-note">
                 {pair.kind === "binary"
                   ? "Binary file diff cannot be shown."
                   : "File exceeds the inline diff limit."}
               </p>
-            ) : pairError ? null : (
+            ) : diffLoading || loadingPath === activePath ? (
               <p className="rev-muted-copy">Loading diff…</p>
-            )}
+            ) : null}
           </div>
         </section>
+
+        <aside className="rev-explain-side" aria-label="Walkthrough">
+          <div
+            className="rev-explain-tabs"
+            role="tablist"
+            aria-label="Walkthrough view"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "story"}
+              className={`rev-explain-tab${tab === "story" ? " is-active" : ""}`}
+              onClick={() => setTab("story")}
+            >
+              Story <span>{stops.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "files"}
+              className={`rev-explain-tab${tab === "files" ? " is-active" : ""}`}
+              onClick={() => setTab("files")}
+            >
+              Files <span>{files.length}</span>
+            </button>
+          </div>
+          <div className="rev-explain-side-body">
+            {tab === "story" ? story : filesPane}
+          </div>
+        </aside>
       </div>
     </section>
   );
