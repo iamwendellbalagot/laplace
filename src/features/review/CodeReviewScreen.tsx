@@ -28,6 +28,7 @@ import {
   useCodeReviewStore,
 } from "./code-review-runner";
 import { CodeReviewProgressPanel } from "./CodeReviewProgressPanel";
+import { BranchExplainView } from "./BranchExplainView";
 
 export type AiReviewScopeKind = "current" | "branch";
 
@@ -661,6 +662,7 @@ export function CodeReviewScreen({
   const [branchFiles, setBranchFiles] = useState<GitRefDiffFile[]>([]);
   const [branchDiffLoading, setBranchDiffLoading] = useState(false);
   const [branchDiffError, setBranchDiffError] = useState<string | null>(null);
+  const [branchView, setBranchView] = useState<"audit" | "explain">("audit");
 
   useEffect(() => {
     if (!service.listLocalBranches) return;
@@ -760,6 +762,14 @@ export function CodeReviewScreen({
     scopeKind === "branch"
       ? `Branch ${effectiveHead} vs ${baseBranch}`
       : currentScopeLabel;
+
+  const explainActive = scopeKind === "branch" && branchView === "explain";
+  const branchReady =
+    Boolean(baseBranch && effectiveHead) &&
+    !sameBranches &&
+    !branchDiffLoading &&
+    !branchDiffError &&
+    branchFiles.length > 0;
 
   const entry = useCodeReviewStore(
     (state) => state.entries[codeReviewKey(projectId, activeScopeKey)],
@@ -928,50 +938,54 @@ export function CodeReviewScreen({
           </div>
         </div>
         <div className="rev-ai-head-actions">
-          {mustFixDefects.length > 0 && sendDraftToRook && !busy && (
-            <button
-              type="button"
-              className="button button-quiet rev-compact-btn"
-              onClick={() =>
-                sendDraftToRook(
-                  buildFixDefectsPrompt(activeScopeLabel, mustFixDefects),
-                )
-              }
-            >
-              Fix {mustFixDefects.length} Must-Fix in Rook →
-            </button>
+          {!explainActive && (
+            <>
+              {mustFixDefects.length > 0 && sendDraftToRook && !busy && (
+                <button
+                  type="button"
+                  className="button button-quiet rev-compact-btn"
+                  onClick={() =>
+                    sendDraftToRook(
+                      buildFixDefectsPrompt(activeScopeLabel, mustFixDefects),
+                    )
+                  }
+                >
+                  Fix {mustFixDefects.length} Must-Fix in Rook →
+                </button>
+              )}
+              {busy && (
+                <button
+                  type="button"
+                  className="button button-quiet rev-compact-btn"
+                  onClick={() =>
+                    cancelCodeReview(service, projectId, activeScopeKey)
+                  }
+                >
+                  Stop review
+                </button>
+              )}
+              <button
+                type="button"
+                className="button button-primary anime-cta-chamfer rev-compact-btn"
+                disabled={!canRunReview}
+                onClick={() =>
+                  void runCodeReview({
+                    service,
+                    projectId,
+                    scopeKey: activeScopeKey,
+                    label: activeScopeLabel,
+                    collect: collectActiveChangeset,
+                    executions,
+                    impactReport:
+                      scopeKind === "current" ? impactReport : undefined,
+                    modelOverride: effectiveOverride,
+                  })
+                }
+              >
+                {result ? "Run again ↗" : "Review changes ↗"}
+              </button>
+            </>
           )}
-          {busy && (
-            <button
-              type="button"
-              className="button button-quiet rev-compact-btn"
-              onClick={() =>
-                cancelCodeReview(service, projectId, activeScopeKey)
-              }
-            >
-              Stop review
-            </button>
-          )}
-          <button
-            type="button"
-            className="button button-primary anime-cta-chamfer rev-compact-btn"
-            disabled={!canRunReview}
-            onClick={() =>
-              void runCodeReview({
-                service,
-                projectId,
-                scopeKey: activeScopeKey,
-                label: activeScopeLabel,
-                collect: collectActiveChangeset,
-                executions,
-                impactReport:
-                  scopeKind === "current" ? impactReport : undefined,
-                modelOverride: effectiveOverride,
-              })
-            }
-          >
-            {result ? "Run again ↗" : "Review changes ↗"}
-          </button>
         </div>
       </header>
 
@@ -1008,6 +1022,28 @@ export function CodeReviewScreen({
 
         {scopeKind === "branch" && (
           <div className="rev-ai-branch-picker">
+            <div
+              className="rev-ai-mode-switch"
+              role="group"
+              aria-label="Branch compare mode"
+            >
+              <button
+                type="button"
+                className={`rev-filter-chip${explainActive ? "" : " is-active"}`}
+                aria-pressed={!explainActive}
+                onClick={() => setBranchView("audit")}
+              >
+                Audit <small>issues &amp; architecture</small>
+              </button>
+              <button
+                type="button"
+                className={`rev-filter-chip${explainActive ? " is-active" : ""}`}
+                aria-pressed={explainActive}
+                onClick={() => setBranchView("explain")}
+              >
+                Explain <small>read-only walkthrough</small>
+              </button>
+            </div>
             <label className="rev-review-model-field">
               <span>Base</span>
               <select
@@ -1118,69 +1154,87 @@ export function CodeReviewScreen({
         </div>
       </section>
 
-      <div className="rev-ai-scroll">
-        {(busy || status === "error") && (
-          <CodeReviewProgressPanel
-            status={status}
-            progress={entry?.progress}
-            modelLabel={activeModelLabel}
-            error={entry?.error}
+      {explainActive ? (
+        <div className="rev-ai-scroll">
+          <BranchExplainView
+            key={`${baseBranch}...${effectiveHead}`}
+            service={service}
+            projectId={projectId}
+            baseRef={baseBranch}
+            headRef={effectiveHead}
+            files={branchFiles}
+            filesLoading={branchDiffLoading}
+            canRun={branchReady}
+            modelOverride={effectiveOverride}
+            preferences={preferences}
           />
-        )}
+        </div>
+      ) : (
+        <div className="rev-ai-scroll">
+          {(busy || status === "error") && (
+            <CodeReviewProgressPanel
+              status={status}
+              progress={entry?.progress}
+              modelLabel={activeModelLabel}
+              error={entry?.error}
+            />
+          )}
 
-        {entry?.error && (
-          <p className="inline-error" role="alert">
-            {entry.error}
-          </p>
-        )}
-
-        {result ? (
-          <ReviewVerdictWorkspace
-            result={result}
-            progress={entry?.progress}
-            scopeLabel={activeScopeLabel}
-            onOpenDefect={onOpenDefect}
-            onAddNote={onAddNote}
-            onFixSelected={
-              sendDraftToRook
-                ? (defects) =>
-                    sendDraftToRook(
-                      buildFixDefectsPrompt(activeScopeLabel, defects),
-                    )
-                : undefined
-            }
-            onFixDefect={
-              sendDraftToRook
-                ? (defect) =>
-                    sendDraftToRook(
-                      buildFixDefectsPrompt(activeScopeLabel, [defect]),
-                    )
-                : undefined
-            }
-            onPromoteGuardrail={
-              sendDraftToRook
-                ? (defect, target) =>
-                    sendDraftToRook(buildGuardrailPrompt(defect, target))
-                : undefined
-            }
-          />
-        ) : !busy && !entry?.error ? (
-          <div className="rev-ai-standby">
-            <h3>Ready for senior-engineer code review</h3>
-            <p>
-              Rook inspects <code>{activeScopeLabel}</code> in read-only mode
-              for correctness bugs, architecture &amp; code-structure flaws,
-              missing test coverage, and Copilot-style code suggestions.
+          {entry?.error && (
+            <p className="inline-error" role="alert">
+              {entry.error}
             </p>
-            {scopeKind === "current" && currentFileCount === 0 && (
-              <p className="rev-muted-copy">
-                Working tree is clean. Switch to <strong>Branch Compare</strong>{" "}
-                above to review any branch against a base branch.
+          )}
+
+          {result ? (
+            <ReviewVerdictWorkspace
+              result={result}
+              progress={entry?.progress}
+              scopeLabel={activeScopeLabel}
+              onOpenDefect={onOpenDefect}
+              onAddNote={onAddNote}
+              onFixSelected={
+                sendDraftToRook
+                  ? (defects) =>
+                      sendDraftToRook(
+                        buildFixDefectsPrompt(activeScopeLabel, defects),
+                      )
+                  : undefined
+              }
+              onFixDefect={
+                sendDraftToRook
+                  ? (defect) =>
+                      sendDraftToRook(
+                        buildFixDefectsPrompt(activeScopeLabel, [defect]),
+                      )
+                  : undefined
+              }
+              onPromoteGuardrail={
+                sendDraftToRook
+                  ? (defect, target) =>
+                      sendDraftToRook(buildGuardrailPrompt(defect, target))
+                  : undefined
+              }
+            />
+          ) : !busy && !entry?.error ? (
+            <div className="rev-ai-standby">
+              <h3>Ready for senior-engineer code review</h3>
+              <p>
+                Rook inspects <code>{activeScopeLabel}</code> in read-only mode
+                for correctness bugs, architecture &amp; code-structure flaws,
+                missing test coverage, and Copilot-style code suggestions.
               </p>
-            )}
-          </div>
-        ) : null}
-      </div>
+              {scopeKind === "current" && currentFileCount === 0 && (
+                <p className="rev-muted-copy">
+                  Working tree is clean. Switch to{" "}
+                  <strong>Branch Compare</strong> above to review any branch
+                  against a base branch.
+                </p>
+              )}
+            </div>
+          ) : null}
+        </div>
+      )}
     </main>
   );
 }

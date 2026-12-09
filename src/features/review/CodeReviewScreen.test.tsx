@@ -11,6 +11,18 @@ import type { AppService } from "../../services/app-service";
 import { codeReviewKey, useCodeReviewStore } from "./code-review-runner";
 import { CodeReviewScreen } from "./CodeReviewScreen";
 
+vi.mock("./ReviewDiffEditor", () => ({
+  ReviewDiffEditor: ({
+    path,
+    readOnly,
+  }: {
+    path: string;
+    readOnly: boolean;
+  }) => (
+    <div data-testid="read-only-diff">{`${path} readOnly=${String(readOnly)}`}</div>
+  ),
+}));
+
 afterEach(() => {
   cleanup();
   useCodeReviewStore.setState({ entries: {} });
@@ -165,5 +177,92 @@ describe("CodeReviewScreen", () => {
       );
     });
     expect(screen.getByText("1 file · +12 / -4")).toBeTruthy();
+  });
+
+  it("explains a branch in Explain mode and shows the diff read-only", async () => {
+    let listener: ((event: unknown) => void) | undefined;
+    const service = {
+      ...createMockService(),
+      startRookAsk: vi.fn(async () => ({
+        providers: [{ id: "anthropic", name: "Anthropic", configured: true }],
+        capabilities: {},
+        currentModel: {
+          provider: "anthropic",
+          id: "claude",
+          name: "Claude Sonnet 4",
+          configured: true,
+        },
+      })),
+      listenRook: vi.fn(async (handler: (event: unknown) => void) => {
+        listener = handler;
+        return () => undefined;
+      }),
+      promptRookAsk: vi.fn(async (sessionId: string) => {
+        listener?.({
+          sessionId,
+          message: {
+            method: "session/message_end",
+            params: {
+              text: JSON.stringify({
+                overview: "Adds a header guard.",
+                chapters: [{ title: "Auth", files: ["src/auth.ts"] }],
+                files: [
+                  { path: "src/auth.ts", summary: "Guards the header split." },
+                ],
+              }),
+            },
+          },
+        });
+        listener?.({
+          sessionId,
+          message: { method: "session/run_settled", params: {} },
+        });
+      }),
+      stopRookAsk: vi.fn(async () => undefined),
+    } as unknown as AppService;
+
+    render(
+      <CodeReviewScreen
+        service={service}
+        projectId="proj-1"
+        onDismiss={vi.fn()}
+        currentScopeKey="delta:working:head"
+        currentScopeLabel="Working tree vs HEAD"
+        currentFileCount={0}
+        defaultScopeKind="branch"
+        collectCurrent={async () => ({
+          text: "",
+          fileCount: 0,
+          omittedPaths: [],
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Explain/ }));
+    await waitFor(() => {
+      expect(
+        (
+          screen.getByRole("button", {
+            name: "Explain branch ↗",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Explain branch ↗" }));
+
+    expect(await screen.findByText("Adds a header guard.")).toBeTruthy();
+    expect(screen.getByText("Guards the header split.")).toBeTruthy();
+    expect(await screen.findByTestId("read-only-diff")).toHaveTextContent(
+      "src/auth.ts readOnly=true",
+    );
+    expect(service.startRookAsk).toHaveBeenCalledWith(
+      expect.any(String),
+      "proj-1",
+      { ephemeral: true, singleShot: true },
+    );
+    expect(service.promptRookAsk).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringContaining("src/auth.ts (modified, +12/-4)"),
+    );
   });
 });

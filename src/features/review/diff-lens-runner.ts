@@ -6,10 +6,6 @@ import {
   classifyXRayRuntimeError,
   type FileXRayError,
 } from "../editor/file-xray";
-import {
-  extractRookPermissionRequestId,
-  joinRookTurnText,
-} from "../rook/rook-markdown";
 import type { DiffHunk } from "./diff-hunks";
 import {
   buildDiffLensPrompt,
@@ -18,6 +14,7 @@ import {
   validateDiffLensModel,
   type DiffLensResult,
 } from "./diff-lens";
+import { askRookSingleShot } from "./rook-single-shot";
 
 export interface DiffLensEntry {
   status: "idle" | "running" | "ready" | "error";
@@ -183,8 +180,6 @@ export async function runDiffLens(options: {
   }
 
   activeLensWorkers.set(key, { sessionId, runNonce });
-  let unlisten: (() => void) | undefined;
-  let settled = false;
   const isCurrent = () =>
     useDiffLensStore.getState().entries[key]?.runNonce === runNonce;
 
@@ -231,130 +226,13 @@ export async function runDiffLens(options: {
       baselineLabel,
     });
 
-    const assistantText = await new Promise<string>((resolve, reject) => {
-      let buffer = "";
-      let activeTextStart = 0;
-      let streamError: string | undefined;
-
-      const timeout = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          reject(new Error("Gen-Lens timed out before Rook responded."));
-        }
-      }, 60_000);
-
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timeout);
-        fn();
-      };
-
-      void service
-        .listenRook((event) => {
-          if (event.sessionId !== sessionId || settled) return;
-          const method = event.message.method;
-          const params = event.message.params as
-            | Record<string, unknown>
-            | undefined;
-          const agentEvent = params?.event as
-            | Record<string, unknown>
-            | undefined;
-
-          if (method === "session/request_permission") {
-            const requestId = extractRookPermissionRequestId(event.message);
-            if (requestId) {
-              void service
-                .respondRookPermission(sessionId, requestId, "deny")
-                .catch(() => undefined);
-            }
-            return;
-          }
-
-          if (method === "session/update" && agentEvent) {
-            if (agentEvent.type === "model_request_started") {
-              activeTextStart = buffer.length;
-            } else if (
-              agentEvent.type === "text_delta" &&
-              typeof agentEvent.text === "string"
-            ) {
-              buffer =
-                buffer.length === activeTextStart
-                  ? joinRookTurnText(buffer, agentEvent.text)
-                  : buffer + agentEvent.text;
-            } else if (
-              agentEvent.type === "message_complete" &&
-              typeof agentEvent.text === "string"
-            ) {
-              buffer = joinRookTurnText(
-                buffer.slice(0, activeTextStart),
-                agentEvent.text,
-              );
-            } else if (
-              agentEvent.type === "error" &&
-              typeof agentEvent.message === "string"
-            ) {
-              streamError = agentEvent.message;
-            } else if (agentEvent.type === "run_settled") {
-              if (streamError) {
-                finish(() => reject(new Error(streamError)));
-              } else if (agentEvent.aborted === true) {
-                finish(() => reject(new Error("Gen-Lens scan was cancelled.")));
-              } else {
-                finish(() => resolve(buffer));
-              }
-            }
-            return;
-          }
-
-          if (
-            method === "session/message_delta" &&
-            typeof params?.delta === "string"
-          ) {
-            buffer += params.delta;
-          } else if (
-            method === "session/message_end" &&
-            typeof params?.text === "string"
-          ) {
-            buffer = params.text;
-          } else if (method === "session/run_settled") {
-            if (streamError) {
-              finish(() => reject(new Error(streamError)));
-            } else {
-              finish(() => resolve(buffer));
-            }
-          }
-        })
-        .then((fn) => {
-          unlisten = fn;
-          if (!isCurrent() || settled) {
-            fn();
-            return;
-          }
-          void service.promptRookAsk(sessionId, prompt).catch((err) => {
-            finish(() =>
-              reject(
-                err instanceof Error
-                  ? err
-                  : typeof err === "object" &&
-                      err !== null &&
-                      "message" in err &&
-                      typeof (err as { message?: unknown }).message === "string"
-                    ? new Error((err as { message: string }).message)
-                    : new Error("Gen-Lens prompt failed."),
-              ),
-            );
-          });
-        })
-        .catch((err) => {
-          finish(() =>
-            reject(
-              err instanceof Error
-                ? err
-                : new Error("Gen-Lens listener failed."),
-            ),
-          );
-        });
+    const assistantText = await askRookSingleShot({
+      service,
+      sessionId,
+      prompt,
+      label: "Gen-Lens",
+      timeoutMs: 60_000,
+      isCurrent,
     });
 
     if (!isCurrent()) return;
@@ -382,7 +260,6 @@ export async function runDiffLens(options: {
       .getState()
       .failRun(key, runNonce, classifyXRayRuntimeError(message));
   } finally {
-    unlisten?.();
     activeLensWorkers.delete(key);
     void service.stopRookAsk(sessionId).catch(() => undefined);
   }

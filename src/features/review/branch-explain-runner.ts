@@ -1,0 +1,180 @@
+import { create } from "zustand";
+import type { AppService } from "../../services/app-service";
+import type { GitRefDiffFile, RookModel } from "../../services/contracts";
+import { useRookStore } from "../../state/rook-store";
+import { collectHunkChangeset } from "./code-review";
+import {
+  buildBranchExplainPrompt,
+  parseBranchExplainResponse,
+  type BranchExplainResult,
+} from "./branch-explain";
+import { validateDiffLensModel } from "./diff-lens";
+import { askRookSingleShot } from "./rook-single-shot";
+
+const EXPLAIN_TIMEOUT_MS = 3 * 60_000;
+
+export type BranchExplainStatus =
+  | "idle"
+  | "collecting"
+  | "running"
+  | "ready"
+  | "error";
+
+export interface BranchExplainEntry {
+  status: BranchExplainStatus;
+  result: BranchExplainResult | null;
+  error: string | null;
+}
+
+const EMPTY_ENTRY: BranchExplainEntry = {
+  status: "idle",
+  result: null,
+  error: null,
+};
+
+export const useBranchExplainStore = create<{
+  entries: Record<string, BranchExplainEntry>;
+  setEntry: (key: string, entry: BranchExplainEntry) => void;
+}>((set) => ({
+  entries: {},
+  setEntry: (key, entry) =>
+    set((state) => ({ entries: { ...state.entries, [key]: entry } })),
+}));
+
+export function branchExplainKey(
+  projectId: string,
+  baseRef: string,
+  headRef: string,
+): string {
+  return `${projectId}\0explain:${baseRef}...${headRef}`;
+}
+
+const activeRuns = new Map<string, { sessionId: string }>();
+
+function patchEntry(key: string, patch: Partial<BranchExplainEntry>): void {
+  const store = useBranchExplainStore.getState();
+  store.setEntry(key, {
+    ...(store.entries[key] ?? EMPTY_ENTRY),
+    ...patch,
+  });
+}
+
+export function cancelBranchExplain(service: AppService, key: string): void {
+  const run = activeRuns.get(key);
+  if (!run) return;
+  activeRuns.delete(key);
+  void service.stopRookAsk(run.sessionId).catch(() => undefined);
+  const current = useBranchExplainStore.getState().entries[key];
+  patchEntry(key, {
+    status: current?.result ? "ready" : "idle",
+    error: null,
+  });
+}
+
+export async function runBranchExplain(options: {
+  service: AppService;
+  projectId: string;
+  baseRef: string;
+  headRef: string;
+  files: readonly GitRefDiffFile[];
+  modelOverride?: { provider: string; id: string } | null;
+}): Promise<void> {
+  const { service, projectId, baseRef, headRef, files, modelOverride } =
+    options;
+  const key = branchExplainKey(projectId, baseRef, headRef);
+  if (activeRuns.has(key)) return;
+
+  const sessionId = crypto.randomUUID().replaceAll("-", "");
+  const run = { sessionId };
+  activeRuns.set(key, run);
+  const isCurrent = () => activeRuns.get(key) === run;
+  const update = (patch: Partial<BranchExplainEntry>) => {
+    if (isCurrent()) patchEntry(key, patch);
+  };
+
+  update({ status: "collecting", error: null });
+  try {
+    const changeset = await collectHunkChangeset(
+      files.map((file) => file.path),
+      (filePath) =>
+        service.readGitFileDiffPair(projectId, filePath, {
+          baseRef,
+          headRef,
+          useMergeBase: true,
+        }),
+    );
+    if (!isCurrent()) return;
+
+    const init = await service.startRookAsk(sessionId, projectId, {
+      ephemeral: true,
+      singleShot: true,
+    });
+    if (!isCurrent()) return;
+
+    const rookState = useRookStore.getState();
+    const providers =
+      rookState.providers.length > 0 ? rookState.providers : init.providers;
+    const override = modelOverride
+      ? (rookState.models.find(
+          (candidate) =>
+            candidate.provider === modelOverride.provider &&
+            candidate.id === modelOverride.id,
+        ) ?? {
+          provider: modelOverride.provider,
+          id: modelOverride.id,
+          name: `${modelOverride.provider}/${modelOverride.id}`,
+        })
+      : null;
+    let model: RookModel | null =
+      override ?? rookState.currentModel ?? init.currentModel ?? null;
+    if (!model && init.capabilities.modelCatalog === true) {
+      const catalog = await service.listRookModels(sessionId).catch(() => null);
+      if (!isCurrent()) return;
+      model = catalog?.currentModel ?? null;
+    }
+    const modelError = validateDiffLensModel(model, providers);
+    if (modelError) throw new Error(modelError.message);
+    if (
+      model &&
+      (init.currentModel?.provider !== model.provider ||
+        init.currentModel?.id !== model.id)
+    ) {
+      await service.selectRookModel(sessionId, model);
+      if (!isCurrent()) return;
+    }
+
+    update({ status: "running" });
+    const prompt = buildBranchExplainPrompt({
+      baseRef,
+      headRef,
+      files,
+      changeset,
+    });
+    const rawText = await askRookSingleShot({
+      service,
+      sessionId,
+      prompt,
+      label: "Branch explain",
+      timeoutMs: EXPLAIN_TIMEOUT_MS,
+      isCurrent,
+    });
+    if (!isCurrent()) return;
+
+    const result = parseBranchExplainResponse({
+      rawText,
+      files,
+      modelName: model?.name ?? null,
+      changeset,
+      createdAt: Date.now(),
+    });
+    update({ status: "ready", result, error: null });
+  } catch (failure) {
+    if (!isCurrent()) return;
+    const message =
+      failure instanceof Error ? failure.message : "Branch explanation failed.";
+    update({ status: "error", error: message });
+  } finally {
+    if (activeRuns.get(key) === run) activeRuns.delete(key);
+    void service.stopRookAsk(sessionId).catch(() => undefined);
+  }
+}
