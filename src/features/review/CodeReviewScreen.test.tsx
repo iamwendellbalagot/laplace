@@ -9,6 +9,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppService } from "../../services/app-service";
 import { codeReviewKey, useCodeReviewStore } from "./code-review-runner";
+import { useBranchExplainStore } from "./branch-explain-runner";
 import { CodeReviewScreen } from "./CodeReviewScreen";
 
 vi.mock("./ReviewDiffEditor", () => ({
@@ -26,6 +27,7 @@ vi.mock("./ReviewDiffEditor", () => ({
 afterEach(() => {
   cleanup();
   useCodeReviewStore.setState({ entries: {} });
+  useBranchExplainStore.setState({ entries: {} });
 });
 
 function createMockService(): AppService {
@@ -207,7 +209,16 @@ describe("CodeReviewScreen", () => {
                 overview: "Adds a header guard.",
                 chapters: [{ title: "Auth", files: ["src/auth.ts"] }],
                 files: [
-                  { path: "src/auth.ts", summary: "Guards the header split." },
+                  {
+                    path: "src/auth.ts",
+                    blocks: [
+                      {
+                        hunkIndex: 0,
+                        title: "Guard the token split",
+                        explanation: "Only runs once the header exists.",
+                      },
+                    ],
+                  },
                 ],
               }),
             },
@@ -238,7 +249,7 @@ describe("CodeReviewScreen", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /^Explain/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Explain" }));
     await waitFor(() => {
       expect(
         (
@@ -251,7 +262,8 @@ describe("CodeReviewScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Explain branch ↗" }));
 
     expect(await screen.findByText("Adds a header guard.")).toBeTruthy();
-    expect(screen.getByText("Guards the header split.")).toBeTruthy();
+    expect(screen.getByText("Guard the token split")).toBeTruthy();
+    expect(screen.getByText("Only runs once the header exists.")).toBeTruthy();
     expect(await screen.findByTestId("read-only-diff")).toHaveTextContent(
       "src/auth.ts readOnly=true",
     );
@@ -262,7 +274,62 @@ describe("CodeReviewScreen", () => {
     );
     expect(service.promptRookAsk).toHaveBeenCalledWith(
       expect.any(String),
-      expect.stringContaining("src/auth.ts (modified, +12/-4)"),
+      expect.stringContaining("[BLOCK 0] @@"),
     );
+  });
+
+  it("steps from the last block of one file to the first block of the next", async () => {
+    const service = {
+      ...createMockService(),
+      listGitRefDiffFiles: vi.fn(async () => [
+        {
+          path: "src/auth.ts",
+          status: "modified",
+          addedLines: 1,
+          removedLines: 1,
+        },
+        {
+          path: "src/ui.tsx",
+          status: "modified",
+          addedLines: 1,
+          removedLines: 1,
+        },
+      ]),
+      readGitFileDiffPair: vi.fn(async (_projectId: string, path: string) => ({
+        path,
+        status: "modified",
+        kind: "text",
+        original: "a\n",
+        modified: "b\n",
+      })),
+    } as unknown as AppService;
+    render(
+      <CodeReviewScreen
+        service={service}
+        projectId="proj-1"
+        onDismiss={vi.fn()}
+        currentScopeKey="delta:working:head"
+        currentScopeLabel="Working tree vs HEAD"
+        currentFileCount={0}
+        defaultScopeKind="branch"
+        collectCurrent={async () => ({
+          text: "",
+          fileCount: 0,
+          omittedPaths: [],
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Explain" }));
+    expect(await screen.findByText("Block 1 / 1")).toBeTruthy();
+    const activeFile = () =>
+      document.querySelector(".rev-explain-file.is-active strong")?.textContent;
+    expect(activeFile()).toBe("auth.ts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Next block →" }));
+    await waitFor(() => expect(activeFile()).toBe("ui.tsx"));
+
+    fireEvent.click(screen.getByRole("button", { name: "← Prev block" }));
+    await waitFor(() => expect(activeFile()).toBe("auth.ts"));
   });
 });

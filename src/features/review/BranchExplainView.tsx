@@ -6,9 +6,9 @@ import type {
   UiPreferences,
 } from "../../services/contracts";
 import { resolveTheme } from "../themes/registry";
+import { computeDiffHunks } from "./diff-hunks";
 import {
   branchExplainKey,
-  cancelBranchExplain,
   runBranchExplain,
   useBranchExplainStore,
 } from "./branch-explain-runner";
@@ -18,6 +18,8 @@ const ReviewDiffEditor = lazy(() =>
     default: module.ReviewDiffEditor,
   })),
 );
+
+const LAST_BLOCK = Number.MAX_SAFE_INTEGER;
 
 function fileName(path: string): string {
   const clean = path.replace(/\/+$/, "");
@@ -62,32 +64,53 @@ export function BranchExplainView({
   const busy = status === "collecting" || status === "running";
   const result = entry?.result ?? null;
 
-  const [pickedPath, setPickedPath] = useState<string>();
-  const [sideBySide, setSideBySide] = useState(false);
-  const activePath = files.some((file) => file.path === pickedPath)
-    ? pickedPath
-    : files[0]?.path;
   const fileByPath = useMemo(
     () => new Map(files.map((file) => [file.path, file])),
     [files],
   );
-  const activeSummary = result?.files.find(
-    (file) => file.path === activePath,
-  )?.summary;
-  const chapters = result?.chapters ?? [
-    { title: "Changed files", files: files.map((file) => file.path) },
-  ];
+  const railGroups = useMemo(() => {
+    const seen = new Set<string>();
+    const groups: { title: string | null; files: string[] }[] = [];
+    for (const chapter of result?.chapters ?? []) {
+      const paths = chapter.files.filter(
+        (path) => fileByPath.has(path) && !seen.has(path),
+      );
+      paths.forEach((path) => seen.add(path));
+      if (paths.length > 0) groups.push({ title: chapter.title, files: paths });
+    }
+    const rest = files
+      .map((file) => file.path)
+      .filter((path) => !seen.has(path));
+    if (rest.length > 0) groups.push({ title: null, files: rest });
+    return groups;
+  }, [fileByPath, files, result?.chapters]);
+  const orderedPaths = useMemo(
+    () => railGroups.flatMap((group) => group.files),
+    [railGroups],
+  );
 
-  const [diffPair, setDiffPair] = useState<GitDiffPair>();
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [diffError, setDiffError] = useState<string>();
+  const [cursor, setCursor] = useState<{ path?: string; block: number }>({
+    block: 0,
+  });
+  const [sideBySide, setSideBySide] = useState(false);
+  const [hideUnchanged, setHideUnchanged] = useState(true);
+  const activePath =
+    cursor.path !== undefined && orderedPaths.includes(cursor.path)
+      ? cursor.path
+      : orderedPaths[0];
+  const activeFileIndex = activePath ? orderedPaths.indexOf(activePath) : -1;
+
+  const [loaded, setLoaded] = useState<{
+    pair?: GitDiffPair;
+    error?: string;
+    path?: string;
+  }>({});
+  const [loadingPath, setLoadingPath] = useState<string>();
 
   useEffect(() => {
-    setDiffPair(undefined);
-    setDiffError(undefined);
     if (!activePath) return;
     let cancelled = false;
-    setDiffLoading(true);
+    setLoadingPath(activePath);
     void service
       .readGitFileDiffPair(projectId, activePath, {
         baseRef,
@@ -95,80 +118,114 @@ export function BranchExplainView({
         useMergeBase: true,
       })
       .then((pair) => {
-        if (!cancelled) setDiffPair(pair);
+        if (!cancelled) setLoaded({ pair, path: activePath });
       })
       .catch((cause: unknown) => {
         if (!cancelled) {
-          setDiffError(
-            cause instanceof Error
-              ? cause.message
-              : "File diff could not be loaded.",
-          );
+          setLoaded({
+            path: activePath,
+            error:
+              cause instanceof Error
+                ? cause.message
+                : "File diff could not be loaded.",
+          });
         }
       })
       .finally(() => {
-        if (!cancelled) setDiffLoading(false);
+        if (!cancelled) setLoadingPath(undefined);
       });
     return () => {
       cancelled = true;
     };
   }, [activePath, baseRef, headRef, projectId, service]);
 
+  const pair = loaded.path === activePath ? loaded.pair : undefined;
+  const pairError = loaded.path === activePath ? loaded.error : undefined;
+  const diffLoading = loadingPath === activePath && !pair && !pairError;
+  const hunks = useMemo(
+    () =>
+      pair?.kind === "text"
+        ? computeDiffHunks(pair.original ?? "", pair.modified ?? "")
+        : [],
+    [pair],
+  );
+  const activeBlock = Math.min(cursor.block, Math.max(0, hunks.length - 1));
+  const hunk = hunks[activeBlock];
+  const revealLine = hunk
+    ? Math.max(1, hunk.newStart || hunk.oldStart)
+    : undefined;
+
+  const explanation =
+    activePath && result
+      ? result.blocksByPath[activePath]?.find(
+          (block) => block.hunkIndex === activeBlock,
+        )
+      : undefined;
+  const fileExplained = Boolean(
+    activePath && result?.explainedPaths.includes(activePath),
+  );
+
+  function goTo(path: string, block: number) {
+    setCursor({ path, block });
+  }
+
+  function step(delta: 1 | -1) {
+    const nextBlock = activeBlock + delta;
+    if (nextBlock >= 0 && nextBlock < hunks.length) {
+      goTo(activePath!, nextBlock);
+      return;
+    }
+    const nextPath = orderedPaths[activeFileIndex + delta];
+    if (!nextPath) return;
+    goTo(nextPath, delta === 1 ? 0 : LAST_BLOCK);
+  }
+
+  const atStart = activeFileIndex <= 0 && activeBlock <= 0;
+  const atEnd =
+    activeFileIndex >= orderedPaths.length - 1 &&
+    activeBlock >= hunks.length - 1;
+
+  const explainFile = () => {
+    if (!activePath) return;
+    void runBranchExplain({
+      service,
+      projectId,
+      baseRef,
+      headRef,
+      files,
+      paths: [activePath],
+      modelOverride,
+    });
+  };
+
+  const statusText =
+    status === "collecting"
+      ? "Collecting changed blocks…"
+      : status === "running"
+        ? "Rook is explaining the change blocks…"
+        : result
+          ? `Explained with ${result.modelName ?? "Rook"}${result.omittedPaths.length > 0 ? ` · ${result.omittedPaths.length} file(s) did not fit in one request` : ""}`
+          : "Read-only diff. Run Explain branch to describe each change block.";
+
   const theme = resolveTheme(preferences ?? { theme: "dark" });
   const fontSize = preferences?.editorFontSize ?? 13;
 
-  const statusText = busy
-    ? status === "collecting"
-      ? "Collecting branch diff…"
-      : "Rook is explaining the branch…"
-    : result
-      ? `Explained with ${result.modelName ?? "Rook"}`
-      : "Read-only diff. Run Explain for an overview and a file-by-file walkthrough.";
-
   return (
     <section className="rev-explain" aria-label="Branch explanation">
-      <div className="rev-explain-bar">
-        <span className="rev-explain-status">{statusText}</span>
-        {busy ? (
-          <button
-            type="button"
-            className="button button-quiet rev-compact-btn"
-            onClick={() => cancelBranchExplain(service, key)}
-          >
-            Stop
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="button button-primary anime-cta-chamfer rev-compact-btn"
-            disabled={!canRun || filesLoading || files.length === 0}
-            onClick={() =>
-              void runBranchExplain({
-                service,
-                projectId,
-                baseRef,
-                headRef,
-                files,
-                modelOverride,
-              })
-            }
-          >
-            {result ? "Explain again ↗" : "Explain branch ↗"}
-          </button>
+      <div className="rev-explain-status-line">
+        <span>{statusText}</span>
+        {entry?.error && (
+          <span className="rev-explain-error" role="alert">
+            {entry.error}
+          </span>
         )}
       </div>
 
-      {entry?.error && (
-        <p className="inline-error" role="alert">
-          {entry.error}
-        </p>
-      )}
-
-      {result && (
-        <section className="rev-explain-overview">
-          <h3>What this branch does</h3>
-          <p>{result.overview || "Rook returned no overview."}</p>
-        </section>
+      {result?.overview && (
+        <details className="rev-explain-overview" open>
+          <summary>What this branch does</summary>
+          <p>{result.overview}</p>
+        </details>
       )}
 
       <div className="rev-explain-workbench">
@@ -180,24 +237,25 @@ export function BranchExplainView({
                 : "No changed files between these branches."}
             </p>
           ) : (
-            chapters.map((chapter, chapterIndex) => (
-              <div className="rev-explain-chapter" key={chapterIndex}>
-                {chapters.length > 1 && (
-                  <span className="review-role-heading">
-                    {chapterIndex + 1}. {chapter.title} ({chapter.files.length})
+            railGroups.map((group, groupIndex) => (
+              <div className="rev-explain-chapter" key={groupIndex}>
+                {group.title && (
+                  <span className="rev-explain-chapter-title">
+                    {groupIndex + 1}. {group.title} ({group.files.length})
                   </span>
                 )}
-                {chapter.files.map((path) => {
+                {group.files.map((path) => {
                   const file = fileByPath.get(path);
                   if (!file) return null;
                   const active = path === activePath;
+                  const explained = result?.explainedPaths.includes(path);
                   return (
                     <button
                       type="button"
                       key={path}
                       className={`rev-explain-file${active ? " is-active" : ""}`}
-                      aria-pressed={active}
-                      onClick={() => setPickedPath(path)}
+                      aria-current={active ? "true" : undefined}
+                      onClick={() => goTo(path, 0)}
                     >
                       <span className="rev-explain-tag">
                         {statusTag(file.status)}
@@ -206,8 +264,18 @@ export function BranchExplainView({
                         <strong>{fileName(path)}</strong>
                         {fileDir(path) && <small>{fileDir(path)}</small>}
                       </span>
-                      <span className="rev-file-delta">
-                        +{file.addedLines}/-{file.removedLines}
+                      <span className="rev-explain-file-meta">
+                        {explained && (
+                          <span
+                            className="rev-explain-explained"
+                            title="Blocks explained"
+                          >
+                            ✓
+                          </span>
+                        )}
+                        <span className="rev-file-delta">
+                          +{file.addedLines}/-{file.removedLines}
+                        </span>
                       </span>
                     </button>
                   );
@@ -218,58 +286,159 @@ export function BranchExplainView({
         </aside>
 
         <section
-          className="rev-explain-diff"
+          className="rev-explain-stage"
           aria-label="Read-only branch diff"
         >
           {activePath && (
-            <div className="rev-explain-diff-head">
-              <code>{activePath}</code>
-              <span className="rev-explain-readonly">
-                READ-ONLY · {baseRef}...{headRef}
+            <div className="rev-explain-stage-head">
+              <div className="rev-explain-crumb">
+                <code>{activePath}</code>
+                <span className="rev-explain-readonly">READ-ONLY</span>
+                <span className="rev-explain-position">
+                  File {activeFileIndex + 1} / {orderedPaths.length}
+                </span>
+              </div>
+              <div className="rev-explain-controls">
+                <button
+                  type="button"
+                  className="rev-mini-btn"
+                  aria-pressed={hideUnchanged}
+                  onClick={() => setHideUnchanged((value) => !value)}
+                >
+                  {hideUnchanged ? "Show all lines" : "Hide unchanged"}
+                </button>
+                <button
+                  type="button"
+                  className="rev-mini-btn"
+                  aria-pressed={sideBySide}
+                  onClick={() => setSideBySide((value) => !value)}
+                >
+                  {sideBySide ? "Inline" : "Side-by-side"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {hunks.length > 0 && (
+            <div className="rev-explain-nav">
+              <button
+                type="button"
+                className="button button-quiet rev-compact-btn"
+                disabled={atStart}
+                onClick={() => step(-1)}
+              >
+                ← Prev block
+              </button>
+              <span className="rev-explain-block-count">
+                Block {activeBlock + 1} / {hunks.length}
               </span>
               <button
                 type="button"
-                className="rev-mini-btn"
-                onClick={() => setSideBySide((value) => !value)}
+                className="button button-quiet rev-compact-btn"
+                disabled={atEnd}
+                onClick={() => step(1)}
               >
-                {sideBySide ? "Inline" : "Side-by-side"}
+                Next block →
               </button>
+              <div
+                className="rev-explain-pills"
+                role="group"
+                aria-label="Jump to block"
+              >
+                {hunks.map((_, index) => (
+                  <button
+                    type="button"
+                    key={index}
+                    className={`rev-explain-pill${index === activeBlock ? " is-active" : ""}`}
+                    aria-pressed={index === activeBlock}
+                    onClick={() => goTo(activePath!, index)}
+                  >
+                    {index + 1}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
-          {activeSummary && (
-            <p className="rev-explain-file-summary">{activeSummary}</p>
+
+          {activePath && (
+            <div className="rev-explain-card" aria-live="polite">
+              {pairError ? (
+                <p className="inline-error" role="alert">
+                  {pairError}
+                </p>
+              ) : diffLoading ? (
+                <p className="rev-muted-copy">Loading diff…</p>
+              ) : hunks.length === 0 ? (
+                <p className="rev-muted-copy">
+                  {pair?.kind === "binary"
+                    ? "Binary file. No text blocks to explain."
+                    : pair?.kind === "text"
+                      ? "No text changes in this file."
+                      : "This file is too large to explain inline."}
+                </p>
+              ) : explanation ? (
+                <>
+                  <div className="rev-explain-card-head">
+                    <strong>{explanation.title}</strong>
+                    <code>{hunk?.header}</code>
+                  </div>
+                  <p>{explanation.explanation}</p>
+                </>
+              ) : busy ? (
+                <p className="rev-muted-copy">
+                  Rook is explaining this file’s blocks…
+                </p>
+              ) : (
+                <div className="rev-explain-card-empty">
+                  <p className="rev-muted-copy">
+                    {fileExplained
+                      ? "Rook did not explain this block. Explain the file again to retry."
+                      : "This file has not been explained yet."}
+                  </p>
+                  <button
+                    type="button"
+                    className="button button-quiet rev-compact-btn"
+                    disabled={busy || !canRun}
+                    onClick={explainFile}
+                  >
+                    {fileExplained
+                      ? "Explain file again ↗"
+                      : "Explain this file ↗"}
+                  </button>
+                </div>
+              )}
+            </div>
           )}
-          {diffError ? (
-            <p className="inline-error" role="alert">
-              {diffError}
-            </p>
-          ) : diffLoading || (activePath && !diffPair) ? (
-            <p className="rev-muted-copy">Loading diff…</p>
-          ) : diffPair?.kind === "text" ? (
-            <Suspense
-              fallback={<p className="rev-muted-copy">Loading editor…</p>}
-            >
-              <div className="rev-explain-editor">
+
+          <div className="rev-explain-editor">
+            {pair?.kind === "text" ? (
+              <Suspense
+                fallback={<p className="rev-muted-copy">Loading editor…</p>}
+              >
                 <ReviewDiffEditor
-                  path={diffPair.path}
-                  original={diffPair.original ?? ""}
-                  modified={diffPair.modified ?? ""}
+                  path={pair.path}
+                  original={pair.original ?? ""}
+                  modified={pair.modified ?? ""}
                   themeId={theme.id}
                   fontSize={fontSize}
                   sideBySide={sideBySide}
                   readOnly
+                  revealLine={revealLine}
+                  hideUnchanged={hideUnchanged}
                   showBlame={false}
                   onChange={() => undefined}
                 />
-              </div>
-            </Suspense>
-          ) : diffPair ? (
-            <p className="review-binary-note">
-              {diffPair.kind === "binary"
-                ? "Binary file diff cannot be shown."
-                : "File exceeds the inline diff limit."}
-            </p>
-          ) : null}
+              </Suspense>
+            ) : pair ? (
+              <p className="review-binary-note">
+                {pair.kind === "binary"
+                  ? "Binary file diff cannot be shown."
+                  : "File exceeds the inline diff limit."}
+              </p>
+            ) : pairError ? null : (
+              <p className="rev-muted-copy">Loading diff…</p>
+            )}
+          </div>
         </section>
       </div>
     </section>

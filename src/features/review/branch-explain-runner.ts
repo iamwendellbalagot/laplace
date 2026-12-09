@@ -2,16 +2,18 @@ import { create } from "zustand";
 import type { AppService } from "../../services/app-service";
 import type { GitRefDiffFile, RookModel } from "../../services/contracts";
 import { useRookStore } from "../../state/rook-store";
-import { collectHunkChangeset } from "./code-review";
 import {
   buildBranchExplainPrompt,
+  mergeBranchExplain,
   parseBranchExplainResponse,
   type BranchExplainResult,
+  type BranchExplainSource,
 } from "./branch-explain";
 import { validateDiffLensModel } from "./diff-lens";
 import { askRookSingleShot } from "./rook-single-shot";
 
 const EXPLAIN_TIMEOUT_MS = 3 * 60_000;
+const LOAD_CONCURRENCY = 8;
 
 export type BranchExplainStatus =
   | "idle"
@@ -71,19 +73,26 @@ export function cancelBranchExplain(service: AppService, key: string): void {
   });
 }
 
+/**
+ * Explains the branch when `paths` is omitted. With `paths`, explains only those
+ * files' blocks and merges them into the existing result.
+ */
 export async function runBranchExplain(options: {
   service: AppService;
   projectId: string;
   baseRef: string;
   headRef: string;
   files: readonly GitRefDiffFile[];
+  paths?: readonly string[];
   modelOverride?: { provider: string; id: string } | null;
 }): Promise<void> {
-  const { service, projectId, baseRef, headRef, files, modelOverride } =
+  const { service, projectId, baseRef, headRef, files, paths, modelOverride } =
     options;
   const key = branchExplainKey(projectId, baseRef, headRef);
   if (activeRuns.has(key)) return;
 
+  const full = paths === undefined;
+  const targets = paths ?? files.map((file) => file.path);
   const sessionId = crypto.randomUUID().replaceAll("-", "");
   const run = { sessionId };
   activeRuns.set(key, run);
@@ -94,16 +103,42 @@ export async function runBranchExplain(options: {
 
   update({ status: "collecting", error: null });
   try {
-    const changeset = await collectHunkChangeset(
-      files.map((file) => file.path),
-      (filePath) =>
-        service.readGitFileDiffPair(projectId, filePath, {
-          baseRef,
-          headRef,
-          useMergeBase: true,
-        }),
-    );
-    if (!isCurrent()) return;
+    const sources: BranchExplainSource[] = [];
+    for (let i = 0; i < targets.length; i += LOAD_CONCURRENCY) {
+      const batch = targets.slice(i, i + LOAD_CONCURRENCY);
+      const pairs = await Promise.all(
+        batch.map((path) =>
+          service
+            .readGitFileDiffPair(projectId, path, {
+              baseRef,
+              headRef,
+              useMergeBase: true,
+            })
+            .catch(() => null),
+        ),
+      );
+      if (!isCurrent()) return;
+      pairs.forEach((pair, offset) => {
+        if (pair?.kind === "text") {
+          sources.push({
+            path: batch[offset],
+            original: pair.original ?? "",
+            modified: pair.modified ?? "",
+          });
+        }
+      });
+    }
+
+    const plan = buildBranchExplainPrompt({
+      baseRef,
+      headRef,
+      files,
+      sources,
+      full,
+    });
+    if (!full && plan.explainedPaths.length === 0) {
+      throw new Error("This file has no text changes to explain.");
+    }
 
     const init = await service.startRookAsk(sessionId, projectId, {
       ephemeral: true,
@@ -144,30 +179,31 @@ export async function runBranchExplain(options: {
     }
 
     update({ status: "running" });
-    const prompt = buildBranchExplainPrompt({
-      baseRef,
-      headRef,
-      files,
-      changeset,
-    });
     const rawText = await askRookSingleShot({
       service,
       sessionId,
-      prompt,
+      prompt: plan.prompt,
       label: "Branch explain",
       timeoutMs: EXPLAIN_TIMEOUT_MS,
       isCurrent,
     });
     if (!isCurrent()) return;
 
-    const result = parseBranchExplainResponse({
+    const next = parseBranchExplainResponse({
       rawText,
       files,
+      plan,
+      full,
       modelName: model?.name ?? null,
-      changeset,
       createdAt: Date.now(),
     });
-    update({ status: "ready", result, error: null });
+    const previous =
+      useBranchExplainStore.getState().entries[key]?.result ?? null;
+    update({
+      status: "ready",
+      result: full ? next : mergeBranchExplain(previous, next),
+      error: null,
+    });
   } catch (failure) {
     if (!isCurrent()) return;
     const message =

@@ -29,6 +29,12 @@ import {
 } from "./code-review-runner";
 import { CodeReviewProgressPanel } from "./CodeReviewProgressPanel";
 import { BranchExplainView } from "./BranchExplainView";
+import {
+  branchExplainKey,
+  cancelBranchExplain,
+  runBranchExplain,
+  useBranchExplainStore,
+} from "./branch-explain-runner";
 
 export type AiReviewScopeKind = "current" | "branch";
 
@@ -764,6 +770,12 @@ export function CodeReviewScreen({
       : currentScopeLabel;
 
   const explainActive = scopeKind === "branch" && branchView === "explain";
+  const explainKey = branchExplainKey(projectId, baseBranch, effectiveHead);
+  const explainEntry = useBranchExplainStore(
+    (state) => state.entries[explainKey],
+  );
+  const explainBusy =
+    explainEntry?.status === "collecting" || explainEntry?.status === "running";
   const branchReady =
     Boolean(baseBranch && effectiveHead) &&
     !sameBranches &&
@@ -933,12 +945,50 @@ export function CodeReviewScreen({
             ← Back
           </button>
           <div>
-            <span className="rev-kicker">REV-AI // SENIOR CODE REVIEW</span>
-            <h2>Comprehensive Diff &amp; Architecture Review</h2>
+            <span className="rev-kicker">
+              {explainActive
+                ? "REV-AI // BRANCH WALKTHROUGH"
+                : "REV-AI // SENIOR CODE REVIEW"}
+            </span>
+            <h2>
+              {explainActive
+                ? "What changed, block by block"
+                : "Comprehensive Diff & Architecture Review"}
+            </h2>
           </div>
         </div>
         <div className="rev-ai-head-actions">
-          {!explainActive && (
+          {explainActive ? (
+            explainBusy ? (
+              <button
+                type="button"
+                className="button button-quiet rev-compact-btn"
+                onClick={() => cancelBranchExplain(service, explainKey)}
+              >
+                Stop explain
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="button button-primary anime-cta-chamfer rev-compact-btn"
+                disabled={!branchReady}
+                onClick={() =>
+                  void runBranchExplain({
+                    service,
+                    projectId,
+                    baseRef: baseBranch,
+                    headRef: effectiveHead,
+                    files: branchFiles,
+                    modelOverride: effectiveOverride,
+                  })
+                }
+              >
+                {explainEntry?.result
+                  ? "Explain again ↗"
+                  : "Explain branch ↗"}
+              </button>
+            )
+          ) : (
             <>
               {mustFixDefects.length > 0 && sendDraftToRook && !busy && (
                 <button
@@ -1021,29 +1071,35 @@ export function CodeReviewScreen({
         )}
 
         {scopeKind === "branch" && (
-          <div className="rev-ai-branch-picker">
-            <div
-              className="rev-ai-mode-switch"
-              role="group"
-              aria-label="Branch compare mode"
+          <div
+            className="rev-ai-scope-modes"
+            role="tablist"
+            aria-label="Branch compare view"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!explainActive}
+              title="Issues, architecture, structure and tests"
+              className={`rev-scope-tab${explainActive ? "" : " is-active"}`}
+              onClick={() => setBranchView("audit")}
             >
-              <button
-                type="button"
-                className={`rev-filter-chip${explainActive ? "" : " is-active"}`}
-                aria-pressed={!explainActive}
-                onClick={() => setBranchView("audit")}
-              >
-                Audit <small>issues &amp; architecture</small>
-              </button>
-              <button
-                type="button"
-                className={`rev-filter-chip${explainActive ? " is-active" : ""}`}
-                aria-pressed={explainActive}
-                onClick={() => setBranchView("explain")}
-              >
-                Explain <small>read-only walkthrough</small>
-              </button>
-            </div>
+              <span>Audit</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={explainActive}
+              title="Read-only walkthrough of what the branch changes"
+              className={`rev-scope-tab${explainActive ? " is-active" : ""}`}
+              onClick={() => setBranchView("explain")}
+            >
+              <span>Explain</span>
+            </button>
+          </div>
+        )}
+        {scopeKind === "branch" && (
+          <div className="rev-ai-branch-picker">
             <label className="rev-review-model-field">
               <span>Base</span>
               <select
@@ -1146,29 +1202,29 @@ export function CodeReviewScreen({
               ))}
             </select>
           </label>
-          <span className="rev-review-evidence-pill">
-            {checkEvidenceCount > 0
-              ? `${checkEvidenceCount} check${checkEvidenceCount === 1 ? "" : "s"} attached`
-              : "No check evidence"}
-          </span>
+          {!explainActive && (
+            <span className="rev-review-evidence-pill">
+              {checkEvidenceCount > 0
+                ? `${checkEvidenceCount} check${checkEvidenceCount === 1 ? "" : "s"} attached`
+                : "No check evidence"}
+            </span>
+          )}
         </div>
       </section>
 
       {explainActive ? (
-        <div className="rev-ai-scroll">
-          <BranchExplainView
-            key={`${baseBranch}...${effectiveHead}`}
-            service={service}
-            projectId={projectId}
-            baseRef={baseBranch}
-            headRef={effectiveHead}
-            files={branchFiles}
-            filesLoading={branchDiffLoading}
-            canRun={branchReady}
-            modelOverride={effectiveOverride}
-            preferences={preferences}
-          />
-        </div>
+        <BranchExplainView
+          key={`${baseBranch}...${effectiveHead}`}
+          service={service}
+          projectId={projectId}
+          baseRef={baseBranch}
+          headRef={effectiveHead}
+          files={branchFiles}
+          filesLoading={branchDiffLoading}
+          canRun={branchReady}
+          modelOverride={effectiveOverride}
+          preferences={preferences}
+        />
       ) : (
         <div className="rev-ai-scroll">
           {(busy || status === "error") && (
