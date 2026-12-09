@@ -3866,7 +3866,7 @@
 
 .rev-explain-card {
   flex: 0 0 auto;
-  max-height: 150px;
+  max-height: 240px;
   overflow: auto;
   padding: 10px 12px;
   border: 1px solid var(--border);
@@ -3934,4 +3934,89 @@
   .rev-explain-editor {
     min-height: 360px;
   }
+}
+
+.rev-explain-file-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rev-explain-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 0 4px 14px;
+  padding: 0 0 0 8px;
+  border-left: 1px solid var(--border-soft);
+  list-style: none;
+}
+
+.rev-explain-block-link {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.rev-explain-block-link.is-active {
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  color: var(--text);
+}
+
+.rev-explain-block-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11px/1.4 var(--mono);
+}
+
+.rev-explain-block-link small {
+  color: var(--muted);
+  font: 10px/1.4 var(--mono);
+  white-space: nowrap;
+}
+
+.rev-explain-kind {
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--brass) 50%, var(--border));
+  color: var(--brass);
+  font: 9px/1.4 var(--mono);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.rev-explain-card-head strong {
+  font-size: 13px;
+}
+
+.rev-explain-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+}
+
+.rev-explain-sections div {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.rev-explain-sections dt {
+  color: var(--brass);
+  font: 10px/1.6 var(--mono);
+  text-transform: uppercase;
+}
+
+.rev-explain-sections dd {
+  margin: 0;
+  color: var(--text);
 }

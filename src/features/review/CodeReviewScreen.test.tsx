@@ -213,9 +213,12 @@ describe("CodeReviewScreen", () => {
                     path: "src/auth.ts",
                     blocks: [
                       {
-                        hunkIndex: 0,
-                        title: "Guard the token split",
-                        explanation: "Only runs once the header exists.",
+                        block: 0,
+                        kind: "function",
+                        name: "Guard the header check",
+                        why: "Only runs once the header exists.",
+                        how: "Compares the header before splitting it.",
+                        beforeAfter: null,
                       },
                     ],
                   },
@@ -262,7 +265,9 @@ describe("CodeReviewScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Explain branch ↗" }));
 
     expect(await screen.findByText("Adds a header guard.")).toBeTruthy();
-    expect(screen.getByText("Guard the token split")).toBeTruthy();
+    expect(
+      screen.getAllByText("Guard the header check").length,
+    ).toBeGreaterThan(0);
     expect(screen.getByText("Only runs once the header exists.")).toBeTruthy();
     expect(await screen.findByTestId("read-only-diff")).toHaveTextContent(
       "src/auth.ts readOnly=true",
@@ -274,7 +279,7 @@ describe("CodeReviewScreen", () => {
     );
     expect(service.promptRookAsk).toHaveBeenCalledWith(
       expect.any(String),
-      expect.stringContaining("[BLOCK 0] @@"),
+      expect.stringContaining("[BLOCK 0] L1-L1"),
     );
   });
 

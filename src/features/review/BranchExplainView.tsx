@@ -6,12 +6,13 @@ import type {
   UiPreferences,
 } from "../../services/contracts";
 import { resolveTheme } from "../themes/registry";
-import { computeDiffHunks } from "./diff-hunks";
 import {
   branchExplainKey,
   runBranchExplain,
   useBranchExplainStore,
 } from "./branch-explain-runner";
+import type { BranchExplainBlock, LogicKind } from "./branch-explain";
+import { deriveLogicBlocks } from "./logic-blocks";
 
 const ReviewDiffEditor = lazy(() =>
   import("./ReviewDiffEditor").then((module) => ({
@@ -20,6 +21,21 @@ const ReviewDiffEditor = lazy(() =>
 );
 
 const LAST_BLOCK = Number.MAX_SAFE_INTEGER;
+
+const KIND_LABEL: Record<LogicKind, string> = {
+  setup: "SETUP",
+  function: "FUNCTION",
+  component: "COMPONENT",
+  hook: "HOOK",
+  state: "STATE",
+  types: "TYPES",
+  logic: "LOGIC",
+  io: "I/O",
+  ui: "UI",
+  tests: "TESTS",
+  config: "CONFIG",
+  other: "OTHER",
+};
 
 function fileName(path: string): string {
   const clean = path.replace(/\/+$/, "");
@@ -142,36 +158,32 @@ export function BranchExplainView({
   const pair = loaded.path === activePath ? loaded.pair : undefined;
   const pairError = loaded.path === activePath ? loaded.error : undefined;
   const diffLoading = loadingPath === activePath && !pair && !pairError;
-  const hunks = useMemo(
+  const blocks = useMemo(
     () =>
       pair?.kind === "text"
-        ? computeDiffHunks(pair.original ?? "", pair.modified ?? "")
+        ? deriveLogicBlocks(pair.original ?? "", pair.modified ?? "")
         : [],
     [pair],
   );
-  const activeBlock = Math.min(cursor.block, Math.max(0, hunks.length - 1));
-  const hunk = hunks[activeBlock];
-  const revealLine = hunk
-    ? Math.max(1, hunk.newStart || hunk.oldStart)
-    : undefined;
-
-  const explanation =
-    activePath && result
-      ? result.blocksByPath[activePath]?.find(
-          (block) => block.hunkIndex === activeBlock,
+  const activeBlock = Math.min(cursor.block, Math.max(0, blocks.length - 1));
+  const block = blocks[activeBlock];
+  const explanation: BranchExplainBlock | undefined =
+    activePath && block
+      ? result?.blocksByPath[activePath]?.find(
+          (item) => item.index === block.index,
         )
       : undefined;
   const fileExplained = Boolean(
     activePath && result?.explainedPaths.includes(activePath),
   );
 
-  function goTo(path: string, block: number) {
-    setCursor({ path, block });
+  function goTo(path: string, index: number) {
+    setCursor({ path, block: index });
   }
 
   function step(delta: 1 | -1) {
     const nextBlock = activeBlock + delta;
-    if (nextBlock >= 0 && nextBlock < hunks.length) {
+    if (nextBlock >= 0 && nextBlock < blocks.length) {
       goTo(activePath!, nextBlock);
       return;
     }
@@ -183,7 +195,7 @@ export function BranchExplainView({
   const atStart = activeFileIndex <= 0 && activeBlock <= 0;
   const atEnd =
     activeFileIndex >= orderedPaths.length - 1 &&
-    activeBlock >= hunks.length - 1;
+    activeBlock >= blocks.length - 1;
 
   const explainFile = () => {
     if (!activePath) return;
@@ -200,12 +212,12 @@ export function BranchExplainView({
 
   const statusText =
     status === "collecting"
-      ? "Collecting changed blocks…"
+      ? "Collecting changed code…"
       : status === "running"
-        ? "Rook is explaining the change blocks…"
+        ? "Rook is explaining the logic blocks…"
         : result
           ? `Explained with ${result.modelName ?? "Rook"}${result.omittedPaths.length > 0 ? ` · ${result.omittedPaths.length} file(s) did not fit in one request` : ""}`
-          : "Read-only diff. Run Explain branch to describe each change block.";
+          : "Read-only diff. Run Explain branch to walk through each logic block.";
 
   const theme = resolveTheme(preferences ?? { theme: "dark" });
   const fontSize = preferences?.editorFontSize ?? 13;
@@ -250,34 +262,71 @@ export function BranchExplainView({
                   const active = path === activePath;
                   const explained = result?.explainedPaths.includes(path);
                   return (
-                    <button
-                      type="button"
-                      key={path}
-                      className={`rev-explain-file${active ? " is-active" : ""}`}
-                      aria-current={active ? "true" : undefined}
-                      onClick={() => goTo(path, 0)}
-                    >
-                      <span className="rev-explain-tag">
-                        {statusTag(file.status)}
-                      </span>
-                      <span className="rev-explain-file-name">
-                        <strong>{fileName(path)}</strong>
-                        {fileDir(path) && <small>{fileDir(path)}</small>}
-                      </span>
-                      <span className="rev-explain-file-meta">
-                        {explained && (
-                          <span
-                            className="rev-explain-explained"
-                            title="Blocks explained"
-                          >
-                            ✓
-                          </span>
-                        )}
-                        <span className="rev-file-delta">
-                          +{file.addedLines}/-{file.removedLines}
+                    <div key={path} className="rev-explain-file-group">
+                      <button
+                        type="button"
+                        className={`rev-explain-file${active ? " is-active" : ""}`}
+                        aria-current={active ? "true" : undefined}
+                        onClick={() => goTo(path, 0)}
+                      >
+                        <span className="rev-explain-tag">
+                          {statusTag(file.status)}
                         </span>
-                      </span>
-                    </button>
+                        <span className="rev-explain-file-name">
+                          <strong>{fileName(path)}</strong>
+                          {fileDir(path) && <small>{fileDir(path)}</small>}
+                        </span>
+                        <span className="rev-explain-file-meta">
+                          {explained && (
+                            <span
+                              className="rev-explain-explained"
+                              title="Blocks explained"
+                            >
+                              ✓
+                            </span>
+                          )}
+                          <span className="rev-file-delta">
+                            +{file.addedLines}/-{file.removedLines}
+                          </span>
+                        </span>
+                      </button>
+                      {active && blocks.length > 0 && (
+                        <ol
+                          className="rev-explain-blocks"
+                          aria-label="Logic blocks in this file"
+                        >
+                          {blocks.map((item, index) => {
+                            const described = result?.blocksByPath[path]?.find(
+                              (entry) => entry.index === item.index,
+                            );
+                            return (
+                              <li key={item.index}>
+                                <button
+                                  type="button"
+                                  className={`rev-explain-block-link${index === activeBlock ? " is-active" : ""}`}
+                                  aria-current={
+                                    index === activeBlock ? "true" : undefined
+                                  }
+                                  onClick={() => goTo(path, index)}
+                                >
+                                  <span className="rev-explain-kind">
+                                    {described
+                                      ? KIND_LABEL[described.kind]
+                                      : "BLOCK"}
+                                  </span>
+                                  <span className="rev-explain-block-name">
+                                    {described?.name || item.name}
+                                  </span>
+                                  <small>
+                                    L{item.startLine}–{item.endLine}
+                                  </small>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -319,7 +368,7 @@ export function BranchExplainView({
             </div>
           )}
 
-          {hunks.length > 0 && (
+          {blocks.length > 0 && (
             <div className="rev-explain-nav">
               <button
                 type="button"
@@ -330,7 +379,7 @@ export function BranchExplainView({
                 ← Prev block
               </button>
               <span className="rev-explain-block-count">
-                Block {activeBlock + 1} / {hunks.length}
+                Block {activeBlock + 1} / {blocks.length}
               </span>
               <button
                 type="button"
@@ -345,7 +394,7 @@ export function BranchExplainView({
                 role="group"
                 aria-label="Jump to block"
               >
-                {hunks.map((_, index) => (
+                {blocks.map((_, index) => (
                   <button
                     type="button"
                     key={index}
@@ -368,7 +417,7 @@ export function BranchExplainView({
                 </p>
               ) : diffLoading ? (
                 <p className="rev-muted-copy">Loading diff…</p>
-              ) : hunks.length === 0 ? (
+              ) : blocks.length === 0 ? (
                 <p className="rev-muted-copy">
                   {pair?.kind === "binary"
                     ? "Binary file. No text blocks to explain."
@@ -379,10 +428,30 @@ export function BranchExplainView({
               ) : explanation ? (
                 <>
                   <div className="rev-explain-card-head">
-                    <strong>{explanation.title}</strong>
-                    <code>{hunk?.header}</code>
+                    <span className="rev-explain-kind">
+                      {KIND_LABEL[explanation.kind]}
+                    </span>
+                    <strong>{explanation.name || block?.name}</strong>
+                    <code>
+                      L{block?.startLine}–{block?.endLine}
+                    </code>
                   </div>
-                  <p>{explanation.explanation}</p>
+                  <dl className="rev-explain-sections">
+                    <div>
+                      <dt>Why</dt>
+                      <dd>{explanation.why}</dd>
+                    </div>
+                    <div>
+                      <dt>How it works</dt>
+                      <dd>{explanation.how}</dd>
+                    </div>
+                    {explanation.beforeAfter && (
+                      <div>
+                        <dt>Before → after</dt>
+                        <dd>{explanation.beforeAfter}</dd>
+                      </div>
+                    )}
+                  </dl>
                 </>
               ) : busy ? (
                 <p className="rev-muted-copy">
@@ -423,7 +492,7 @@ export function BranchExplainView({
                   fontSize={fontSize}
                   sideBySide={sideBySide}
                   readOnly
-                  revealLine={revealLine}
+                  revealLine={block?.startLine}
                   hideUnchanged={hideUnchanged}
                   showBlame={false}
                   onChange={() => undefined}
