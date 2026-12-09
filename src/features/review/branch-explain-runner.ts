@@ -7,6 +7,7 @@ import {
   mergeBranchExplain,
   parseBranchExplainResponse,
   planBranchExplain,
+  type BranchExplainPromptPlan,
   type BranchExplainResult,
   type BranchExplainSource,
 } from "./branch-explain";
@@ -220,6 +221,137 @@ async function askBatch(options: {
   }
 }
 
+/** Batches from the last run per walkthrough, so failed parts can be retried without re-sending the rest. */
+interface PlannedRun {
+  batches: BranchExplainPromptPlan[];
+  omittedPaths: string[];
+  full: boolean;
+}
+
+const plannedRuns = new Map<string, PlannedRun>();
+
+interface PassContext {
+  service: AppService;
+  projectId: string;
+  run: ActiveRun;
+  files: readonly GitRefDiffFile[];
+  modelOverride?: { provider: string; id: string } | null;
+  full: boolean;
+  total: number;
+  doneBase: number;
+  omittedPaths: string[];
+  /** Result before this pass. Retries start from the result already on screen. */
+  start: BranchExplainResult | null;
+  /** Result a file-scoped pass merges into. */
+  previous: BranchExplainResult | null;
+  isCurrent: () => boolean;
+  update: (patch: Partial<BranchExplainEntry>) => void;
+  patchPart: (index: number, patch: Partial<BranchExplainPart>) => void;
+}
+
+/** Runs the given parts in parallel and publishes each one as it finishes. */
+async function explainParts(
+  ctx: PassContext,
+  items: { batch: BranchExplainPromptPlan; index: number }[],
+): Promise<void> {
+  const state: { combined: BranchExplainResult | null; done: number } = {
+    combined: ctx.start,
+    done: ctx.doneBase,
+  };
+  const failures: string[] = [];
+  const publish = () => {
+    const { combined, done } = state;
+    const progress = { done, total: ctx.total };
+    if (!combined) {
+      ctx.update({ progress });
+      return;
+    }
+    const snapshot: BranchExplainResult = {
+      ...combined,
+      omittedPaths: ctx.omittedPaths,
+    };
+    ctx.update({
+      result: ctx.full ? snapshot : mergeBranchExplain(ctx.previous, snapshot),
+      progress,
+    });
+  };
+
+  await runWithConcurrency(
+    items,
+    BATCH_CONCURRENCY,
+    async ({ batch, index }) => {
+      if (!ctx.isCurrent()) return;
+      ctx.patchPart(index, { status: "starting" });
+      try {
+        const { rawText, modelName } = await askBatch({
+          service: ctx.service,
+          projectId: ctx.projectId,
+          prompt: batch.prompt,
+          modelOverride: ctx.modelOverride,
+          run: ctx.run,
+          isCurrent: ctx.isCurrent,
+          onProgress: ({ phase, chars }) => {
+            ctx.patchPart(index, { status: phase, chars });
+          },
+        });
+        if (!ctx.isCurrent()) return;
+        const next = parseBranchExplainResponse({
+          rawText,
+          files: ctx.files,
+          plan: batch,
+          modelName,
+          createdAt: Date.now(),
+        });
+        state.combined = joinBranchExplain(state.combined, next);
+        const stops = batch.explainedPaths.reduce(
+          (sum, path) => sum + (next.blocksByPath[path]?.length ?? 0),
+          0,
+        );
+        ctx.patchPart(index, { status: "done", stops });
+      } catch (failure) {
+        if (!ctx.isCurrent()) return;
+        const message =
+          failure instanceof Error
+            ? failure.message
+            : "Branch explanation part failed.";
+        failures.push(message);
+        ctx.patchPart(index, { status: "error", error: message });
+      }
+      state.done += 1;
+      publish();
+    },
+  );
+
+  if (!ctx.isCurrent()) return;
+  if (!state.combined) {
+    throw new Error(failures[0] ?? "Branch explanation failed.");
+  }
+  ctx.update({
+    status: "ready",
+    error:
+      failures.length > 0
+        ? `${failures.length} part(s) failed. ${failures[0]}`
+        : null,
+    progress: null,
+  });
+}
+
+function passControls(key: string, run: ActiveRun) {
+  const isCurrent = () => activeRuns.get(key) === run;
+  const update = (patch: Partial<BranchExplainEntry>) => {
+    if (isCurrent()) patchEntry(key, patch);
+  };
+  const patchPart = (index: number, patch: Partial<BranchExplainPart>) => {
+    const parts = useBranchExplainStore.getState().entries[key]?.parts ?? [];
+    update({
+      parts: parts.map((part) =>
+        part.index === index ? { ...part, ...patch } : part,
+      ),
+    });
+  };
+  return { isCurrent, update, patchPart };
+}
+
 /**
  * Explains the whole branch when `paths` is omitted. With `paths`, explains only
  * those files' blocks and merges them into the existing result. Requests run in
@@ -243,18 +375,7 @@ export async function runBranchExplain(options: {
   const targets = paths ?? files.map((file) => file.path);
   const run: ActiveRun = { sessionIds: new Set() };
   activeRuns.set(key, run);
-  const isCurrent = () => activeRuns.get(key) === run;
-  const update = (patch: Partial<BranchExplainEntry>) => {
-    if (isCurrent()) patchEntry(key, patch);
-  };
-  const patchPart = (index: number, patch: Partial<BranchExplainPart>) => {
-    const parts = useBranchExplainStore.getState().entries[key]?.parts ?? [];
-    update({
-      parts: parts.map((part) =>
-        part.index === index ? { ...part, ...patch } : part,
-      ),
-    });
-  };
+  const { isCurrent, update, patchPart } = passControls(key, run);
   const previous =
     useBranchExplainStore.getState().entries[key]?.result ?? null;
 
@@ -308,29 +429,13 @@ export async function runBranchExplain(options: {
         "Nothing to walk through in this file. Only imports, comments, or unchanged code differ.",
       );
     }
+    plannedRuns.set(key, {
+      batches: plan.batches,
+      omittedPaths: plan.omittedPaths,
+      full,
+    });
 
     const total = plan.batches.length;
-    const state: { combined: BranchExplainResult | null; done: number } = {
-      combined: null,
-      done: 0,
-    };
-    const failures: string[] = [];
-    const publish = () => {
-      const { combined, done } = state;
-      if (!combined) {
-        update({ progress: { done, total } });
-        return;
-      }
-      const snapshot: BranchExplainResult = {
-        ...combined,
-        omittedPaths: plan.omittedPaths,
-      };
-      update({
-        result: full ? snapshot : mergeBranchExplain(previous, snapshot),
-        progress: { done, total },
-      });
-    };
-
     update({
       status: "running",
       loaded: null,
@@ -344,70 +449,102 @@ export async function runBranchExplain(options: {
         error: null,
       })),
     });
-    const items = plan.batches.map((batch, index) => ({ batch, index }));
-    await runWithConcurrency(
-      items,
-      BATCH_CONCURRENCY,
-      async ({ batch, index }) => {
-        if (!isCurrent()) return;
-        patchPart(index, { status: "starting" });
-        try {
-          const { rawText, modelName } = await askBatch({
-            service,
-            projectId,
-            prompt: batch.prompt,
-            modelOverride,
-            run,
-            isCurrent,
-            onProgress: ({ phase, chars }) => {
-              patchPart(index, { status: phase, chars });
-            },
-          });
-          if (!isCurrent()) return;
-          const next = parseBranchExplainResponse({
-            rawText,
-            files,
-            plan: batch,
-            modelName,
-            createdAt: Date.now(),
-          });
-          state.combined = joinBranchExplain(state.combined, next);
-          const stops = batch.explainedPaths.reduce(
-            (sum, path) => sum + (next.blocksByPath[path]?.length ?? 0),
-            0,
-          );
-          patchPart(index, { status: "done", stops });
-        } catch (failure) {
-          if (!isCurrent()) return;
-          const message =
-            failure instanceof Error
-              ? failure.message
-              : "Branch explanation part failed.";
-          failures.push(message);
-          patchPart(index, { status: "error", error: message });
-        }
-        state.done += 1;
-        publish();
+    await explainParts(
+      {
+        service,
+        projectId,
+        run,
+        files,
+        modelOverride,
+        full,
+        total,
+        doneBase: 0,
+        omittedPaths: plan.omittedPaths,
+        start: null,
+        previous,
+        isCurrent,
+        update,
+        patchPart,
       },
+      plan.batches.map((batch, index) => ({ batch, index })),
     );
-    if (!isCurrent()) return;
-
-    if (!state.combined) {
-      throw new Error(failures[0] ?? "Branch explanation failed.");
-    }
-    update({
-      status: "ready",
-      error:
-        failures.length > 0
-          ? `${failures.length} part(s) failed. ${failures[0]}`
-          : null,
-      progress: null,
-    });
   } catch (failure) {
     if (!isCurrent()) return;
     const message =
       failure instanceof Error ? failure.message : "Branch explanation failed.";
     update({ status: "error", error: message, progress: null, loaded: null });
+  } finally {
+    if (activeRuns.get(key) === run) activeRuns.delete(key);
+  }
+}
+
+/** Re-sends only the parts that failed, keeping every part that already succeeded. */
+export async function retryBranchExplainParts(options: {
+  service: AppService;
+  projectId: string;
+  baseRef: string;
+  headRef: string;
+  files: readonly GitRefDiffFile[];
+  modelOverride?: { provider: string; id: string } | null;
+}): Promise<void> {
+  const { service, projectId, baseRef, headRef, files, modelOverride } =
+    options;
+  const key = branchExplainKey(projectId, baseRef, headRef);
+  if (activeRuns.has(key)) return;
+
+  const planned = plannedRuns.get(key);
+  const entry = useBranchExplainStore.getState().entries[key];
+  const failed = (entry?.parts ?? []).filter((part) => part.status === "error");
+  if (!planned || failed.length === 0) return;
+
+  const run: ActiveRun = { sessionIds: new Set() };
+  activeRuns.set(key, run);
+  const { isCurrent, update, patchPart } = passControls(key, run);
+  const current = entry?.result ?? null;
+  const total = planned.batches.length;
+  const doneBase = total - failed.length;
+
+  for (const part of failed) {
+    patchPart(part.index, {
+      status: "queued",
+      chars: 0,
+      stops: 0,
+      error: null,
+    });
+  }
+  update({
+    status: "running",
+    error: null,
+    progress: { done: doneBase, total },
+  });
+  try {
+    await explainParts(
+      {
+        service,
+        projectId,
+        run,
+        files,
+        modelOverride,
+        full: planned.full,
+        total,
+        doneBase,
+        omittedPaths: planned.omittedPaths,
+        start: current,
+        previous: current,
+        isCurrent,
+        update,
+        patchPart,
+      },
+      failed.map((part) => ({
+        batch: planned.batches[part.index],
+        index: part.index,
+      })),
+    );
+  } catch (failure) {
+    if (!isCurrent()) return;
+    const message =
+      failure instanceof Error ? failure.message : "Retry failed.";
+    update({ status: "error", error: message, progress: null });
   } finally {
     if (activeRuns.get(key) === run) activeRuns.delete(key);
   }

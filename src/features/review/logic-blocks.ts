@@ -27,7 +27,8 @@ const MAX_CHUNK_LINES = 60;
 const MAX_SLICE_LINES = 90;
 const MIN_SEGMENT_LINES = 4;
 const DECLARATION =
-  /^(export\s+)?(default\s+)?(async\s+)?(pub(\([^)]*\))?\s+)?(function|class|interface|type|enum|const|let|var|def|fn|func|struct|impl|trait|mod)\b|^@\w|^#\[/;
+  /^(export\s+)?(default\s+)?(async\s+)?(pub(\([^)]*\))?\s+)?(function|class|interface|type|enum|const|let|var|def|fn|func|struct|impl|trait|mod)\b/;
+const ATTRIBUTE = /^(@\w|#\[)/;
 const CALL_KEYWORDS = new Set([
   "if",
   "for",
@@ -39,7 +40,9 @@ const CALL_KEYWORDS = new Set([
   "try",
 ]);
 const BOILERPLATE =
-  /^(export\s+\*\s+from\b|export\s+\{[^}]*\}(\s+from\b.*)?;?$|["']use (client|server)["'];?$|\/\/|\/\*|\*)/;
+  /^(export\s+\*\s+from\b|export\s+\{[^}]*\}(\s+from\b.*)?;?$|["']use (client|server)["'];?$|\/\/|\/\*|\*|#(?!\[))/;
+const TEST_PATH =
+  /(^|\/)(__tests__\/|tests?\/|test_[^/]*\.py$|[^/]*_test\.py$|[^/]*\.(test|spec)\.[cm]?[jt]sx?$)/;
 
 function splitLines(text: string): string[] {
   if (!text) return [];
@@ -61,24 +64,64 @@ function isCloser(trimmed: string): boolean {
   return /^[)\]}][)\]}.;,]*$/.test(trimmed);
 }
 
-/** Import blocks, re-exports, directives, and comments carry no logic worth a walkthrough stop. */
-function isBoilerplate(lines: readonly string[]): boolean {
-  let inImport = false;
-  for (const line of lines) {
+/**
+ * Marks each line that is import, re-export, directive, or comment text. Import
+ * statements that span several lines are tracked across lines.
+ */
+function classifyBoilerplateLines(lines: readonly string[]): boolean[] {
+  let inJsImport = false;
+  let inPyImport = false;
+  return lines.map((line) => {
     const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (inImport) {
-      if (/\bfrom\b|;\s*$/.test(trimmed)) inImport = false;
-      continue;
+    if (!trimmed) return true;
+    if (inJsImport) {
+      if (/\bfrom\b|;\s*$/.test(trimmed)) inJsImport = false;
+      return true;
     }
-    if (/^import\b/.test(trimmed)) {
-      inImport = !/;\s*$/.test(trimmed) && !/\bfrom\b/.test(trimmed);
-      continue;
+    if (inPyImport) {
+      if (trimmed.includes(")")) inPyImport = false;
+      return true;
     }
-    if (BOILERPLATE.test(trimmed)) continue;
-    return false;
-  }
-  return true;
+    if (/^import\b[^{}]*\{[^}]*$/.test(trimmed)) {
+      inJsImport = true;
+      return true;
+    }
+    if (/^import\b/.test(trimmed)) return true;
+    if (/^from\s+[\w.]+\s+import\b/.test(trimmed)) {
+      inPyImport = trimmed.includes("(") && !trimmed.includes(")");
+      return true;
+    }
+    return BOILERPLATE.test(trimmed);
+  });
+}
+
+export function isTestPath(path: string): boolean {
+  return TEST_PATH.test(path);
+}
+
+/**
+ * Folds every block of a test file into one stop. Unit-test edits are read as a
+ * single change to the file's behavior, not one stop per test case.
+ */
+export function collapseTestBlocks(
+  blocks: readonly LogicBlock[],
+): LogicBlock[] {
+  if (blocks.length <= 1) return [...blocks];
+  const changedLines = [
+    ...new Set(blocks.flatMap((block) => block.changedLines)),
+  ].sort((a, b) => a - b);
+  return [
+    {
+      index: 0,
+      name: "Test changes",
+      header: blocks[0].header,
+      startLine: Math.min(...blocks.map((block) => block.startLine)),
+      endLine: Math.max(...blocks.map((block) => block.endLine)),
+      removedLines: blocks.flatMap((block) => block.removedLines),
+      addedCount: changedLines.length,
+      changedLines,
+    },
+  ];
 }
 
 function trimEnd(lines: readonly string[], chunk: Chunk): Chunk {
@@ -138,10 +181,18 @@ function splitNested(lines: readonly string[], chunk: Chunk): Chunk[] {
 function splitLogicChunks(lines: readonly string[]): Chunk[] {
   if (lines.length === 0) return [];
   const starts: number[] = [];
+  let attributeStart: number | undefined;
   lines.forEach((line, index) => {
     const trimmed = line.trim();
-    if (!trimmed || indentOf(line) !== 0 || isCloser(trimmed)) return;
-    if (DECLARATION.test(trimmed)) starts.push(index);
+    if (!trimmed || indentOf(line) !== 0) return;
+    if (ATTRIBUTE.test(trimmed)) {
+      if (attributeStart === undefined) attributeStart = index;
+      return;
+    }
+    if (DECLARATION.test(trimmed)) {
+      starts.push(attributeStart ?? index);
+    }
+    attributeStart = undefined;
   });
   if (starts[0] !== 0) starts.unshift(0);
 
@@ -239,12 +290,19 @@ export function deriveLogicBlocks(
     touch(chunkOf(clampLine(hunk.newStart)), { removed: hunk.removedLines });
   }
 
+  const boilerplate = classifyBoilerplateLines(modifiedLines);
   const spans: Span[] = [...touched.entries()]
     .sort(([a], [b]) => a - b)
     .map(([position, entry]) => {
       const chunk = chunks[position];
       let first = chunk.start;
-      while (first < chunk.end && isBlank(modifiedLines[first])) first++;
+      while (
+        first < chunk.end &&
+        (isBlank(modifiedLines[first]) ||
+          ATTRIBUTE.test(modifiedLines[first].trim()))
+      ) {
+        first++;
+      }
       return {
         chunk,
         header: modifiedLines[first].trim(),
@@ -255,9 +313,8 @@ export function deriveLogicBlocks(
     .filter(
       (span) =>
         !(
-          isBoilerplate(
-            modifiedLines.slice(span.chunk.start, span.chunk.end + 1),
-          ) && isBoilerplate(span.removedLines)
+          span.changedLines.every((line) => boilerplate[line - 1]) &&
+          classifyBoilerplateLines(span.removedLines).every(Boolean)
         ),
     );
 

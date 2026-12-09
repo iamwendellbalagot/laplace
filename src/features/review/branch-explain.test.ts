@@ -360,3 +360,39 @@ describe("buildAskAboutStopPrompt", () => {
     expect(prompt).toContain("Do not edit any files.");
   });
 });
+
+describe("reply recovery and batch size", () => {
+  it("keeps the complete blocks from a reply cut off mid-JSON", () => {
+    const cut =
+      '{"overview":"Adds a guard.","files":[{"path":"src/two.ts","blocks":[{"block":0,"title":"A","explanation":"A explained."},{"block":1,"title":"B","explanation":"B exp';
+    const result = parseBranchExplainResponse({
+      rawText: cut,
+      files,
+      plan: planFor(true, [twoBlockSource]).batches[0],
+      modelName: null,
+      createdAt: 1,
+    });
+
+    expect(result.overview).toBe("Adds a guard.");
+    expect(result.blocksByPath["src/two.ts"]).toEqual([
+      expect.objectContaining({ index: 0, explanation: "A explained." }),
+    ]);
+  });
+
+  it("never puts more than 18 blocks in one request", () => {
+    const many: BranchExplainSource[] = Array.from({ length: 40 }, (_, i) => ({
+      path: `src/m${i}.ts`,
+      original: "",
+      modified: `export const a${i} = 1;\n`,
+    }));
+    const plan = planFor(true, many);
+
+    for (const batch of plan.batches) {
+      const blocks = batch.explainedPaths.reduce(
+        (sum, path) => sum + (batch.blockRanges[path]?.length ?? 0),
+        0,
+      );
+      expect(blocks).toBeLessThanOrEqual(18);
+    }
+  });
+});

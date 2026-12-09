@@ -13,6 +13,7 @@ import {
 import {
   branchExplainKey,
   runBranchExplain,
+  retryBranchExplainParts,
   useBranchExplainStore,
   type BranchExplainPart,
 } from "./branch-explain-runner";
@@ -272,9 +273,11 @@ export function BranchExplainView({
     }
   }
 
+  const failedParts = parts.filter((part) => part.status === "error").length;
+
   const story = (
     <>
-      {(statusLine || entry?.error) && (
+      {(statusLine || entry?.error || (failedParts > 0 && !busy)) && (
         <div className="rev-explain-status">
           {statusLine && (
             <span>
@@ -301,6 +304,24 @@ export function BranchExplainView({
             <span className="rev-explain-error" role="alert">
               {entry.error}
             </span>
+          )}
+          {failedParts > 0 && !busy && (
+            <button
+              type="button"
+              className="button button-quiet rev-compact-btn"
+              onClick={() =>
+                void retryBranchExplainParts({
+                  service,
+                  projectId,
+                  baseRef,
+                  headRef,
+                  files,
+                  modelOverride,
+                })
+              }
+            >
+              Retry {failedParts} failed part(s) ↗
+            </button>
           )}
         </div>
       )}

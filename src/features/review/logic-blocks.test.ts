@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { deriveLogicBlocks } from "./logic-blocks";
+import {
+  collapseTestBlocks,
+  deriveLogicBlocks,
+  isTestPath,
+} from "./logic-blocks";
 
 describe("deriveLogicBlocks", () => {
   it("returns the declaration that contains a changed line", () => {
@@ -102,6 +106,77 @@ describe("deriveLogicBlocks", () => {
         removedLines: ["export const a = 1;"],
         addedCount: 0,
         changedLines: [],
+      },
+    ]);
+  });
+
+  it("attaches Python decorators to the function below them", () => {
+    const original =
+      "import os\n\n@patch('x')\ndef test_a():\n    assert True\n\ndef test_b():\n    assert True\n";
+    const modified = original.replace("assert True", "assert False");
+
+    const blocks = deriveLogicBlocks(original, modified);
+
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({
+      name: "test_a",
+      header: "def test_a():",
+      startLine: 3,
+      endLine: 5,
+    });
+  });
+
+  it("leaves out Python import changes, even multi-line ones", () => {
+    const original = "from a import (\n  b,\n)\n\nx = 1\n";
+    const modified = "from a import (\n  b,\n  c,\n)\n\nx = 1\n";
+
+    expect(deriveLogicBlocks(original, modified)).toEqual([]);
+  });
+
+  it("leaves out comment-only changes inside real code", () => {
+    const original = "x = 1\n";
+    const modified = "# note\nx = 1\n";
+
+    expect(deriveLogicBlocks(original, modified)).toEqual([]);
+  });
+
+  it("folds a test file into one stop", () => {
+    expect(isTestPath("src/tests/test_rest_view.py")).toBe(true);
+    expect(isTestPath("src/app/rest_view.py")).toBe(false);
+
+    const blocks = [
+      {
+        index: 0,
+        name: "test_a",
+        header: "def test_a():",
+        startLine: 3,
+        endLine: 5,
+        removedLines: ["x"],
+        addedCount: 1,
+        changedLines: [4],
+      },
+      {
+        index: 1,
+        name: "test_b",
+        header: "def test_b():",
+        startLine: 9,
+        endLine: 12,
+        removedLines: [],
+        addedCount: 1,
+        changedLines: [11],
+      },
+    ];
+
+    expect(collapseTestBlocks(blocks)).toEqual([
+      {
+        index: 0,
+        name: "Test changes",
+        header: "def test_a():",
+        startLine: 3,
+        endLine: 12,
+        removedLines: ["x"],
+        addedCount: 2,
+        changedLines: [4, 11],
       },
     ]);
   });

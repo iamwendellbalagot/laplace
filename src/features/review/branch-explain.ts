@@ -1,6 +1,11 @@
 import type { GitRefDiffFile } from "../../services/contracts";
 import { cleanJsonCandidate } from "./diff-lens";
-import { deriveLogicBlocks, type LogicBlock } from "./logic-blocks";
+import {
+  collapseTestBlocks,
+  deriveLogicBlocks,
+  isTestPath,
+  type LogicBlock,
+} from "./logic-blocks";
 
 export interface BranchExplainChapter {
   title: string;
@@ -58,6 +63,8 @@ const MAX_MANIFEST_FILES = 120;
 /** Rook rejects Ask prompts over 64,000 bytes; stay well under that. */
 const MAX_PROMPT_BYTES = 60_000;
 const MAX_BATCHES = 6;
+/** Keeps each reply short enough that the model finishes its JSON. */
+const MAX_BLOCKS_PER_BATCH = 18;
 const MAX_CURRENT_LINES = 40;
 const CONTEXT_LINES = 3;
 const MAX_REMOVED_LINES = 30;
@@ -78,17 +85,53 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseJsonObject(rawText: string): Record<string, unknown> {
-  let parsed: unknown;
+function decodeJsonString(raw: string): string {
   try {
-    parsed = JSON.parse(cleanJsonCandidate(rawText));
+    return JSON.parse(`"${raw}"`) as string;
   } catch {
-    throw new Error(UNREADABLE_MESSAGE);
+    return raw;
   }
-  if (!isRecord(parsed) || !Array.isArray(parsed.files)) {
-    throw new Error(UNREADABLE_MESSAGE);
+}
+
+/**
+ * Recovers the complete block objects from a reply that was cut off mid-JSON.
+ * Block objects are flat, so each complete one can be read on its own.
+ */
+function salvageBatchReply(rawText: string): Record<string, unknown> | null {
+  const token = /"path"\s*:\s*"((?:[^"\\]|\\.)*)"|\{[^{}]*"block"\s*:[^{}]*\}/g;
+  const files: { path: string; blocks: unknown[] }[] = [];
+  let current: { path: string; blocks: unknown[] } | undefined;
+  for (const match of rawText.matchAll(token)) {
+    if (match[1] !== undefined) {
+      current = { path: decodeJsonString(match[1]), blocks: [] };
+      files.push(current);
+      continue;
+    }
+    if (!current) continue;
+    try {
+      current.blocks.push(JSON.parse(match[0]));
+    } catch {
+      // A block cut off inside a string is skipped.
+    }
   }
-  return parsed;
+  if (files.length === 0) return null;
+  const overview = /"overview"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(rawText);
+  return {
+    overview: overview ? decodeJsonString(overview[1]) : "",
+    files,
+  };
+}
+
+function parseJsonObject(rawText: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(cleanJsonCandidate(rawText));
+    if (isRecord(parsed) && Array.isArray(parsed.files)) return parsed;
+  } catch {
+    // Fall through to salvage: the reply may be cut off.
+  }
+  const salvaged = salvageBatchReply(rawText);
+  if (salvaged) return salvaged;
+  throw new Error(UNREADABLE_MESSAGE);
 }
 
 function clipLine(text: string): string {
@@ -241,7 +284,10 @@ export function planBranchExplain(options: {
   const blockRanges: Record<string, BlockRange[]> = {};
   const items: BlockItem[] = [];
   for (const source of sources) {
-    const blocks = deriveLogicBlocks(source.original, source.modified);
+    const derived = deriveLogicBlocks(source.original, source.modified);
+    const blocks = isTestPath(source.path)
+      ? collapseTestBlocks(derived)
+      : derived;
     if (blocks.length === 0) continue;
     blockRanges[source.path] = blocks.map((block) => ({
       name: block.name,
@@ -273,7 +319,10 @@ export function planBranchExplain(options: {
   for (const item of items) {
     let batch = batches[batches.length - 1];
     let cost = item.bytes + (openPaths.has(item.path) ? 0 : item.headerBytes);
-    if (batch.length > 0 && used + cost > MAX_PROMPT_BYTES) {
+    if (
+      batch.length > 0 &&
+      (used + cost > MAX_PROMPT_BYTES || batch.length >= MAX_BLOCKS_PER_BATCH)
+    ) {
       if (batches.length === MAX_BATCHES) {
         omitted.add(item.path);
         continue;
