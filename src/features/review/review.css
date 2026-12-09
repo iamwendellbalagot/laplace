@@ -4082,3 +4082,91 @@
     min-height: 320px;
   }
 }
+
+.rev-explain-parts {
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+}
+
+.rev-explain-parts > summary {
+  padding: 6px 10px;
+  color: var(--muted);
+  font: 11px/1.4 var(--explain-prose);
+  cursor: pointer;
+}
+
+.rev-explain-parts ol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0 10px 8px;
+  list-style: none;
+}
+
+.rev-explain-part {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.rev-explain-part-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+}
+
+.rev-explain-part.is-starting .rev-explain-part-dot,
+.rev-explain-part.is-waiting .rev-explain-part-dot,
+.rev-explain-part.is-streaming .rev-explain-part-dot {
+  border-color: var(--cyan);
+  background: var(--cyan);
+  animation: rev-explain-pulse 1.2s ease-in-out infinite;
+}
+
+.rev-explain-part.is-done .rev-explain-part-dot {
+  border-color: var(--green);
+  background: var(--green);
+}
+
+.rev-explain-part.is-error .rev-explain-part-dot {
+  border-color: var(--red);
+  background: var(--red);
+}
+
+.rev-explain-part-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rev-explain-part-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.rev-explain-part-body small {
+  color: var(--muted);
+  font: 10.5px/1.4 var(--mono);
+}
+
+.rev-explain-part.is-error .rev-explain-part-body small {
+  color: var(--red);
+}
+
+@keyframes rev-explain-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}

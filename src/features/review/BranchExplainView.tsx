@@ -7,9 +7,14 @@ import type {
 } from "../../services/contracts";
 import { resolveTheme } from "../themes/registry";
 import {
+  formatReviewClock,
+  useReviewClockTick,
+} from "./CodeReviewProgressPanel";
+import {
   branchExplainKey,
   runBranchExplain,
   useBranchExplainStore,
+  type BranchExplainPart,
 } from "./branch-explain-runner";
 import {
   buildAskAboutStopPrompt,
@@ -73,6 +78,11 @@ export function BranchExplainView({
   const busy = status === "collecting" || status === "running";
   const progress = entry?.progress ?? null;
   const result = entry?.result ?? null;
+  const now = useReviewClockTick(busy);
+  const elapsed =
+    busy && entry?.startedAt != null
+      ? formatReviewClock(now - entry.startedAt)
+      : null;
 
   const fileByPath = useMemo(
     () => new Map(files.map((file) => [file.path, file])),
@@ -236,20 +246,42 @@ export function BranchExplainView({
 
   const statusLine =
     status === "collecting"
-      ? "Collecting changed code…"
+      ? `Reading changed files${entry?.loaded ? ` ${entry.loaded.done} of ${entry.loaded.total}` : ""}`
       : status === "running"
-        ? progress
-          ? `Explaining · ${progress.done} of ${progress.total} parts done`
-          : "Explaining…"
+        ? `Explaining · ${progress?.done ?? 0} of ${progress?.total ?? 0} parts done`
         : result
           ? `Explained with ${result.modelName ?? "Rook"}`
           : null;
+
+  const parts: BranchExplainPart[] = entry?.parts ?? [];
+
+  function partText(part: BranchExplainPart): string {
+    switch (part.status) {
+      case "queued":
+        return "Queued";
+      case "starting":
+        return "Starting Rook…";
+      case "waiting":
+        return "Waiting for the model…";
+      case "streaming":
+        return `Writing · ${part.chars.toLocaleString()} chars`;
+      case "done":
+        return `Done · ${part.stops} stop(s)`;
+      case "error":
+        return part.error ?? "Failed";
+    }
+  }
 
   const story = (
     <>
       {(statusLine || entry?.error) && (
         <div className="rev-explain-status">
-          {statusLine && <span>{statusLine}</span>}
+          {statusLine && (
+            <span>
+              {statusLine}
+              {elapsed ? ` · ${elapsed}` : ""}
+            </span>
+          )}
           {busy && progress && (
             <span
               className="rev-explain-progress"
@@ -271,6 +303,29 @@ export function BranchExplainView({
             </span>
           )}
         </div>
+      )}
+
+      {parts.length > 0 && (
+        <details className="rev-explain-parts" open={busy || undefined}>
+          <summary>
+            Parts · {parts.filter((part) => part.status === "done").length} of{" "}
+            {parts.length} done
+          </summary>
+          <ol>
+            {parts.map((part) => (
+              <li
+                key={part.index}
+                className={`rev-explain-part is-${part.status}`}
+              >
+                <span className="rev-explain-part-dot" aria-hidden="true" />
+                <span className="rev-explain-part-body">
+                  <span className="rev-explain-part-label">{part.label}</span>
+                  <small>{partText(part)}</small>
+                </span>
+              </li>
+            ))}
+          </ol>
+        </details>
       )}
 
       {result?.overview && (

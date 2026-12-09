@@ -106,6 +106,55 @@ describe("planBranchExplain", () => {
   });
 });
 
+describe("planBranchExplain prompt size", () => {
+  it("sends changed lines with context and collapses the unchanged ones", () => {
+    const body = Array.from(
+      { length: 40 },
+      (_, i) => `  const x${i} = ${i};`,
+    ).join("\n");
+    const original = `export function big() {\n${body}\n}\n`;
+    const modified = original.replace("const x20 = 20;", "const x20 = 99;");
+    const [batch] = planBranchExplain({
+      baseRef: "main",
+      headRef: "feature",
+      files: [
+        {
+          path: "src/big.ts",
+          status: "modified",
+          addedLines: 1,
+          removedLines: 1,
+        },
+      ],
+      sources: [{ path: "src/big.ts", original, modified }],
+      full: false,
+    }).batches;
+
+    expect(batch.prompt).toContain("const x20 = 99;");
+    expect(batch.prompt).toMatch(/\.\.\. \d+ unchanged lines/);
+    expect(batch.prompt).not.toContain("const x0 = 0;");
+  });
+
+  it("gives follow-up requests a file count instead of the full file list", () => {
+    const [full, followUp] = planBranchExplain({
+      baseRef: "main",
+      headRef: "feature",
+      files,
+      sources: [
+        ...sources,
+        ...Array.from({ length: 40 }, (_, i) => wideFile(i, "b")),
+      ],
+      full: true,
+    }).batches;
+
+    expect(full.prompt).toContain("Changed files (");
+    expect(followUp).toBeDefined();
+    expect(followUp.prompt).not.toContain("Changed files (");
+    expect(followUp.prompt).toContain(
+      "This request covers only the blocks below.",
+    );
+  });
+});
+
 describe("parseBranchExplainResponse", () => {
   it("maps stop explanations to their block ranges and keeps only valid entries", () => {
     const rawText = [

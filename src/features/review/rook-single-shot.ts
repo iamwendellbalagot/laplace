@@ -4,6 +4,12 @@ import {
   joinRookTurnText,
 } from "../rook/rook-markdown";
 
+export interface SingleShotProgress {
+  phase: "waiting" | "streaming";
+  /** Characters of reply text received so far. */
+  chars: number;
+}
+
 export interface SingleShotRookOptions {
   service: AppService;
   sessionId: string;
@@ -12,6 +18,7 @@ export interface SingleShotRookOptions {
   label: string;
   timeoutMs: number;
   isCurrent: () => boolean;
+  onProgress?: (progress: SingleShotProgress) => void;
 }
 
 function toError(failure: unknown, fallback: string): Error {
@@ -38,6 +45,7 @@ export function askRookSingleShot({
   label,
   timeoutMs,
   isCurrent,
+  onProgress,
 }: SingleShotRookOptions): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     let buffer = "";
@@ -82,6 +90,7 @@ export function askRookSingleShot({
         if (method === "session/update" && agentEvent) {
           if (agentEvent.type === "model_request_started") {
             activeTextStart = buffer.length;
+            onProgress?.({ phase: "waiting", chars: 0 });
           } else if (
             agentEvent.type === "text_delta" &&
             typeof agentEvent.text === "string"
@@ -90,6 +99,10 @@ export function askRookSingleShot({
               buffer.length === activeTextStart
                 ? joinRookTurnText(buffer, agentEvent.text)
                 : buffer + agentEvent.text;
+            onProgress?.({
+              phase: "streaming",
+              chars: buffer.length - activeTextStart,
+            });
           } else if (
             agentEvent.type === "message_complete" &&
             typeof agentEvent.text === "string"
@@ -120,6 +133,7 @@ export function askRookSingleShot({
           typeof params?.delta === "string"
         ) {
           buffer += params.delta;
+          onProgress?.({ phase: "streaming", chars: buffer.length });
         } else if (
           method === "session/message_end" &&
           typeof params?.text === "string"

@@ -101,6 +101,7 @@ describe("deriveLogicBlocks", () => {
         endLine: 1,
         removedLines: ["export const a = 1;"],
         addedCount: 0,
+        changedLines: [],
       },
     ]);
   });

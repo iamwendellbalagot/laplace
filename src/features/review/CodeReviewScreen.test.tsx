@@ -302,6 +302,9 @@ describe("CodeReviewScreen", () => {
       status: "ready",
       error: null,
       progress: null,
+      loaded: null,
+      parts: [],
+      startedAt: null,
       result: {
         overview: "Two stops.",
         chapters: [],

@@ -59,6 +59,7 @@ const MAX_MANIFEST_FILES = 120;
 const MAX_PROMPT_BYTES = 60_000;
 const MAX_BATCHES = 6;
 const MAX_CURRENT_LINES = 40;
+const CONTEXT_LINES = 3;
 const MAX_REMOVED_LINES = 30;
 const MAX_LINE_CHARS = 300;
 const PROMPT_SLACK_BYTES = 1_024;
@@ -102,14 +103,41 @@ function formatBlock(
 ): string {
   const lines = [
     `[BLOCK ${block.index}] L${block.startLine}-L${block.endLine} · ${clipLine(block.header)}`,
-    "Current code:",
   ];
-  const current = modifiedLines.slice(block.startLine - 1, block.endLine);
-  current.slice(0, MAX_CURRENT_LINES).forEach((text, offset) => {
-    lines.push(`${block.startLine + offset}: ${clipLine(text)}`);
-  });
-  if (current.length > MAX_CURRENT_LINES) {
-    lines.push(`... ${current.length - MAX_CURRENT_LINES} more lines`);
+  if (modifiedLines.length === 0) {
+    lines.push("Current code: none (file removed).");
+  } else {
+    lines.push("Current code (changed lines with nearby context):");
+    const keep = new Set<number>([block.startLine]);
+    for (const line of block.changedLines) {
+      for (let offset = -CONTEXT_LINES; offset <= CONTEXT_LINES; offset++) {
+        keep.add(line + offset);
+      }
+    }
+    let shown = 0;
+    let gap = 0;
+    let truncated = false;
+    for (let line = block.startLine; line <= block.endLine; line++) {
+      if (!keep.has(line)) {
+        gap++;
+        continue;
+      }
+      if (shown >= MAX_CURRENT_LINES) {
+        truncated = true;
+        break;
+      }
+      if (gap > 0) {
+        lines.push(`... ${gap} unchanged lines`);
+        gap = 0;
+      }
+      lines.push(`${line}: ${clipLine(modifiedLines[line - 1] ?? "")}`);
+      shown++;
+    }
+    if (truncated) {
+      lines.push("... more changed lines omitted");
+    } else if (gap > 0) {
+      lines.push(`... ${gap} unchanged lines`);
+    }
   }
   if (block.removedLines.length === 0) {
     lines.push("Removed from base: nothing (new code).");
@@ -130,6 +158,7 @@ function formatBlock(
 interface PromptContext {
   baseRef: string;
   headRef: string;
+  fileCount: number;
   manifest: string[];
   added: number;
   removed: number;
@@ -155,8 +184,14 @@ function renderPrompt(
     "Return ONLY valid JSON matching this schema (no markdown outside JSON):",
     full ? FULL_SCHEMA : FILE_SCHEMA,
     rules,
-    `Changed files (${context.manifest.length} total, +${context.added}/-${context.removed}):`,
-    ...context.manifest,
+    ...(full
+      ? [
+          `Changed files (${context.fileCount} total, +${context.added}/-${context.removed}):`,
+          ...context.manifest,
+        ]
+      : [
+          `This request covers only the blocks below. The branch has ${context.fileCount} changed files (+${context.added}/-${context.removed}).`,
+        ]),
     sections.length > 0
       ? "Logic blocks:"
       : "No walkthrough blocks are available; rely on the file list.",
@@ -197,6 +232,7 @@ export function planBranchExplain(options: {
   const context: PromptContext = {
     baseRef,
     headRef,
+    fileCount: files.length,
     manifest,
     added: files.reduce((sum, file) => sum + file.addedLines, 0),
     removed: files.reduce((sum, file) => sum + file.removedLines, 0),
@@ -212,7 +248,9 @@ export function planBranchExplain(options: {
       startLine: block.startLine,
       endLine: block.endLine,
     }));
-    const modifiedLines = source.modified.replace(/\r\n/g, "\n").split("\n");
+    const modifiedLines = source.modified
+      ? source.modified.replace(/\r\n/g, "\n").split("\n")
+      : [];
     for (const block of blocks) {
       const text = formatBlock(block, modifiedLines);
       items.push({

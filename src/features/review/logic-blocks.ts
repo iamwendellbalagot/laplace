@@ -14,6 +14,8 @@ export interface LogicBlock {
   endLine: number;
   removedLines: string[];
   addedCount: number;
+  /** 1-based modified-file lines that this block added or changed. */
+  changedLines: number[];
 }
 
 interface Chunk {
@@ -169,7 +171,7 @@ interface Span {
   chunk: Chunk;
   header: string;
   removedLines: string[];
-  addedCount: number;
+  changedLines: number[];
 }
 
 /**
@@ -194,6 +196,7 @@ export function deriveLogicBlocks(
         endLine: removed.length,
         removedLines: removed,
         addedCount: 0,
+        changedLines: [],
       },
     ];
   }
@@ -211,14 +214,14 @@ export function deriveLogicBlocks(
     });
     return position;
   };
-  const touched = new Map<number, { removed: string[]; added: number }>();
+  const touched = new Map<number, { removed: string[]; lines: number[] }>();
   const touch = (
     position: number,
-    patch: { removed?: string[]; added?: number },
+    patch: { removed?: string[]; lines?: number[] },
   ) => {
-    const entry = touched.get(position) ?? { removed: [], added: 0 };
+    const entry = touched.get(position) ?? { removed: [], lines: [] };
     entry.removed.push(...(patch.removed ?? []));
-    entry.added += patch.added ?? 0;
+    entry.lines.push(...(patch.lines ?? []));
     touched.set(position, entry);
   };
 
@@ -230,7 +233,8 @@ export function deriveLogicBlocks(
       continue;
     }
     hunk.addedLines.forEach((_, offset) => {
-      touch(chunkOf(clampLine(hunk.newStart + offset)), { added: 1 });
+      const line = clampLine(hunk.newStart + offset);
+      touch(chunkOf(line), { lines: [line] });
     });
     touch(chunkOf(clampLine(hunk.newStart)), { removed: hunk.removedLines });
   }
@@ -245,7 +249,7 @@ export function deriveLogicBlocks(
         chunk,
         header: modifiedLines[first].trim(),
         removedLines: entry.removed,
-        addedCount: entry.added,
+        changedLines: entry.lines,
       };
     })
     .filter(
@@ -264,6 +268,7 @@ export function deriveLogicBlocks(
     startLine: span.chunk.start + 1,
     endLine: span.chunk.end + 1,
     removedLines: span.removedLines,
-    addedCount: span.addedCount,
+    addedCount: span.changedLines.length,
+    changedLines: [...new Set(span.changedLines)].sort((a, b) => a - b),
   }));
 }

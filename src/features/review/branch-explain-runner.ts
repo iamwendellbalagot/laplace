@@ -11,12 +11,13 @@ import {
   type BranchExplainSource,
 } from "./branch-explain";
 import { validateDiffLensModel } from "./diff-lens";
-import { askRookSingleShot } from "./rook-single-shot";
+import { askRookSingleShot, type SingleShotProgress } from "./rook-single-shot";
 
 const EXPLAIN_TIMEOUT_MS = 3 * 60_000;
 const LOAD_CONCURRENCY = 8;
 /** Parallel single-shot requests. Each one is its own rook-agent process, like X-Ray. */
 const BATCH_CONCURRENCY = 3;
+const LABEL_FILE_LIMIT = 3;
 
 export type BranchExplainStatus =
   | "idle"
@@ -25,12 +26,34 @@ export type BranchExplainStatus =
   | "ready"
   | "error";
 
+export type BranchExplainPartStatus =
+  | "queued"
+  | "starting"
+  | "waiting"
+  | "streaming"
+  | "done"
+  | "error";
+
+export interface BranchExplainPart {
+  index: number;
+  label: string;
+  status: BranchExplainPartStatus;
+  /** Reply characters received so far. */
+  chars: number;
+  stops: number;
+  error: string | null;
+}
+
 export interface BranchExplainEntry {
   status: BranchExplainStatus;
   result: BranchExplainResult | null;
   error: string | null;
   /** Requests finished out of the total planned for this run. */
   progress: { done: number; total: number } | null;
+  /** Changed files read so far, while collecting. */
+  loaded: { done: number; total: number } | null;
+  parts: BranchExplainPart[];
+  startedAt: number | null;
 }
 
 const EMPTY_ENTRY: BranchExplainEntry = {
@@ -38,6 +61,9 @@ const EMPTY_ENTRY: BranchExplainEntry = {
   result: null,
   error: null,
   progress: null,
+  loaded: null,
+  parts: [],
+  startedAt: null,
 };
 
 export const useBranchExplainStore = create<{
@@ -83,6 +109,7 @@ export function cancelBranchExplain(service: AppService, key: string): void {
     status: current?.result ? "ready" : "idle",
     error: null,
     progress: null,
+    loaded: null,
   });
 }
 
@@ -106,6 +133,18 @@ export async function runWithConcurrency<T>(
   await Promise.all(lanes);
 }
 
+function fileBaseName(path: string): string {
+  return path.split("/").at(-1) || path;
+}
+
+/** Short, readable label for a part: its first few file names, then a count. */
+export function partLabel(paths: readonly string[], overview: boolean): string {
+  const names = paths.slice(0, LABEL_FILE_LIMIT).map(fileBaseName).join(", ");
+  const rest = paths.length - LABEL_FILE_LIMIT;
+  const files = rest > 0 ? `${names} +${rest} more` : names;
+  return overview ? `Overview · ${files}` : files;
+}
+
 async function askBatch(options: {
   service: AppService;
   projectId: string;
@@ -113,8 +152,17 @@ async function askBatch(options: {
   modelOverride?: { provider: string; id: string } | null;
   run: ActiveRun;
   isCurrent: () => boolean;
+  onProgress: (progress: SingleShotProgress) => void;
 }): Promise<{ rawText: string; modelName: string | null }> {
-  const { service, projectId, prompt, modelOverride, run, isCurrent } = options;
+  const {
+    service,
+    projectId,
+    prompt,
+    modelOverride,
+    run,
+    isCurrent,
+    onProgress,
+  } = options;
   const sessionId = crypto.randomUUID().replaceAll("-", "");
   run.sessionIds.add(sessionId);
   try {
@@ -163,6 +211,7 @@ async function askBatch(options: {
       label: "Branch explain",
       timeoutMs: EXPLAIN_TIMEOUT_MS,
       isCurrent,
+      onProgress,
     });
     return { rawText, modelName: model?.name ?? null };
   } finally {
@@ -174,7 +223,7 @@ async function askBatch(options: {
 /**
  * Explains the whole branch when `paths` is omitted. With `paths`, explains only
  * those files' blocks and merges them into the existing result. Requests run in
- * parallel, and each batch's blocks appear as soon as it returns.
+ * parallel, and each part reports its own progress.
  */
 export async function runBranchExplain(options: {
   service: AppService;
@@ -198,10 +247,25 @@ export async function runBranchExplain(options: {
   const update = (patch: Partial<BranchExplainEntry>) => {
     if (isCurrent()) patchEntry(key, patch);
   };
+  const patchPart = (index: number, patch: Partial<BranchExplainPart>) => {
+    const parts = useBranchExplainStore.getState().entries[key]?.parts ?? [];
+    update({
+      parts: parts.map((part) =>
+        part.index === index ? { ...part, ...patch } : part,
+      ),
+    });
+  };
   const previous =
     useBranchExplainStore.getState().entries[key]?.result ?? null;
 
-  update({ status: "collecting", error: null, progress: null });
+  update({
+    status: "collecting",
+    error: null,
+    progress: null,
+    loaded: { done: 0, total: targets.length },
+    parts: [],
+    startedAt: Date.now(),
+  });
   try {
     const sources: BranchExplainSource[] = [];
     for (let i = 0; i < targets.length; i += LOAD_CONCURRENCY) {
@@ -226,6 +290,12 @@ export async function runBranchExplain(options: {
             modified: pair.modified ?? "",
           });
         }
+      });
+      update({
+        loaded: {
+          done: Math.min(i + LOAD_CONCURRENCY, targets.length),
+          total: targets.length,
+        },
       });
     }
 
@@ -261,38 +331,65 @@ export async function runBranchExplain(options: {
       });
     };
 
-    update({ status: "running", progress: { done: 0, total } });
-    await runWithConcurrency(plan.batches, BATCH_CONCURRENCY, async (batch) => {
-      if (!isCurrent()) return;
-      try {
-        const { rawText, modelName } = await askBatch({
-          service,
-          projectId,
-          prompt: batch.prompt,
-          modelOverride,
-          run,
-          isCurrent,
-        });
-        if (!isCurrent()) return;
-        const next = parseBranchExplainResponse({
-          rawText,
-          files,
-          plan: batch,
-          modelName,
-          createdAt: Date.now(),
-        });
-        state.combined = joinBranchExplain(state.combined, next);
-      } catch (failure) {
-        if (!isCurrent()) return;
-        failures.push(
-          failure instanceof Error
-            ? failure.message
-            : "Branch explanation part failed.",
-        );
-      }
-      state.done += 1;
-      publish();
+    update({
+      status: "running",
+      loaded: null,
+      progress: { done: 0, total },
+      parts: plan.batches.map((batch, index) => ({
+        index,
+        label: partLabel(batch.explainedPaths, batch.full),
+        status: "queued",
+        chars: 0,
+        stops: 0,
+        error: null,
+      })),
     });
+    const items = plan.batches.map((batch, index) => ({ batch, index }));
+    await runWithConcurrency(
+      items,
+      BATCH_CONCURRENCY,
+      async ({ batch, index }) => {
+        if (!isCurrent()) return;
+        patchPart(index, { status: "starting" });
+        try {
+          const { rawText, modelName } = await askBatch({
+            service,
+            projectId,
+            prompt: batch.prompt,
+            modelOverride,
+            run,
+            isCurrent,
+            onProgress: ({ phase, chars }) => {
+              patchPart(index, { status: phase, chars });
+            },
+          });
+          if (!isCurrent()) return;
+          const next = parseBranchExplainResponse({
+            rawText,
+            files,
+            plan: batch,
+            modelName,
+            createdAt: Date.now(),
+          });
+          state.combined = joinBranchExplain(state.combined, next);
+          const stops = batch.explainedPaths.reduce(
+            (sum, path) => sum + (next.blocksByPath[path]?.length ?? 0),
+            0,
+          );
+          patchPart(index, { status: "done", stops });
+        } catch (failure) {
+          if (!isCurrent()) return;
+          const message =
+            failure instanceof Error
+              ? failure.message
+              : "Branch explanation part failed.";
+          failures.push(message);
+          patchPart(index, { status: "error", error: message });
+        }
+        state.done += 1;
+        publish();
+      },
+    );
     if (!isCurrent()) return;
 
     if (!state.combined) {
@@ -310,7 +407,7 @@ export async function runBranchExplain(options: {
     if (!isCurrent()) return;
     const message =
       failure instanceof Error ? failure.message : "Branch explanation failed.";
-    update({ status: "error", error: message, progress: null });
+    update({ status: "error", error: message, progress: null, loaded: null });
   } finally {
     if (activeRuns.get(key) === run) activeRuns.delete(key);
   }
