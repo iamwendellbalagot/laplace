@@ -26,6 +26,118 @@ interface EditOp {
   line: string;
 }
 
+/** Above this many changed lines, one replace-everything hunk keeps memory bounded. */
+const MAX_EDIT_DISTANCE = 2_000;
+
+/**
+ * True when diagonal `k` at step `d` was reached by moving down (an insertion)
+ * rather than right (a deletion). `get` reads the previous step's furthest x.
+ */
+function reachedDown(
+  get: (k: number) => number,
+  k: number,
+  d: number,
+): boolean {
+  if (k - 1 < -(d - 1)) return true;
+  return k + 1 <= d - 1 && get(k - 1) < get(k + 1);
+}
+
+/**
+ * Shortest line edit script between `a` and `b` (Myers' O((N+M)·D) algorithm),
+ * so scattered edits in a long file stay separate instead of merging into one
+ * hunk. Indices are offset by `base` to point into the whole file.
+ */
+function editOps(
+  a: readonly string[],
+  b: readonly string[],
+  base: number,
+): EditOp[] {
+  const n = a.length;
+  const m = b.length;
+  const max = n + m;
+  const center = max + 1;
+  const v = new Int32Array(2 * max + 3);
+  const trace: Int32Array[] = [];
+  let depth = -1;
+
+  for (let d = 0; depth < 0 && d <= max && d <= MAX_EDIT_DISTANCE; d++) {
+    trace.push(v.slice(center - d - 1, center + d + 2));
+    for (let k = -d; k <= d && depth < 0; k += 2) {
+      const down = reachedDown((c) => v[center + c], k, d);
+      let x = down ? v[center + k + 1] : v[center + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) {
+        x++;
+        y++;
+      }
+      v[center + k] = x;
+      if (x >= n && y >= m) depth = d;
+    }
+  }
+
+  if (depth < 0) {
+    return [
+      ...a.map((line, i) => ({
+        type: "delete" as const,
+        oldIdx: base + i,
+        newIdx: base,
+        line,
+      })),
+      ...b.map((line, j) => ({
+        type: "insert" as const,
+        oldIdx: base + n,
+        newIdx: base + j,
+        line,
+      })),
+    ];
+  }
+
+  const ops: EditOp[] = [];
+  let x = n;
+  let y = m;
+  for (let d = depth; d > 0; d--) {
+    const snap = trace[d];
+    const k = x - y;
+    const down = reachedDown((c) => snap[c + d + 1], k, d);
+    const prevK = down ? k + 1 : k - 1;
+    const prevX = snap[prevK + d + 1];
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      x--;
+      y--;
+      ops.push({
+        type: "equal",
+        oldIdx: base + x,
+        newIdx: base + y,
+        line: a[x],
+      });
+    }
+    if (down) {
+      ops.push({
+        type: "insert",
+        oldIdx: base + prevX,
+        newIdx: base + prevY,
+        line: b[prevY],
+      });
+    } else {
+      ops.push({
+        type: "delete",
+        oldIdx: base + prevX,
+        newIdx: base + prevY,
+        line: a[prevX],
+      });
+    }
+    x = prevX;
+    y = prevY;
+  }
+  while (x > 0) {
+    x--;
+    y--;
+    ops.push({ type: "equal", oldIdx: base + x, newIdx: base + y, line: a[x] });
+  }
+  return ops.reverse();
+}
+
 /**
  * Computes tight contiguous diff hunks whose coordinates match
  * Rust's `apply_hunk_revert_text` 1-based unified slicing rules.
@@ -63,90 +175,11 @@ export function computeDiffHunks(
 
   if (midOldLen === 0 && midNewLen === 0) return [];
 
-  // Bound DP table for very large edits so UI remains instant
-  if (midOldLen * midNewLen > 240_000) {
-    const oldStart = midOldLen === 0 ? prefix : prefix + 1;
-    const newStart = midNewLen === 0 ? prefix : prefix + 1;
-    const removed = oldLines.slice(prefix, oldEnd);
-    const added = newLines.slice(prefix, newEnd);
-    return [
-      {
-        index: 0,
-        oldStart,
-        oldCount: midOldLen,
-        newStart,
-        newCount: midNewLen,
-        header: `@@ -${oldStart},${midOldLen} +${newStart},${midNewLen} @@`,
-        removedLines: removed,
-        addedLines: added,
-        snippet: formatHunkSnippet(removed, added),
-      },
-    ];
-  }
-
-  // LCS matrix over differing middle slices
-  const dp: number[][] = Array.from({ length: midOldLen + 1 }, () =>
-    new Array<number>(midNewLen + 1).fill(0),
+  const ops = editOps(
+    oldLines.slice(prefix, oldEnd),
+    newLines.slice(prefix, newEnd),
+    prefix,
   );
-  for (let i = midOldLen - 1; i >= 0; i--) {
-    for (let j = midNewLen - 1; j >= 0; j--) {
-      if (oldLines[prefix + i] === newLines[prefix + j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
-      }
-    }
-  }
-
-  const ops: EditOp[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < midOldLen && j < midNewLen) {
-    if (oldLines[prefix + i] === newLines[prefix + j]) {
-      ops.push({
-        type: "equal",
-        oldIdx: prefix + i,
-        newIdx: prefix + j,
-        line: oldLines[prefix + i],
-      });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      ops.push({
-        type: "delete",
-        oldIdx: prefix + i,
-        newIdx: prefix + j,
-        line: oldLines[prefix + i],
-      });
-      i++;
-    } else {
-      ops.push({
-        type: "insert",
-        oldIdx: prefix + i,
-        newIdx: prefix + j,
-        line: newLines[prefix + j],
-      });
-      j++;
-    }
-  }
-  while (i < midOldLen) {
-    ops.push({
-      type: "delete",
-      oldIdx: prefix + i,
-      newIdx: prefix + j,
-      line: oldLines[prefix + i],
-    });
-    i++;
-  }
-  while (j < midNewLen) {
-    ops.push({
-      type: "insert",
-      oldIdx: prefix + i,
-      newIdx: prefix + j,
-      line: newLines[prefix + j],
-    });
-    j++;
-  }
 
   const hunks: DiffHunk[] = [];
   let idx = 0;

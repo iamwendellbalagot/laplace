@@ -62,7 +62,7 @@ export interface BranchExplainPlan {
 const MAX_MANIFEST_FILES = 120;
 /** Rook rejects Ask prompts over 64,000 bytes; stay well under that. */
 const MAX_PROMPT_BYTES = 60_000;
-const MAX_BATCHES = 6;
+const MAX_BATCHES = 10;
 /** Keeps each reply short enough that the model finishes its JSON. */
 const MAX_BLOCKS_PER_BATCH = 18;
 const MAX_CURRENT_LINES = 40;

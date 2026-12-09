@@ -101,7 +101,7 @@ describe("planBranchExplain", () => {
     const huge = Array.from({ length: 60 }, (_, i) => wideFile(i, "b"));
     const plan = planFor(true, huge);
 
-    expect(plan.batches).toHaveLength(6);
+    expect(plan.batches).toHaveLength(10);
     expect(plan.omittedPaths.length).toBeGreaterThan(0);
   });
 });

@@ -93,6 +93,35 @@ describe("deriveLogicBlocks", () => {
     expect(blocks[0].startLine).toBeGreaterThan(1);
   });
 
+  it("attaches a removal to the function it left, not the one below", () => {
+    const original =
+      'def f():\n    return 1\n    log("x")\ndef g():\n    return 2\n';
+    const modified = "def f():\n    return 1\ndef g():\n    return 2\n";
+
+    const blocks = deriveLogicBlocks(original, modified);
+
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({
+      name: "f",
+      removedLines: ['    log("x")'],
+    });
+  });
+
+  it("gives no stop to untouched functions between two distant edits", () => {
+    const fns = Array.from(
+      { length: 200 },
+      (_, i) => `export function fn${i}() {\n  return ${i};\n}\n`,
+    );
+    const original = fns.join("\n");
+    const modified = original
+      .replace("return 0;", "return 100;")
+      .replace("return 199;", "return 299;");
+
+    const blocks = deriveLogicBlocks(original, modified);
+
+    expect(blocks.map((block) => block.name)).toEqual(["fn0", "fn199"]);
+  });
+
   it("returns a single removal block for a deleted file", () => {
     const blocks = deriveLogicBlocks("export const a = 1;\n", "");
 

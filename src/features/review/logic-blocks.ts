@@ -277,12 +277,6 @@ export function deriveLogicBlocks(
   };
 
   for (const hunk of hunks) {
-    if (hunk.addedLines.length === 0) {
-      touch(chunkOf(clampLine(hunk.newStart + 1)), {
-        removed: hunk.removedLines,
-      });
-      continue;
-    }
     hunk.addedLines.forEach((_, offset) => {
       const line = clampLine(hunk.newStart + offset);
       touch(chunkOf(line), { lines: [line] });
