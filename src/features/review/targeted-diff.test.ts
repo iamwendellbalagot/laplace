@@ -50,6 +50,37 @@ describe("buildTargetedDiff", () => {
     expect(after).toBeNull();
   });
 
+  it("highlights only the stop's lines in a newly added file", () => {
+    const modifiedLines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+    const modified = `${modifiedLines.join("\n")}\n`;
+
+    const result = buildTargetedDiff("", modified, {
+      startLine: 14,
+      endLine: 23,
+    });
+
+    const expected = [
+      ...modifiedLines.slice(0, 13),
+      ...modifiedLines.slice(23),
+    ].join("\n");
+    expect(result?.original).toBe(`${expected}\n`);
+    expect(result?.target).toEqual({
+      startLine: 14,
+      endLine: 23,
+      centerLine: 18,
+    });
+  });
+
+  it("includes a removal at the top of the file in the first stop", () => {
+    const result = buildTargetedDiff("x\na\nb\n", "a\nb\n", {
+      startLine: 1,
+      endLine: 1,
+    });
+
+    expect(result?.original).toBe("x\na\nb\n");
+    expect(result?.target).toEqual({ startLine: 1, endLine: 1, centerLine: 1 });
+  });
+
   it("returns null when the stop has no changes", () => {
     expect(
       buildTargetedDiff(original, modified, { startLine: 3, endLine: 3 }),
