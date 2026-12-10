@@ -1,5 +1,12 @@
 # Status
 
+- Completed: Delta header cleanup (`src/features/review/ReviewHeaderBar.tsx`, `review.css`):
+  - One 30px control row: brand (`⌖ Delta`, branch, `+/-` delta), scope tabs `01`–`05`, and actions share one height. Rules are scoped under `.rev-command-bar` so the global `.button` min-height does not win.
+  - Removed from the header: the `REV-01` kicker, status badge, `HEAD` sha, file count, `VERIFY` chip, and `QL` button. Verify and Quality stay in the inspector dock.
+  - Gen-Lens Scan shows only when a commit is inspected (archive compare). `Stop Lens` still shows while any scan runs.
+  - **Verified:** `npx tsc --noEmit`; `npx vitest run src/features/review` (15 files, 94 tests).
+  - **Not done:** visual check of the running app in Dark and Light themes.
+
 - Completed: Delta and AI Review layout cleanup (`src/features/review/`):
   - AI Review is scope tab `04` in the Delta header (`ReviewHeaderBar.tsx`), and PR moves to `05`. Opening AI Review highlights its tab, so the header no longer shows Working Tree as active. The busy pulse moved onto the tab, and the separate AI Review button is gone.
   - Gen-Lens Scan is a quiet cyan button, so Commit is the only solid primary action in Working Tree.

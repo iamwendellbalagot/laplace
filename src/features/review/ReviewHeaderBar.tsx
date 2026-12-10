@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import type {
   ExecutionRecord,
-  QualityRun,
   WorkspaceReviewSnapshot,
 } from "../../services/contracts";
 import type { DiffLensEntry } from "./diff-lens-runner";
@@ -38,8 +37,6 @@ export function ReviewHeaderBar({
   lensEntry,
   codeReviewEntry,
   batchLensProgress,
-  latestQualityRun,
-  latestQualityStale,
   onSelectScope,
   onSelectPR,
   onClearCompare,
@@ -48,7 +45,6 @@ export function ReviewHeaderBar({
   onOpenCodeReview,
   onCopySummary,
   onRefresh,
-  onOpenQuality,
   codeReviewActive = false,
   checkpointsOpen = false,
   onToggleCheckpoints,
@@ -67,8 +63,6 @@ export function ReviewHeaderBar({
   lensEntry?: DiffLensEntry;
   codeReviewEntry?: CodeReviewEntry;
   batchLensProgress?: ReviewBatchLensProgress | null;
-  latestQualityRun?: QualityRun | null;
-  latestQualityStale?: boolean;
   executions?: ExecutionRecord[];
   onSelectScope: (next: ReviewScopeMode) => void;
   onSelectPR: () => void;
@@ -78,7 +72,6 @@ export function ReviewHeaderBar({
   onOpenCodeReview: () => void;
   onCopySummary: () => void;
   onRefresh: () => void;
-  onOpenQuality: () => void;
   codeReviewActive?: boolean;
   checkpointsOpen?: boolean;
   onToggleCheckpoints?: () => void;
@@ -99,25 +92,6 @@ export function ReviewHeaderBar({
   );
   const isArchive = scopeMode === "history" && Boolean(compareRange);
   const workingTabActive = !prSelected && !codeReviewActive;
-  const beaconTone =
-    prSelected || codeReviewActive
-      ? "is-active"
-      : isArchive
-        ? "is-archive"
-        : fileCount > 0
-          ? "is-active"
-          : "is-standby";
-  const beaconLabel = prSelected
-    ? "PR COMPOSER"
-    : codeReviewActive
-      ? "AI REVIEW"
-      : isArchive
-        ? "ARCHIVE COMPARE"
-        : scopeMode === "last_review"
-          ? "CHECKPOINT DELTA"
-          : fileCount > 0
-            ? "WORKING TREE"
-            : "STANDBY";
 
   return (
     <header className="rev-command-bar" aria-label="Delta command header">
@@ -126,37 +100,21 @@ export function ReviewHeaderBar({
           <span className="rev-reticle-badge" aria-hidden="true">
             ⌖
           </span>
-          <div className="rev-title-stack">
-            <div className="rev-title-row">
-              <span className="rev-kicker">REV-01 // DELTA &amp; GEN-LENS</span>
-              <span className={`rev-status-badge ${beaconTone}`}>
-                <span className="rev-led" aria-hidden="true" />
-                {beaconLabel}
+          <h1 id="screen-title" className="rev-title">
+            Delta
+          </h1>
+          {snapshot &&
+            (branchControl ?? (
+              <span className="rev-branch-chip">
+                {snapshot.branch ?? "detached"}
               </span>
-            </div>
-            <div className="rev-title-row">
-              <h1 id="screen-title" className="rev-title">
-                Delta
-              </h1>
-              {snapshot && (
-                <div className="rev-meta-strip">
-                  {branchControl ?? (
-                    <span className="rev-branch-chip">
-                      {snapshot.branch ?? "detached"}
-                    </span>
-                  )}
-                  <span>HEAD {snapshot.headRevision.slice(0, 8)}</span>
-                  <span>{fileCount} file(s)</span>
-                  {(totalAdded > 0 || totalRemoved > 0) && (
-                    <span className="rev-delta-pill">
-                      <em className="is-add">+{totalAdded}</em>{" "}
-                      <em className="is-del">-{totalRemoved}</em>
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
+            ))}
+          {(totalAdded > 0 || totalRemoved > 0) && (
+            <span className="rev-delta-pill">
+              <em className="is-add">+{totalAdded}</em>{" "}
+              <em className="is-del">-{totalRemoved}</em>
+            </span>
+          )}
         </div>
 
         <div
@@ -242,25 +200,6 @@ export function ReviewHeaderBar({
         </div>
 
         <div className="rev-command-actions">
-          {snapshot && (
-            <span
-              className={`rev-verify-chip ${snapshot.hasFreshPassingCheck ? "is-pass" : "is-stale"}`}
-              title={`Digest ${snapshot.sourceDigest.slice(0, 8)}`}
-            >
-              {snapshot.hasFreshPassingCheck ? "VERIFY PASS" : "VERIFY STALE"}
-            </span>
-          )}
-          {latestQualityRun && (
-            <button
-              type="button"
-              className="rev-chip-btn"
-              onClick={onOpenQuality}
-              title="Open Code Quality workbench"
-            >
-              QL {latestQualityRun.findings.length}
-              {latestQualityStale ? "*" : ""} ↗
-            </button>
-          )}
           {lensRunning ? (
             <button
               type="button"
@@ -270,19 +209,17 @@ export function ReviewHeaderBar({
               Stop Lens
             </button>
           ) : (
-            <button
-              type="button"
-              className="button button-quiet rev-compact-btn is-cyan"
-              disabled={fileCount === 0 || actionPending || loading}
-              title={
-                isArchive
-                  ? "Scan all files in this commit with Gen-Lens"
-                  : "Scan all changed files with Gen-Lens"
-              }
-              onClick={onRunDiffLens}
-            >
-              Gen-Lens Scan ↗
-            </button>
+            isArchive && (
+              <button
+                type="button"
+                className="button button-quiet rev-compact-btn is-cyan"
+                disabled={fileCount === 0 || actionPending || loading}
+                title="Scan all files in this commit with Gen-Lens"
+                onClick={onRunDiffLens}
+              >
+                Gen-Lens Scan ↗
+              </button>
+            )
           )}
           {!isArchive && onToggleCheckpoints && (
             <button

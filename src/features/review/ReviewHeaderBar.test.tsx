@@ -17,7 +17,6 @@ function renderHeader(
     onOpenCodeReview: vi.fn(),
     onCopySummary: vi.fn(),
     onRefresh: vi.fn(),
-    onOpenQuality: vi.fn(),
   };
   render(
     <ReviewHeaderBar
@@ -35,6 +34,43 @@ function renderHeader(
   );
   return handlers;
 }
+
+const commitRange = {
+  baseRef: "a".repeat(40),
+  headRef: "b".repeat(40),
+  label: "bbbbbbbb (Add scanner)",
+};
+
+describe("ReviewHeaderBar Gen-Lens scan", () => {
+  it("is hidden in Working Tree and Checkpoint scopes", () => {
+    renderHeader({ scopeMode: "head" });
+    expect(screen.queryByRole("button", { name: /Gen-Lens Scan/ })).toBeNull();
+
+    cleanup();
+    renderHeader({ scopeMode: "last_review" });
+    expect(screen.queryByRole("button", { name: /Gen-Lens Scan/ })).toBeNull();
+  });
+
+  it("is available only when inspecting a commit", () => {
+    const handlers = renderHeader({
+      scopeMode: "history",
+      compareRange: commitRange,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Gen-Lens Scan/ }));
+    expect(handlers.onRunDiffLens).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Stop Lens while a scan runs, even outside a commit", () => {
+    const handlers = renderHeader({
+      batchLensProgress: { running: true, completed: 0, total: 2 },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop Lens" }));
+    expect(handlers.onCancelDiffLens).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /Gen-Lens Scan/ })).toBeNull();
+  });
+});
 
 describe("ReviewHeaderBar scope tabs", () => {
   it("selects AI Review and clears Working Tree while the AI view is open", () => {

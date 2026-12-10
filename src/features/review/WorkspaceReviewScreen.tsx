@@ -1710,8 +1710,6 @@ export function WorkspaceReviewScreen({
         lensEntry={activeLensEntry}
         codeReviewEntry={activeCodeReviewEntry}
         batchLensProgress={batchLensProgress}
-        latestQualityRun={latestQualityRun}
-        latestQualityStale={latestQualityStale}
         executions={executions}
         onSelectScope={(next) => {
           setPrSelected(false);
@@ -1734,7 +1732,6 @@ export function WorkspaceReviewScreen({
           void loadReview(true);
           void loadCommits();
         }}
-        onOpenQuality={onOpenQuality}
         codeReviewActive={codeReviewOpen && !prSelected}
         checkpointsOpen={checkpointsOpen}
         onToggleCheckpoints={() => setCheckpointsOpen((open) => !open)}

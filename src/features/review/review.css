@@ -339,12 +339,23 @@
 }
 
 .rev-command-main {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
+  gap: 8px 16px;
   padding: 7px 12px;
+}
+
+@media (max-width: 1180px) {
+  .rev-command-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .rev-command-main > .rev-scope-tabs {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: start;
+  }
 }
 
 .rev-brand-group {
@@ -352,6 +363,7 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
+  justify-self: start;
 }
 
 .rev-reticle-badge {
@@ -454,8 +466,10 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+  box-sizing: border-box;
+  height: 30px;
   max-width: min(240px, 38vw);
-  padding: 4px 7px;
+  padding: 0 8px;
   border: 1px solid color-mix(in srgb, var(--cyan) 35%, var(--border));
   background: color-mix(in srgb, var(--cyan) 5%, var(--canvas));
   color: var(--cyan);
@@ -1090,27 +1104,30 @@
 }
 
 .rev-scope-tabs {
+  box-sizing: border-box;
   display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: stretch;
   gap: 2px;
+  height: 30px;
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: 3px;
   background: var(--canvas);
+  justify-self: center;
 }
 
 .rev-scope-tab {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 26px;
-  padding: 0 8px;
+  min-height: 0;
+  padding: 0 9px;
   border: 1px solid transparent;
   border-radius: 2px;
   background: transparent;
   color: var(--muted);
   font: 500 10.5px/1 var(--mono);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1146,7 +1163,24 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  min-width: 0;
+  justify-self: end;
+}
+
+/* Every Delta header control shares one 30px row, matching the scope tab frame. */
+.rev-command-bar .rev-compact-btn,
+.rev-command-bar .rev-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .rev-checkpoint-strip {
