@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useMemo, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type {
   GitDiffPair,
@@ -21,10 +21,11 @@ import {
   buildAskAboutStopPrompt,
   type BranchExplainBlock,
 } from "./branch-explain";
+import { buildTargetedDiff } from "./targeted-diff";
 
-const ReviewDiffEditor = lazy(() =>
-  import("./ReviewDiffEditor").then((module) => ({
-    default: module.ReviewDiffEditor,
+const BranchExplainDiffEditor = lazy(() =>
+  import("./BranchExplainDiffEditor").then((module) => ({
+    default: module.BranchExplainDiffEditor,
   })),
 );
 
@@ -126,10 +127,15 @@ export function BranchExplainView({
     return counts;
   }, [stops]);
 
-  const [cursor, setCursor] = useState<{ path?: string; index?: number }>({});
+  const [cursor, setCursor] = useState<{
+    path?: string;
+    index?: number;
+    ending?: boolean;
+  }>({});
   const [tab, setTab] = useState<"story" | "files">("story");
   const [sideBySide, setSideBySide] = useState(false);
   const [hideUnchanged, setHideUnchanged] = useState(false);
+  const [focusStop, setFocusStop] = useState(true);
 
   const selection: { path?: string; index?: number } =
     cursor.path !== undefined && fileByPath.has(cursor.path)
@@ -145,9 +151,22 @@ export function BranchExplainView({
           (stop) => stop.path === activePath && stop.index === selection.index,
         );
   const stopPosition = activeStop ? stops.indexOf(activeStop) : -1;
+  const hasEnding = Boolean(result?.ending) && stops.length > 0;
+  const endingActive = hasEnding && cursor.ending === true;
+  const storyLength = stops.length + (hasEnding ? 1 : 0);
+  /** Stops are 0..n-1; the ending, when present, is the position after the last stop. */
+  const storyPosition = endingActive ? stops.length : stopPosition;
   const fileExplained = Boolean(
     activePath && result?.explainedPaths.includes(activePath),
   );
+  const chapterByPath = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const group of railGroups) {
+      if (!group.title) continue;
+      for (const path of group.files) titles.set(path, group.title);
+    }
+    return titles;
+  }, [railGroups]);
 
   const [loaded, setLoaded] = useState<{
     pair?: GitDiffPair;
@@ -192,21 +211,36 @@ export function BranchExplainView({
   const pairError = loaded.path === activePath ? loaded.error : undefined;
   const diffLoading = loadingPath === activePath && !pair && !pairError;
 
+  const targeted = useMemo(() => {
+    if (!focusStop || !activeStop || pair?.kind !== "text") return null;
+    return buildTargetedDiff(
+      pair.original ?? "",
+      pair.modified ?? "",
+      activeStop,
+    );
+  }, [activeStop, focusStop, pair]);
+
   function goToStop(stop: Stop) {
     setCursor({ path: stop.path, index: stop.index });
   }
 
-  function nextStop(delta: 1 | -1): Stop | undefined {
-    if (stops.length === 0) return undefined;
-    if (stopPosition < 0) {
-      return delta === 1 ? stops[0] : stops[stops.length - 1];
+  function jumpTo(position: number) {
+    const clamped = Math.max(0, Math.min(storyLength - 1, position));
+    if (clamped < stops.length) {
+      goToStop(stops[clamped]);
+      return;
     }
-    return stops[stopPosition + delta];
+    const last = stops[stops.length - 1];
+    setCursor({ path: last.path, index: last.index, ending: true });
   }
 
   function step(delta: 1 | -1) {
-    const next = nextStop(delta);
-    if (next) goToStop(next);
+    if (storyLength === 0) return;
+    if (storyPosition < 0) {
+      jumpTo(delta === 1 ? 0 : storyLength - 1);
+      return;
+    }
+    jumpTo(storyPosition + delta);
   }
 
   useEffect(() => {
@@ -222,8 +256,7 @@ export function BranchExplainView({
         return;
       }
       event.preventDefault();
-      const next = nextStop(event.key === "j" ? 1 : -1);
-      if (next) setCursor({ path: next.path, index: next.index });
+      step(event.key === "j" ? 1 : -1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -248,11 +281,13 @@ export function BranchExplainView({
   const statusLine =
     status === "collecting"
       ? `Reading changed files${entry?.loaded ? ` ${entry.loaded.done} of ${entry.loaded.total}` : ""}`
-      : status === "running"
-        ? `Explaining · ${progress?.done ?? 0} of ${progress?.total ?? 0} parts done`
-        : result
-          ? `Explained with ${result.modelName ?? "Rook"}`
-          : null;
+      : status === "running" && entry?.weaving
+        ? "Weaving the story from every part"
+        : status === "running"
+          ? `Explaining · ${progress?.done ?? 0} of ${progress?.total ?? 0} parts done`
+          : result
+            ? `Explained with ${result.modelName ?? "Rook"}`
+            : null;
 
   const parts: BranchExplainPart[] = entry?.parts ?? [];
 
@@ -350,7 +385,13 @@ export function BranchExplainView({
       )}
 
       {result?.overview && (
-        <p className="rev-explain-overview">{result.overview}</p>
+        <section
+          className="rev-explain-beat"
+          aria-label="Where the story starts"
+        >
+          <span className="rev-explain-beat-label">Where it starts</span>
+          <p className="rev-explain-overview">{result.overview}</p>
+        </section>
       )}
 
       {result && result.omittedPaths.length > 0 && (
@@ -360,8 +401,19 @@ export function BranchExplainView({
         </p>
       )}
 
-      {activeStop ? (
+      {endingActive && result ? (
+        <article className="rev-explain-card is-ending" aria-live="polite">
+          <span className="rev-explain-beat-label">Where it ends</span>
+          <h3 className="rev-explain-card-title">End of the walkthrough</h3>
+          <p className="rev-explain-prose">{result.ending}</p>
+        </article>
+      ) : activeStop ? (
         <article className="rev-explain-card" aria-live="polite">
+          {chapterByPath.get(activeStop.path) && (
+            <span className="rev-explain-beat-label">
+              {chapterByPath.get(activeStop.path)}
+            </span>
+          )}
           <p className="rev-explain-location">
             {activeStop.path} · L{activeStop.startLine}
             {activeStop.endLine > activeStop.startLine
@@ -432,20 +484,22 @@ export function BranchExplainView({
           <button
             type="button"
             className="button button-quiet rev-compact-btn"
-            disabled={stopPosition === 0}
+            disabled={storyPosition === 0}
             onClick={() => step(-1)}
           >
             ← Previous
           </button>
           <span className="rev-explain-position">
-            {stopPosition < 0
+            {storyPosition < 0
               ? `${stops.length} stops`
-              : `${stopPosition + 1} of ${stops.length}`}
+              : endingActive
+                ? "The end"
+                : `${storyPosition + 1} of ${stops.length}${hasEnding ? " + end" : ""}`}
           </span>
           <button
             type="button"
             className="button button-quiet rev-compact-btn"
-            disabled={stopPosition === stops.length - 1}
+            disabled={storyPosition === storyLength - 1}
             onClick={() => step(1)}
           >
             Next →
@@ -465,27 +519,58 @@ export function BranchExplainView({
           <ol className="rev-explain-stops" aria-label="Walkthrough stops">
             {stops.map((stop, position) => {
               const active = stop === activeStop;
+              const chapter = chapterByPath.get(stop.path);
+              const previousChapter =
+                position > 0
+                  ? chapterByPath.get(stops[position - 1].path)
+                  : undefined;
               return (
-                <li key={`${stop.path}#${stop.index}`}>
-                  <button
-                    type="button"
-                    className={`rev-explain-stop${active ? " is-active" : ""}`}
-                    aria-current={active ? "step" : undefined}
-                    onClick={() => goToStop(stop)}
-                  >
-                    <span className="rev-explain-stop-num">{position + 1}</span>
-                    <span className="rev-explain-stop-body">
-                      <span className="rev-explain-stop-title">
-                        {stop.title}
+                <Fragment key={`${stop.path}#${stop.index}`}>
+                  {chapter && chapter !== previousChapter && (
+                    <li className="rev-explain-stop-chapter" aria-hidden="true">
+                      {chapter}
+                    </li>
+                  )}
+                  <li>
+                    <button
+                      type="button"
+                      className={`rev-explain-stop${active && !endingActive ? " is-active" : ""}`}
+                      aria-current={
+                        active && !endingActive ? "step" : undefined
+                      }
+                      onClick={() => goToStop(stop)}
+                    >
+                      <span className="rev-explain-stop-num">
+                        {position + 1}
                       </span>
-                      <small>
-                        {fileName(stop.path)} · L{stop.startLine}
-                      </small>
-                    </span>
-                  </button>
-                </li>
+                      <span className="rev-explain-stop-body">
+                        <span className="rev-explain-stop-title">
+                          {stop.title}
+                        </span>
+                        <small>
+                          {fileName(stop.path)} · L{stop.startLine}
+                        </small>
+                      </span>
+                    </button>
+                  </li>
+                </Fragment>
               );
             })}
+            {hasEnding && (
+              <li>
+                <button
+                  type="button"
+                  className={`rev-explain-stop is-ending${endingActive ? " is-active" : ""}`}
+                  aria-current={endingActive ? "step" : undefined}
+                  onClick={() => jumpTo(stops.length)}
+                >
+                  <span className="rev-explain-stop-num">■</span>
+                  <span className="rev-explain-stop-body">
+                    <span className="rev-explain-stop-title">How it ends</span>
+                  </span>
+                </button>
+              </li>
+            )}
           </ol>
         </details>
       )}
@@ -598,6 +683,16 @@ export function BranchExplainView({
                 >
                   {hideUnchanged ? "Show all lines" : "Hide unchanged"}
                 </button>
+                {activeStop && (
+                  <button
+                    type="button"
+                    className="rev-mini-btn"
+                    aria-pressed={focusStop}
+                    onClick={() => setFocusStop((value) => !value)}
+                  >
+                    Only this stop
+                  </button>
+                )}
               </div>
             </header>
           )}
@@ -606,18 +701,15 @@ export function BranchExplainView({
               <Suspense
                 fallback={<p className="rev-muted-copy">Loading editor…</p>}
               >
-                <ReviewDiffEditor
+                <BranchExplainDiffEditor
                   path={pair.path}
-                  original={pair.original ?? ""}
+                  original={targeted?.original ?? pair.original ?? ""}
                   modified={pair.modified ?? ""}
+                  target={targeted?.target ?? null}
                   themeId={theme.id}
                   fontSize={fontSize}
                   sideBySide={sideBySide}
-                  readOnly
-                  revealLine={activeStop?.startLine}
                   hideUnchanged={hideUnchanged}
-                  showBlame={false}
-                  onChange={() => undefined}
                 />
               </Suspense>
             ) : pairError ? (

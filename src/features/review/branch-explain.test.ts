@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAskAboutStopPrompt,
+  buildStorySynthesisPrompt,
   joinBranchExplain,
   mergeBranchExplain,
   parseBranchExplainResponse,
+  parseStoryResponse,
   planBranchExplain,
   type BranchExplainSource,
 } from "./branch-explain";
@@ -394,5 +396,98 @@ describe("reply recovery and batch size", () => {
       );
       expect(blocks).toBeLessThanOrEqual(18);
     }
+  });
+});
+
+describe("story start and end", () => {
+  it("reads where the story starts and ends from a full reply", () => {
+    const result = parseBranchExplainResponse({
+      rawText: JSON.stringify({
+        overview: "Adds a guard.",
+        ending: "Every header is checked before use.",
+        chapters: [],
+        files: [],
+      }),
+      files,
+      plan: planFor(true).batches[0],
+      modelName: null,
+      createdAt: 1,
+    });
+
+    expect(result.overview).toBe("Adds a guard.");
+    expect(result.ending).toBe("Every header is checked before use.");
+  });
+
+  it("leaves the ending empty for file-scoped replies", () => {
+    const result = parseBranchExplainResponse({
+      rawText: JSON.stringify({
+        ending: "Ignored.",
+        files: [],
+      }),
+      files,
+      plan: planFor(false).batches[0],
+      modelName: null,
+      createdAt: 1,
+    });
+
+    expect(result.ending).toBe("");
+  });
+
+  it("reads the wrap-up reply and puts unclaimed files in Other changes", () => {
+    const story = parseStoryResponse({
+      rawText:
+        '```json\n{"overview":" Starts here. ","ending":"Ends here.","chapters":[{"title":"Auth","files":["src/auth.ts","src/unknown.ts"]}]}\n```',
+      files,
+    });
+
+    expect(story).toEqual({
+      overview: "Starts here.",
+      ending: "Ends here.",
+      chapters: [
+        { title: "Auth", files: ["src/auth.ts"] },
+        { title: "Other changes", files: ["src/ui.tsx", "src/ghost.ts"] },
+      ],
+    });
+  });
+
+  it("rejects a wrap-up reply with neither a start nor an end", () => {
+    expect(() =>
+      parseStoryResponse({ rawText: '{"chapters":[]}', files }),
+    ).toThrow("unreadable branch explanation");
+  });
+
+  it("keeps the wrap-up prompt under the byte limit for a large branch", () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({
+      path: `src/module${i}.ts`,
+      status: "modified",
+      addedLines: 3,
+      removedLines: 1,
+    }));
+    const blocksByPath = Object.fromEntries(
+      many.map((file, i) => [
+        file.path,
+        [
+          {
+            index: 0,
+            title: `Stop ${i}`,
+            explanation: "Explains the change. ".repeat(40),
+            beforeAfter: null,
+            startLine: 1,
+            endLine: 2,
+          },
+        ],
+      ]),
+    );
+
+    const prompt = buildStorySynthesisPrompt({
+      baseRef: "main",
+      headRef: "feature",
+      files: many,
+      blocksByPath,
+    });
+
+    expect(bytes(prompt)).toBeLessThan(64_000);
+    expect(prompt).toContain("...and 80 more stops");
+    expect(prompt).toContain("Explained stops:");
   });
 });

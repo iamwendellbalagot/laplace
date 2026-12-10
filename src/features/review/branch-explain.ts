@@ -23,13 +23,23 @@ export interface BranchExplainBlock {
 }
 
 export interface BranchExplainResult {
+  /** Where the story starts. */
   overview: string;
+  /** Where the story ends. Empty when no wrap-up is available. */
+  ending: string;
   chapters: BranchExplainChapter[];
   blocksByPath: Record<string, BranchExplainBlock[]>;
   explainedPaths: string[];
   omittedPaths: string[];
   modelName: string | null;
   createdAt: number;
+}
+
+/** The story wrap-up for a whole branch: its start, its chapters, and its end. */
+export interface BranchExplainStory {
+  overview: string;
+  ending: string;
+  chapters: BranchExplainChapter[];
 }
 
 export interface BranchExplainSource {
@@ -70,13 +80,21 @@ const CONTEXT_LINES = 3;
 const MAX_REMOVED_LINES = 30;
 const MAX_LINE_CHARS = 300;
 const PROMPT_SLACK_BYTES = 1_024;
+/** Caps the stop digest in the wrap-up prompt so it stays under the byte limit. */
+const STORY_MAX_STOPS = 120;
+const STORY_CLIP_CHARS = 120;
 const OTHER_CHAPTER_TITLE = "Other changes";
 const UNREADABLE_MESSAGE =
   "Rook returned an unreadable branch explanation. Run it again.";
 const BLOCK_SCHEMA =
   '{"block":0,"title":"short plain title for this stop","explanation":"1-2 short sentences in plain English: why this code exists and how it works.","beforeAfter":"one short sentence on what behaves differently from before, or null for new code"}';
-const FULL_SCHEMA = `{"overview":"2-4 plain sentences on what this branch does.","chapters":[{"title":"short theme","files":["path"]}],"files":[{"path":"path","blocks":[${BLOCK_SCHEMA}]}]}`;
+const START_FIELD =
+  '"overview":"where the story starts: 2-3 plain sentences on the starting point and what this branch sets out to change."';
+const END_FIELD =
+  '"ending":"where the story ends: 2-3 plain sentences on the final state once every change is in place, and what a reviewer should check."';
+const FULL_SCHEMA = `{${START_FIELD},"chapters":[{"title":"short theme","files":["path"]}],${END_FIELD},"files":[{"path":"path","blocks":[${BLOCK_SCHEMA}]}]}`;
 const FILE_SCHEMA = `{"files":[{"path":"path","blocks":[${BLOCK_SCHEMA}]}]}`;
+const STORY_SCHEMA = `{${START_FIELD},"chapters":[{"title":"short theme","files":["path"]}],${END_FIELD}}`;
 
 const encoder = new TextEncoder();
 const byteLength = (text: string) => encoder.encode(text).length;
@@ -208,7 +226,7 @@ interface PromptContext {
 }
 
 const WRITING_RULES =
-  "Write for a teammate who has not seen the diff: plain words, no code snippets, and do not restate the diff line by line. Say what the code is for and how it works, not how each line is written. Keep each explanation under 50 words.";
+  "Write for a teammate who has not seen the diff: plain words, no code snippets, and do not restate the diff line by line. Say what the code is for and how it works, not how each line is written. Write the stops as one story in order: each stop picks up from the one before it. Keep each explanation under 50 words.";
 
 function renderPrompt(
   context: PromptContext,
@@ -219,7 +237,7 @@ function renderPrompt(
     ? `Walk a teammate through the branch "${context.headRef}" compared with "${context.baseRef}". For each block, say what it is for, why it exists, and how it works. ${WRITING_RULES} Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`
     : `Walk a teammate through each block shown below, compared with "${context.baseRef}". For each block, say what it is for, why it exists, and how it works. ${WRITING_RULES} Do not grade the code or hunt for bugs. Do not invoke any tools; use only the code below.`;
   const rules = full
-    ? "Rules: put every changed file in exactly one chapter, ordered from foundations (data, contracts, state) to UI to tests. Give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown."
+    ? "Rules: put every changed file in exactly one chapter, ordered from foundations (data, contracts, state) to UI to tests. Overview is where the story starts and ending is where it finishes. Give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown."
     : "Rules: give one entry per [BLOCK n] shown, using n as block. Do not describe blocks that are not shown or invent code that is not shown.";
 
   return [
@@ -251,6 +269,19 @@ interface BlockItem {
   headerBytes: number;
 }
 
+function manifestLines(files: readonly GitRefDiffFile[]): string[] {
+  const lines = files
+    .slice(0, MAX_MANIFEST_FILES)
+    .map(
+      (file) =>
+        `- ${file.path} (${file.status}, +${file.addedLines}/-${file.removedLines})`,
+    );
+  if (files.length > MAX_MANIFEST_FILES) {
+    lines.push(`- ...and ${files.length - MAX_MANIFEST_FILES} more files`);
+  }
+  return lines;
+}
+
 /**
  * Splits the branch's logic blocks into requests that each stay under the prompt
  * byte limit. The first request also asks for the branch overview and chapters.
@@ -263,15 +294,7 @@ export function planBranchExplain(options: {
   full: boolean;
 }): BranchExplainPlan {
   const { baseRef, headRef, files, sources, full } = options;
-  const manifest = files
-    .slice(0, MAX_MANIFEST_FILES)
-    .map(
-      (file) =>
-        `- ${file.path} (${file.status}, +${file.addedLines}/-${file.removedLines})`,
-    );
-  if (files.length > MAX_MANIFEST_FILES) {
-    manifest.push(`- ...and ${files.length - MAX_MANIFEST_FILES} more files`);
-  }
+  const manifest = manifestLines(files);
   const context: PromptContext = {
     baseRef,
     headRef,
@@ -423,45 +446,13 @@ export function parseBranchExplainResponse(options: {
     blocksByPath.set(item.path, blocks);
   }
 
-  const chapters: BranchExplainChapter[] = [];
-  let overview = "";
-  if (full) {
-    overview =
-      typeof parsed.overview === "string" ? parsed.overview.trim() : "";
-    const known = new Set(files.map((file) => file.path));
-    const assigned = new Set<string>();
-    for (const item of Array.isArray(parsed.chapters) ? parsed.chapters : []) {
-      if (!isRecord(item) || typeof item.title !== "string") continue;
-      if (!Array.isArray(item.files)) continue;
-      const paths: string[] = [];
-      for (const path of item.files) {
-        if (
-          typeof path !== "string" ||
-          !known.has(path) ||
-          assigned.has(path)
-        ) {
-          continue;
-        }
-        assigned.add(path);
-        paths.push(path);
-      }
-      if (paths.length > 0) {
-        chapters.push({
-          title: item.title.trim() || OTHER_CHAPTER_TITLE,
-          files: paths,
-        });
-      }
-    }
-    const leftovers = files
-      .map((file) => file.path)
-      .filter((path) => !assigned.has(path));
-    if (leftovers.length > 0) {
-      chapters.push({ title: OTHER_CHAPTER_TITLE, files: leftovers });
-    }
-  }
+  const chapters = full ? readChapters(parsed.chapters, files) : [];
+  const overview = full ? readText(parsed.overview) : "";
+  const ending = full ? readText(parsed.ending) : "";
 
   return {
     overview,
+    ending,
     chapters,
     blocksByPath: Object.fromEntries(blocksByPath),
     explainedPaths: plan.explainedPaths,
@@ -469,6 +460,110 @@ export function parseBranchExplainResponse(options: {
     modelName,
     createdAt,
   };
+}
+
+function readText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** Reads chapters, keeping each known file once. Files no chapter claims go to "Other changes". */
+function readChapters(
+  value: unknown,
+  files: readonly GitRefDiffFile[],
+): BranchExplainChapter[] {
+  const chapters: BranchExplainChapter[] = [];
+  const known = new Set(files.map((file) => file.path));
+  const assigned = new Set<string>();
+  for (const item of Array.isArray(value) ? value : []) {
+    if (!isRecord(item) || typeof item.title !== "string") continue;
+    if (!Array.isArray(item.files)) continue;
+    const paths: string[] = [];
+    for (const path of item.files) {
+      if (typeof path !== "string" || !known.has(path) || assigned.has(path)) {
+        continue;
+      }
+      assigned.add(path);
+      paths.push(path);
+    }
+    if (paths.length > 0) {
+      chapters.push({
+        title: item.title.trim() || OTHER_CHAPTER_TITLE,
+        files: paths,
+      });
+    }
+  }
+  const leftovers = files
+    .map((file) => file.path)
+    .filter((path) => !assigned.has(path));
+  if (leftovers.length > 0) {
+    chapters.push({ title: OTHER_CHAPTER_TITLE, files: leftovers });
+  }
+  return chapters;
+}
+
+/**
+ * Prompt that asks for the branch's start, chapters, and end once every stop is
+ * known. Used when a branch needs several requests, since no single request
+ * sees the whole branch.
+ */
+export function buildStorySynthesisPrompt(options: {
+  baseRef: string;
+  headRef: string;
+  files: readonly GitRefDiffFile[];
+  blocksByPath: Record<string, BranchExplainBlock[]>;
+}): string {
+  const { baseRef, headRef, files, blocksByPath } = options;
+  const stopLines: string[] = [];
+  let total = 0;
+  for (const file of files) {
+    const blocks = [...(blocksByPath[file.path] ?? [])].sort(
+      (a, b) => a.index - b.index,
+    );
+    for (const block of blocks) {
+      total += 1;
+      if (stopLines.length < STORY_MAX_STOPS) {
+        const explanation = block.explanation.slice(0, STORY_CLIP_CHARS);
+        stopLines.push(`- ${file.path} · ${block.title}: ${explanation}`);
+      }
+    }
+  }
+  if (total > stopLines.length) {
+    stopLines.push(`- ...and ${total - stopLines.length} more stops`);
+  }
+  const added = files.reduce((sum, file) => sum + file.addedLines, 0);
+  const removed = files.reduce((sum, file) => sum + file.removedLines, 0);
+
+  return [
+    `The walkthrough of the branch "${headRef}" compared with "${baseRef}" was explained in several requests. Below are the stops already written, in order, and every changed file. Write the story that ties them together.`,
+    "Return ONLY valid JSON matching this schema (no markdown outside JSON):",
+    STORY_SCHEMA,
+    "Rules: write overview as where the story starts and ending as where it finishes, each as one story that the stops build up to. Put every changed file in exactly one chapter, ordered from foundations (data, contracts, state) to UI to tests. Do not invent files or stops.",
+    `Changed files (${files.length} total, +${added}/-${removed}):`,
+    ...manifestLines(files),
+    "Explained stops:",
+    ...stopLines,
+  ].join("\n");
+}
+
+/** Reads the story wrap-up reply. Throws when neither the start nor the end is usable. */
+export function parseStoryResponse(options: {
+  rawText: string;
+  files: readonly GitRefDiffFile[];
+}): BranchExplainStory {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleanJsonCandidate(options.rawText));
+  } catch {
+    throw new Error(UNREADABLE_MESSAGE);
+  }
+  if (!isRecord(parsed)) throw new Error(UNREADABLE_MESSAGE);
+  const story: BranchExplainStory = {
+    overview: readText(parsed.overview),
+    ending: readText(parsed.ending),
+    chapters: readChapters(parsed.chapters, options.files),
+  };
+  if (!story.overview && !story.ending) throw new Error(UNREADABLE_MESSAGE);
+  return story;
 }
 
 /** Adds one batch's blocks to the result so far. Blocks with the same index are replaced. */
@@ -492,6 +587,7 @@ export function joinBranchExplain(
   return {
     ...previous,
     overview: previous.overview || next.overview,
+    ending: previous.ending || next.ending,
     chapters: previous.chapters.length > 0 ? previous.chapters : next.chapters,
     blocksByPath,
     explainedPaths: [

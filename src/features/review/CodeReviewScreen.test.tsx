@@ -15,15 +15,9 @@ import {
 } from "./branch-explain-runner";
 import { CodeReviewScreen } from "./CodeReviewScreen";
 
-vi.mock("./ReviewDiffEditor", () => ({
-  ReviewDiffEditor: ({
-    path,
-    readOnly,
-  }: {
-    path: string;
-    readOnly: boolean;
-  }) => (
-    <div data-testid="read-only-diff">{`${path} readOnly=${String(readOnly)}`}</div>
+vi.mock("./BranchExplainDiffEditor", () => ({
+  BranchExplainDiffEditor: ({ path }: { path: string }) => (
+    <div data-testid="read-only-diff">{`${path} readOnly=true`}</div>
   ),
 }));
 
@@ -305,8 +299,10 @@ describe("CodeReviewScreen", () => {
       loaded: null,
       parts: [],
       startedAt: null,
+      weaving: false,
       result: {
         overview: "Two stops.",
+        ending: "Both stops land.",
         chapters: [],
         blocksByPath: {
           ...stop("src/auth.ts", "Auth stop"),
@@ -360,6 +356,17 @@ describe("CodeReviewScreen", () => {
     await waitFor(() => expect(activeStop()).toBe("Auth stop"));
 
     fireEvent.click(screen.getByRole("button", { name: "Next →" }));
+    await waitFor(() => expect(activeStop()).toBe("UI stop"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Next →" }));
+    expect(await screen.findByText("Both stops land.")).toBeTruthy();
+    expect(screen.getByText("The end")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Next →" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "← Previous" }));
     await waitFor(() => expect(activeStop()).toBe("UI stop"));
 
     fireEvent.click(screen.getByRole("button", { name: "← Previous" }));

@@ -3641,9 +3641,7 @@
 }
 
 .rev-explain {
-  --explain-prose:
-    ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
-    sans-serif;
+  --explain-prose: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
@@ -3801,11 +3799,49 @@
   color: var(--red);
 }
 
+.rev-explain-beat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rev-explain-beat-label {
+  color: var(--cyan);
+  font: 600 10px/1.4 var(--explain-prose);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
 .rev-explain-overview {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: 13px;
+  line-height: 1.7;
   color: var(--text-secondary);
+}
+
+.rev-explain-card.is-ending {
+  border-left-color: var(--green);
+}
+
+.rev-explain-stop-chapter {
+  padding: 10px 8px 4px;
+  color: var(--cyan);
+  font: 600 10px/1.4 var(--explain-prose);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.rev-explain-stop.is-ending .rev-explain-stop-num {
+  color: var(--green);
+}
+
+.rev-explain-target-line {
+  background: color-mix(in srgb, var(--cyan) 9%, transparent);
+}
+
+.rev-explain-target-rail {
+  border-left: 3px solid var(--cyan);
+  margin-left: 3px;
 }
 
 .rev-explain-note {
@@ -3845,15 +3881,15 @@
 
 .rev-explain-card-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 650;
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
 .rev-explain-prose {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: 13px;
+  line-height: 1.7;
   color: var(--text-secondary);
 }
 

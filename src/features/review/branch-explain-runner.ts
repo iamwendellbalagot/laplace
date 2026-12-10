@@ -3,13 +3,16 @@ import type { AppService } from "../../services/app-service";
 import type { GitRefDiffFile, RookModel } from "../../services/contracts";
 import { useRookStore } from "../../state/rook-store";
 import {
+  buildStorySynthesisPrompt,
   joinBranchExplain,
   mergeBranchExplain,
   parseBranchExplainResponse,
+  parseStoryResponse,
   planBranchExplain,
   type BranchExplainPromptPlan,
   type BranchExplainResult,
   type BranchExplainSource,
+  type BranchExplainStory,
 } from "./branch-explain";
 import { validateDiffLensModel } from "./diff-lens";
 import { askRookSingleShot, type SingleShotProgress } from "./rook-single-shot";
@@ -55,6 +58,8 @@ export interface BranchExplainEntry {
   loaded: { done: number; total: number } | null;
   parts: BranchExplainPart[];
   startedAt: number | null;
+  /** True while the story wrap-up request is in flight. */
+  weaving: boolean;
 }
 
 const EMPTY_ENTRY: BranchExplainEntry = {
@@ -65,6 +70,7 @@ const EMPTY_ENTRY: BranchExplainEntry = {
   loaded: null,
   parts: [],
   startedAt: null,
+  weaving: false,
 };
 
 export const useBranchExplainStore = create<{
@@ -111,6 +117,7 @@ export function cancelBranchExplain(service: AppService, key: string): void {
     error: null,
     progress: null,
     loaded: null,
+    weaving: false,
   });
 }
 
@@ -233,6 +240,8 @@ const plannedRuns = new Map<string, PlannedRun>();
 interface PassContext {
   service: AppService;
   projectId: string;
+  baseRef: string;
+  headRef: string;
   run: ActiveRun;
   files: readonly GitRefDiffFile[];
   modelOverride?: { provider: string; id: string } | null;
@@ -249,14 +258,44 @@ interface PassContext {
   patchPart: (index: number, patch: Partial<BranchExplainPart>) => void;
 }
 
+/**
+ * Asks for the branch's start, chapters, and end once every part is known. A
+ * part alone cannot see the whole branch, so its ending would be a guess.
+ */
+async function weaveStory(
+  ctx: PassContext,
+  combined: BranchExplainResult,
+): Promise<BranchExplainStory> {
+  const { rawText } = await askBatch({
+    service: ctx.service,
+    projectId: ctx.projectId,
+    prompt: buildStorySynthesisPrompt({
+      baseRef: ctx.baseRef,
+      headRef: ctx.headRef,
+      files: ctx.files,
+      blocksByPath: combined.blocksByPath,
+    }),
+    modelOverride: ctx.modelOverride,
+    run: ctx.run,
+    isCurrent: ctx.isCurrent,
+    onProgress: () => undefined,
+  });
+  return parseStoryResponse({ rawText, files: ctx.files });
+}
+
 /** Runs the given parts in parallel and publishes each one as it finishes. */
 async function explainParts(
   ctx: PassContext,
   items: { batch: BranchExplainPromptPlan; index: number }[],
 ): Promise<void> {
-  const state: { combined: BranchExplainResult | null; done: number } = {
+  const state: {
+    combined: BranchExplainResult | null;
+    done: number;
+    woven: boolean;
+  } = {
     combined: ctx.start,
     done: ctx.doneBase,
+    woven: false,
   };
   const failures: string[] = [];
   const publish = () => {
@@ -266,8 +305,10 @@ async function explainParts(
       ctx.update({ progress });
       return;
     }
+    const multiPart = ctx.full && ctx.total > 1;
     const snapshot: BranchExplainResult = {
       ...combined,
+      ending: multiPart && !state.woven ? "" : combined.ending,
       omittedPaths: ctx.omittedPaths,
     };
     ctx.update({
@@ -326,6 +367,23 @@ async function explainParts(
   if (!state.combined) {
     throw new Error(failures[0] ?? "Branch explanation failed.");
   }
+  if (ctx.full && ctx.total > 1) {
+    publish();
+    ctx.update({ weaving: true });
+    const story = await weaveStory(ctx, state.combined).catch(() => null);
+    if (!ctx.isCurrent()) return;
+    const base = state.combined;
+    state.combined = story
+      ? {
+          ...base,
+          overview: story.overview || base.overview,
+          chapters: story.chapters.length > 0 ? story.chapters : base.chapters,
+          ending: story.ending,
+        }
+      : { ...base, ending: "" };
+    state.woven = true;
+    publish();
+  }
   ctx.update({
     status: "ready",
     error:
@@ -333,6 +391,7 @@ async function explainParts(
         ? `${failures.length} part(s) failed. ${failures[0]}`
         : null,
     progress: null,
+    weaving: false,
   });
 }
 
@@ -386,6 +445,7 @@ export async function runBranchExplain(options: {
     loaded: { done: 0, total: targets.length },
     parts: [],
     startedAt: Date.now(),
+    weaving: false,
   });
   try {
     const sources: BranchExplainSource[] = [];
@@ -453,6 +513,8 @@ export async function runBranchExplain(options: {
       {
         service,
         projectId,
+        baseRef,
+        headRef,
         run,
         files,
         modelOverride,
@@ -516,12 +578,15 @@ export async function retryBranchExplainParts(options: {
     status: "running",
     error: null,
     progress: { done: doneBase, total },
+    weaving: false,
   });
   try {
     await explainParts(
       {
         service,
         projectId,
+        baseRef,
+        headRef,
         run,
         files,
         modelOverride,
