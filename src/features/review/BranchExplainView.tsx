@@ -311,173 +311,176 @@ export function BranchExplainView({
   const failedParts = parts.filter((part) => part.status === "error").length;
 
   const story = (
-    <>
-      {(statusLine || entry?.error || (failedParts > 0 && !busy)) && (
-        <div className="rev-explain-status">
-          {statusLine && (
-            <span>
-              {statusLine}
-              {elapsed ? ` · ${elapsed}` : ""}
-            </span>
-          )}
-          {busy && progress && (
-            <span
-              className="rev-explain-progress"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={progress.total}
-              aria-valuenow={progress.done}
-            >
+    <div className="rev-explain-story">
+      <div className="rev-explain-story-head">
+        {(statusLine || entry?.error || (failedParts > 0 && !busy)) && (
+          <div className="rev-explain-status">
+            {statusLine && (
+              <span>
+                {statusLine}
+                {elapsed ? ` · ${elapsed}` : ""}
+              </span>
+            )}
+            {busy && progress && (
               <span
-                style={{
-                  width: `${Math.round((progress.done / progress.total) * 100)}%`,
-                }}
-              />
-            </span>
-          )}
-          {entry?.error && (
-            <span className="rev-explain-error" role="alert">
-              {entry.error}
-            </span>
-          )}
-          {failedParts > 0 && !busy && (
-            <button
-              type="button"
-              className="button button-quiet rev-compact-btn"
-              onClick={() =>
-                void retryBranchExplainParts({
-                  service,
-                  projectId,
-                  baseRef,
-                  headRef,
-                  files,
-                  modelOverride,
-                })
-              }
-            >
-              Retry {failedParts} failed part(s) ↗
-            </button>
-          )}
-        </div>
-      )}
-
-      {parts.length > 0 && (
-        <details className="rev-explain-parts" open={busy || undefined}>
-          <summary>
-            Parts · {parts.filter((part) => part.status === "done").length} of{" "}
-            {parts.length} done
-          </summary>
-          <ol>
-            {parts.map((part) => (
-              <li
-                key={part.index}
-                className={`rev-explain-part is-${part.status}`}
+                className="rev-explain-progress"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={progress.total}
+                aria-valuenow={progress.done}
               >
-                <span className="rev-explain-part-dot" aria-hidden="true" />
-                <span className="rev-explain-part-body">
-                  <span className="rev-explain-part-label">{part.label}</span>
-                  <small>{partText(part)}</small>
-                </span>
-              </li>
-            ))}
-          </ol>
-        </details>
-      )}
-
-      {result?.overview && (
-        <section
-          className="rev-explain-beat"
-          aria-label="Where the story starts"
-        >
-          <span className="rev-explain-beat-label">Where it starts</span>
-          <p className="rev-explain-overview">{result.overview}</p>
-        </section>
-      )}
-
-      {result && result.omittedPaths.length > 0 && (
-        <p className="rev-explain-note">
-          {result.omittedPaths.length} file(s) are beyond the request limit.
-          Open them in Files and choose Explain this file.
-        </p>
-      )}
-
-      {endingActive && result ? (
-        <article className="rev-explain-card is-ending" aria-live="polite">
-          <span className="rev-explain-beat-label">Where it ends</span>
-          <h3 className="rev-explain-card-title">End of the walkthrough</h3>
-          <p className="rev-explain-prose">{result.ending}</p>
-        </article>
-      ) : activeStop ? (
-        <article className="rev-explain-card" aria-live="polite">
-          {chapterByPath.get(activeStop.path) && (
-            <span className="rev-explain-beat-label">
-              {chapterByPath.get(activeStop.path)}
-            </span>
-          )}
-          <p className="rev-explain-location">
-            {activeStop.path} · L{activeStop.startLine}
-            {activeStop.endLine > activeStop.startLine
-              ? `–${activeStop.endLine}`
-              : ""}
-          </p>
-          <h3 className="rev-explain-card-title">{activeStop.title}</h3>
-          <p className="rev-explain-prose">{activeStop.explanation}</p>
-          {activeStop.beforeAfter && (
-            <p className="rev-explain-change">
-              <span>What changed</span>
-              {activeStop.beforeAfter}
-            </p>
-          )}
-          {onAskRook && (
-            <div className="rev-explain-card-actions">
+                <span
+                  style={{
+                    width: `${Math.round((progress.done / progress.total) * 100)}%`,
+                  }}
+                />
+              </span>
+            )}
+            {entry?.error && (
+              <span className="rev-explain-error" role="alert">
+                {entry.error}
+              </span>
+            )}
+            {failedParts > 0 && !busy && (
               <button
                 type="button"
                 className="button button-quiet rev-compact-btn"
                 onClick={() =>
-                  onAskRook(
-                    buildAskAboutStopPrompt({
-                      baseRef,
-                      headRef,
-                      path: activeStop.path,
-                      startLine: activeStop.startLine,
-                      endLine: activeStop.endLine,
-                      title: activeStop.title,
-                      explanation: activeStop.explanation,
-                      beforeAfter: activeStop.beforeAfter,
-                    }),
-                  )
+                  void retryBranchExplainParts({
+                    service,
+                    projectId,
+                    baseRef,
+                    headRef,
+                    files,
+                    modelOverride,
+                  })
                 }
               >
-                Ask Rook about this ↗
+                Retry {failedParts} failed part(s) ↗
               </button>
-            </div>
-          )}
-        </article>
-      ) : !result ? (
-        busy ? null : (
-          <p className="rev-explain-empty">
-            Run Explain branch to walk through the {files.length} changed
-            file(s), one stop at a time.
-          </p>
-        )
-      ) : fileExplained ? (
-        <p className="rev-explain-empty">
-          Nothing to walk through in this file. Only imports, comments, or
-          unchanged code differ.
-        </p>
-      ) : (
-        <div className="rev-explain-empty">
-          <p>No walkthrough stop for this file yet.</p>
-          <button
-            type="button"
-            className="button button-quiet rev-compact-btn"
-            disabled={busy || !canRun || !activePath}
-            onClick={explainFile}
+            )}
+          </div>
+        )}
+
+        {parts.length > 0 && (
+          <details className="rev-explain-parts" open={busy || undefined}>
+            <summary>
+              Parts · {parts.filter((part) => part.status === "done").length} of{" "}
+              {parts.length} done
+            </summary>
+            <ol>
+              {parts.map((part) => (
+                <li
+                  key={part.index}
+                  className={`rev-explain-part is-${part.status}`}
+                >
+                  <span className="rev-explain-part-dot" aria-hidden="true" />
+                  <span className="rev-explain-part-body">
+                    <span className="rev-explain-part-label">{part.label}</span>
+                    <small>{partText(part)}</small>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
+
+        {result?.overview && (
+          <section
+            className="rev-explain-beat"
+            aria-label="Where the story starts"
           >
-            Explain this file ↗
-          </button>
-        </div>
-      )}
+            <span className="rev-explain-beat-label">Where it starts</span>
+            <p className="rev-explain-overview">{result.overview}</p>
+          </section>
+        )}
+
+        {result && result.omittedPaths.length > 0 && (
+          <p className="rev-explain-note">
+            {result.omittedPaths.length} file(s) are beyond the request limit.
+            Open them in Files and choose Explain this file.
+          </p>
+        )}
+      </div>
+      <div className="rev-explain-story-focus">
+        {endingActive && result ? (
+          <article className="rev-explain-card is-ending" aria-live="polite">
+            <span className="rev-explain-beat-label">Where it ends</span>
+            <h3 className="rev-explain-card-title">End of the walkthrough</h3>
+            <p className="rev-explain-prose">{result.ending}</p>
+          </article>
+        ) : activeStop ? (
+          <article className="rev-explain-card" aria-live="polite">
+            {chapterByPath.get(activeStop.path) && (
+              <span className="rev-explain-beat-label">
+                {chapterByPath.get(activeStop.path)}
+              </span>
+            )}
+            <p className="rev-explain-location">
+              {activeStop.path} · L{activeStop.startLine}
+              {activeStop.endLine > activeStop.startLine
+                ? `–${activeStop.endLine}`
+                : ""}
+            </p>
+            <h3 className="rev-explain-card-title">{activeStop.title}</h3>
+            <p className="rev-explain-prose">{activeStop.explanation}</p>
+            {activeStop.beforeAfter && (
+              <p className="rev-explain-change">
+                <span>What changed</span>
+                {activeStop.beforeAfter}
+              </p>
+            )}
+            {onAskRook && (
+              <div className="rev-explain-card-actions">
+                <button
+                  type="button"
+                  className="button button-quiet rev-compact-btn"
+                  onClick={() =>
+                    onAskRook(
+                      buildAskAboutStopPrompt({
+                        baseRef,
+                        headRef,
+                        path: activeStop.path,
+                        startLine: activeStop.startLine,
+                        endLine: activeStop.endLine,
+                        title: activeStop.title,
+                        explanation: activeStop.explanation,
+                        beforeAfter: activeStop.beforeAfter,
+                      }),
+                    )
+                  }
+                >
+                  Ask Rook about this ↗
+                </button>
+              </div>
+            )}
+          </article>
+        ) : !result ? (
+          busy ? null : (
+            <p className="rev-explain-empty">
+              Run Explain branch to walk through the {files.length} changed
+              file(s), one stop at a time.
+            </p>
+          )
+        ) : fileExplained ? (
+          <p className="rev-explain-empty">
+            Nothing to walk through in this file. Only imports, comments, or
+            unchanged code differ.
+          </p>
+        ) : (
+          <div className="rev-explain-empty">
+            <p>No walkthrough stop for this file yet.</p>
+            <button
+              type="button"
+              className="button button-quiet rev-compact-btn"
+              disabled={busy || !canRun || !activePath}
+              onClick={explainFile}
+            >
+              Explain this file ↗
+            </button>
+          </div>
+        )}
+      </div>
 
       {stops.length > 0 && (
         <nav className="rev-explain-nav" aria-label="Walkthrough navigation">
@@ -494,7 +497,7 @@ export function BranchExplainView({
               ? `${stops.length} stops`
               : endingActive
                 ? "The end"
-                : `${storyPosition + 1} of ${stops.length}${hasEnding ? " + end" : ""}`}
+                : `${storyPosition + 1} / ${stops.length}`}
           </span>
           <button
             type="button"
@@ -510,71 +513,78 @@ export function BranchExplainView({
         </nav>
       )}
 
-      {stops.length > 0 && (
-        <details
-          className="rev-explain-all"
-          open={stops.length <= LONG_LIST_STOPS}
-        >
-          <summary>All {stops.length} stops</summary>
-          <ol className="rev-explain-stops" aria-label="Walkthrough stops">
-            {stops.map((stop, position) => {
-              const active = stop === activeStop;
-              const chapter = chapterByPath.get(stop.path);
-              const previousChapter =
-                position > 0
-                  ? chapterByPath.get(stops[position - 1].path)
-                  : undefined;
-              return (
-                <Fragment key={`${stop.path}#${stop.index}`}>
-                  {chapter && chapter !== previousChapter && (
-                    <li className="rev-explain-stop-chapter" aria-hidden="true">
-                      {chapter}
-                    </li>
-                  )}
-                  <li>
-                    <button
-                      type="button"
-                      className={`rev-explain-stop${active && !endingActive ? " is-active" : ""}`}
-                      aria-current={
-                        active && !endingActive ? "step" : undefined
-                      }
-                      onClick={() => goToStop(stop)}
-                    >
-                      <span className="rev-explain-stop-num">
-                        {position + 1}
-                      </span>
-                      <span className="rev-explain-stop-body">
-                        <span className="rev-explain-stop-title">
-                          {stop.title}
+      <div className="rev-explain-story-list">
+        {stops.length > 0 && (
+          <details
+            className="rev-explain-all"
+            open={stops.length <= LONG_LIST_STOPS}
+          >
+            <summary>All {stops.length} stops</summary>
+            <ol className="rev-explain-stops" aria-label="Walkthrough stops">
+              {stops.map((stop, position) => {
+                const active = stop === activeStop;
+                const chapter = chapterByPath.get(stop.path);
+                const previousChapter =
+                  position > 0
+                    ? chapterByPath.get(stops[position - 1].path)
+                    : undefined;
+                return (
+                  <Fragment key={`${stop.path}#${stop.index}`}>
+                    {chapter && chapter !== previousChapter && (
+                      <li
+                        className="rev-explain-stop-chapter"
+                        aria-hidden="true"
+                      >
+                        {chapter}
+                      </li>
+                    )}
+                    <li>
+                      <button
+                        type="button"
+                        className={`rev-explain-stop${active && !endingActive ? " is-active" : ""}`}
+                        aria-current={
+                          active && !endingActive ? "step" : undefined
+                        }
+                        onClick={() => goToStop(stop)}
+                      >
+                        <span className="rev-explain-stop-num">
+                          {position + 1}
                         </span>
-                        <small>
-                          {fileName(stop.path)} · L{stop.startLine}
-                        </small>
+                        <span className="rev-explain-stop-body">
+                          <span className="rev-explain-stop-title">
+                            {stop.title}
+                          </span>
+                          <small>
+                            {fileName(stop.path)} · L{stop.startLine}
+                          </small>
+                        </span>
+                      </button>
+                    </li>
+                  </Fragment>
+                );
+              })}
+              {hasEnding && (
+                <li>
+                  <button
+                    type="button"
+                    className={`rev-explain-stop is-ending${endingActive ? " is-active" : ""}`}
+                    aria-current={endingActive ? "step" : undefined}
+                    onClick={() => jumpTo(stops.length)}
+                  >
+                    <span className="rev-explain-stop-num">■</span>
+                    <span className="rev-explain-stop-body">
+                      <span className="rev-explain-stop-title">
+                        How it ends
                       </span>
-                    </button>
-                  </li>
-                </Fragment>
-              );
-            })}
-            {hasEnding && (
-              <li>
-                <button
-                  type="button"
-                  className={`rev-explain-stop is-ending${endingActive ? " is-active" : ""}`}
-                  aria-current={endingActive ? "step" : undefined}
-                  onClick={() => jumpTo(stops.length)}
-                >
-                  <span className="rev-explain-stop-num">■</span>
-                  <span className="rev-explain-stop-body">
-                    <span className="rev-explain-stop-title">How it ends</span>
-                  </span>
-                </button>
-              </li>
-            )}
-          </ol>
-        </details>
-      )}
-    </>
+                    </span>
+                  </button>
+                </li>
+              )}
+            </ol>
+          </details>
+        )}
+      </div>
+    </div>
   );
 
   const filesPane = (
@@ -669,7 +679,7 @@ export function BranchExplainView({
               <div className="rev-explain-controls">
                 <button
                   type="button"
-                  className="rev-mini-btn"
+                  className={`rev-toggle-pill${sideBySide ? " is-active" : ""}`}
                   aria-pressed={sideBySide}
                   onClick={() => setSideBySide((value) => !value)}
                 >
@@ -677,7 +687,7 @@ export function BranchExplainView({
                 </button>
                 <button
                   type="button"
-                  className="rev-mini-btn"
+                  className={`rev-toggle-pill${hideUnchanged ? " is-active" : ""}`}
                   aria-pressed={hideUnchanged}
                   onClick={() => setHideUnchanged((value) => !value)}
                 >
@@ -686,7 +696,7 @@ export function BranchExplainView({
                 {activeStop && (
                   <button
                     type="button"
-                    className="rev-mini-btn"
+                    className={`rev-toggle-pill${focusStop ? " is-active" : ""}`}
                     aria-pressed={focusStop}
                     onClick={() => setFocusStop((value) => !value)}
                   >
@@ -754,7 +764,11 @@ export function BranchExplainView({
             </button>
           </div>
           <div className="rev-explain-side-body">
-            {tab === "story" ? story : filesPane}
+            {tab === "story" ? (
+              story
+            ) : (
+              <div className="rev-explain-files-scroll">{filesPane}</div>
+            )}
           </div>
         </aside>
       </div>

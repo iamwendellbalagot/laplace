@@ -1278,6 +1278,12 @@
   border-color: var(--cyan);
 }
 
+.rev-chip-btn.is-active {
+  border-color: color-mix(in srgb, var(--cyan) 55%, var(--border));
+  color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 10%, var(--surface));
+}
+
 .rev-command-footer {
   position: relative;
   display: flex;
@@ -3213,7 +3219,7 @@
 }
 
 .rev-ai-branch-picker select {
-  max-width: 200px;
+  max-width: 280px;
   padding: 3px 6px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -3707,11 +3713,6 @@
   gap: 6px;
 }
 
-.rev-explain-controls .rev-mini-btn[aria-pressed="true"] {
-  border-color: var(--cyan);
-  color: var(--cyan);
-}
-
 .rev-explain-editor {
   display: flex;
   flex: 1 1 0;
@@ -3768,10 +3769,52 @@
   flex-direction: column;
   gap: 14px;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
   padding: 14px 16px 18px;
   font-family: var(--explain-prose);
   color: var(--text);
+}
+
+.rev-explain-story {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.rev-explain-story-head {
+  flex: 0 1 auto;
+  max-height: 200px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.rev-explain-story-focus {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.rev-explain-story-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.rev-explain-story-head:empty,
+.rev-explain-story-focus:empty,
+.rev-explain-story-list:empty {
+  display: none;
+}
+
+.rev-explain-files-scroll {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .rev-explain-status {
@@ -3919,6 +3962,7 @@
 
 .rev-explain-nav {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;

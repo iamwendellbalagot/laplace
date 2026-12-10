@@ -61,9 +61,7 @@ import {
 import {
   computeCommitCompareRefs,
   filterReviewFiles,
-  formatInlineBlameLabel,
   formatRelativeAge,
-  lookupBlameForLine,
   refDiffStatusToGitChars,
   reviewFileBadge,
   reviewFileBadgeTone,
@@ -156,7 +154,9 @@ export function WorkspaceReviewScreen({
 }) {
   const [snapshot, setSnapshot] = useState<WorkspaceReviewSnapshot>();
   const [selectedCheckpointId, setSelectedCheckpointId] = useState<string>();
-  const [checkpointLabel, setCheckpointLabel] = useState("Manual checkpoint");
+  const [checkpointLabel, setCheckpointLabel] = useState("");
+  const [checkpointsOpen, setCheckpointsOpen] = useState(false);
+  const lastChangedPathsRef = useRef<string[]>([]);
   const [impactReport, setImpactReport] = useState<WorkspaceImpactReport>();
   const [walkthrough, setWalkthrough] = useState<WorkspaceWalkthrough>();
   const [commitsSnapshot, setCommitsSnapshot] =
@@ -320,8 +320,13 @@ export function WorkspaceReviewScreen({
           scopeMode === "last_review" && next.selectedCheckpointId
             ? next.changedSinceCheckpoint
             : next.changedFiles.map((file) => file.path);
+        const previousChanged = lastChangedPathsRef.current;
+        lastChangedPathsRef.current = changedList;
         setSelectedPaths((current) => {
           if (firstLoad) return changedList;
+          if (previousChanged.length === 0 && changedList.length > 0) {
+            return changedList;
+          }
           if (current.length === 0) return current;
           const stillPresent = current.filter((path) =>
             changedList.includes(path),
@@ -1229,6 +1234,7 @@ export function WorkspaceReviewScreen({
       setStatusMessage(
         `Saved manual checkpoint: ${checkpointLabel.trim() || "Manual checkpoint"}.`,
       );
+      setCheckpointLabel("");
     } catch (failure) {
       setError(errorText(failure, "Checkpoint could not be saved."));
     } finally {
@@ -1626,11 +1632,6 @@ export function WorkspaceReviewScreen({
       snapshot?.changedSinceCheckpoint.includes(selectedFile),
   );
 
-  const activeLineCommit = useMemo(
-    () => lookupBlameForLine(blame, cursorLine),
-    [blame, cursorLine],
-  );
-
   const activeLensHunk = useMemo(() => {
     const result = activeLensEntry?.result;
     if (!result || !activeHunk) return undefined;
@@ -1734,6 +1735,9 @@ export function WorkspaceReviewScreen({
           void loadCommits();
         }}
         onOpenQuality={onOpenQuality}
+        codeReviewActive={codeReviewOpen && !prSelected}
+        checkpointsOpen={checkpointsOpen}
+        onToggleCheckpoints={() => setCheckpointsOpen((open) => !open)}
       />
 
       {codeReviewOpen && !prSelected && (
@@ -1795,7 +1799,7 @@ export function WorkspaceReviewScreen({
         />
       )}
 
-      {!isArchiveMode && (
+      {!isArchiveMode && (checkpointsOpen || scopeMode === "last_review") && (
         <section
           className="rev-checkpoint-strip"
           aria-label="Workspace checkpoints"
@@ -1831,12 +1835,13 @@ export function WorkspaceReviewScreen({
           <input
             aria-label="Manual checkpoint label"
             className="rev-checkpoint-label"
+            placeholder="Label (optional)"
             maxLength={80}
             value={checkpointLabel}
             disabled={actionPending || loading}
             onChange={(event) => setCheckpointLabel(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && checkpointLabel.trim()) {
+              if (event.key === "Enter") {
                 event.preventDefault();
                 void handleSaveCheckpoint();
               }
@@ -1845,13 +1850,7 @@ export function WorkspaceReviewScreen({
           <button
             type="button"
             className="button button-primary anime-cta-chamfer rev-checkpoint-save"
-            disabled={
-              actionPending ||
-              loading ||
-              !checkpointLabel.trim() ||
-              dirtyCount > 0 ||
-              inlineDirty
-            }
+            disabled={actionPending || loading || dirtyCount > 0 || inlineDirty}
             title={
               dirtyCount > 0 || inlineDirty
                 ? "Save open editor and diff edits before checkpointing disk."
@@ -2005,24 +2004,25 @@ export function WorkspaceReviewScreen({
                   value={fileSearch}
                   onChange={(e) => setFileSearch(e.currentTarget.value)}
                 />
-                {!inWalkthroughMode && (
-                  <div
-                    className="rev-badge-filter-row"
-                    role="group"
-                    aria-label="Filter by change kind"
-                  >
-                    {(["all", "new", "mod", "del"] as const).map((kind) => (
-                      <button
-                        key={kind}
-                        type="button"
-                        className={`rev-filter-chip${badgeFilter === kind ? " is-active" : ""}`}
-                        onClick={() => setBadgeFilter(kind)}
-                      >
-                        {kind.toUpperCase()}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {!inWalkthroughMode &&
+                  (rawVisibleFiles.length > 2 || badgeFilter !== "all") && (
+                    <div
+                      className="rev-badge-filter-row"
+                      role="group"
+                      aria-label="Filter by change kind"
+                    >
+                      {(["all", "new", "mod", "del"] as const).map((kind) => (
+                        <button
+                          key={kind}
+                          type="button"
+                          className={`rev-filter-chip${badgeFilter === kind ? " is-active" : ""}`}
+                          onClick={() => setBadgeFilter(kind)}
+                        >
+                          {kind.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                  )}
               </div>
             )}
 
@@ -2263,28 +2263,6 @@ export function WorkspaceReviewScreen({
                   )}
                 </div>
               </div>
-
-              {showBlame && activeLineCommit && (
-                <div className="rev-blame-hud" role="status">
-                  <div className="rev-blame-hud-left">
-                    <code className="rev-sha-pill">
-                      {activeLineCommit.shortSha}
-                    </code>
-                    <span>
-                      {formatInlineBlameLabel(activeLineCommit)} (L{cursorLine})
-                    </span>
-                  </div>
-                  {!activeLineCommit.uncommitted && (
-                    <button
-                      type="button"
-                      className="rev-mini-btn"
-                      onClick={() => handleInspectBlameCommit(activeLineCommit)}
-                    >
-                      Inspect commit ↗
-                    </button>
-                  )}
-                </div>
-              )}
 
               {inWalkthroughMode && activeWalkthroughStep && walkthrough ? (
                 <div

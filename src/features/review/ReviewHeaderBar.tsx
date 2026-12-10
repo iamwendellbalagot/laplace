@@ -49,6 +49,9 @@ export function ReviewHeaderBar({
   onCopySummary,
   onRefresh,
   onOpenQuality,
+  codeReviewActive = false,
+  checkpointsOpen = false,
+  onToggleCheckpoints,
 }: {
   snapshot?: WorkspaceReviewSnapshot;
   branchControl?: ReactNode;
@@ -76,6 +79,9 @@ export function ReviewHeaderBar({
   onCopySummary: () => void;
   onRefresh: () => void;
   onOpenQuality: () => void;
+  codeReviewActive?: boolean;
+  checkpointsOpen?: boolean;
+  onToggleCheckpoints?: () => void;
 }) {
   const isBatchRunning = Boolean(batchLensProgress?.running);
   const isSingleRunning = lensEntry?.status === "running";
@@ -92,22 +98,26 @@ export function ReviewHeaderBar({
       : "Open full-page senior AI Review",
   );
   const isArchive = scopeMode === "history" && Boolean(compareRange);
-  const beaconTone = prSelected
-    ? "is-active"
-    : isArchive
-      ? "is-archive"
-      : fileCount > 0
-        ? "is-active"
-        : "is-standby";
+  const workingTabActive = !prSelected && !codeReviewActive;
+  const beaconTone =
+    prSelected || codeReviewActive
+      ? "is-active"
+      : isArchive
+        ? "is-archive"
+        : fileCount > 0
+          ? "is-active"
+          : "is-standby";
   const beaconLabel = prSelected
     ? "PR COMPOSER"
-    : isArchive
-      ? "ARCHIVE COMPARE"
-      : scopeMode === "last_review"
-        ? "CHECKPOINT DELTA"
-        : fileCount > 0
-          ? "WORKING TREE"
-          : "STANDBY";
+    : codeReviewActive
+      ? "AI REVIEW"
+      : isArchive
+        ? "ARCHIVE COMPARE"
+        : scopeMode === "last_review"
+          ? "CHECKPOINT DELTA"
+          : fileCount > 0
+            ? "WORKING TREE"
+            : "STANDBY";
 
   return (
     <header className="rev-command-bar" aria-label="Delta command header">
@@ -157,8 +167,8 @@ export function ReviewHeaderBar({
           <button
             type="button"
             role="tab"
-            aria-selected={!prSelected && scopeMode === "head"}
-            className={`rev-scope-tab${!prSelected && scopeMode === "head" ? " is-active" : ""}`}
+            aria-selected={workingTabActive && scopeMode === "head"}
+            className={`rev-scope-tab${workingTabActive && scopeMode === "head" ? " is-active" : ""}`}
             onClick={() => onSelectScope("head")}
             disabled={branchPending}
           >
@@ -174,8 +184,8 @@ export function ReviewHeaderBar({
             <button
               type="button"
               role="tab"
-              aria-selected={!prSelected && scopeMode === "last_review"}
-              className={`rev-scope-tab${!prSelected && scopeMode === "last_review" ? " is-active" : ""}`}
+              aria-selected={workingTabActive && scopeMode === "last_review"}
+              className={`rev-scope-tab${workingTabActive && scopeMode === "last_review" ? " is-active" : ""}`}
               title={
                 snapshot.checkpoints.find(
                   (checkpoint) =>
@@ -195,8 +205,8 @@ export function ReviewHeaderBar({
           <button
             type="button"
             role="tab"
-            aria-selected={!prSelected && scopeMode === "history"}
-            className={`rev-scope-tab${!prSelected && scopeMode === "history" ? " is-active" : ""}`}
+            aria-selected={workingTabActive && scopeMode === "history"}
+            className={`rev-scope-tab${workingTabActive && scopeMode === "history" ? " is-active" : ""}`}
             onClick={() => onSelectScope("history")}
             disabled={branchPending}
           >
@@ -206,12 +216,27 @@ export function ReviewHeaderBar({
           <button
             type="button"
             role="tab"
+            aria-selected={codeReviewActive}
+            className={`rev-scope-tab${codeReviewActive ? " is-active" : ""}`}
+            title={reviewButton.title}
+            onClick={onOpenCodeReview}
+            disabled={branchPending}
+          >
+            <span className="rev-scope-code">04</span>
+            {reviewButton.busy && (
+              <span className="rev-review-pulse" aria-hidden="true" />
+            )}
+            <span>AI Review</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={prSelected}
             className={`rev-scope-tab${prSelected ? " is-active" : ""}`}
             onClick={onSelectPR}
             disabled={branchPending}
           >
-            <span className="rev-scope-code">04</span>
+            <span className="rev-scope-code">05</span>
             <span>PR</span>
           </button>
         </div>
@@ -236,18 +261,6 @@ export function ReviewHeaderBar({
               {latestQualityStale ? "*" : ""} ↗
             </button>
           )}
-          <button
-            type="button"
-            className={`button button-primary anime-cta-chamfer rev-compact-btn${reviewButton.toneClass ? ` ${reviewButton.toneClass}` : ""}`}
-            disabled={actionPending || loading}
-            title={reviewButton.title}
-            onClick={onOpenCodeReview}
-          >
-            {reviewButton.busy && (
-              <span className="rev-review-pulse" aria-hidden="true" />
-            )}
-            {reviewButton.label}
-          </button>
           {lensRunning ? (
             <button
               type="button"
@@ -259,7 +272,7 @@ export function ReviewHeaderBar({
           ) : (
             <button
               type="button"
-              className="button button-primary anime-cta-chamfer rev-compact-btn"
+              className="button button-quiet rev-compact-btn is-cyan"
               disabled={fileCount === 0 || actionPending || loading}
               title={
                 isArchive
@@ -269,6 +282,20 @@ export function ReviewHeaderBar({
               onClick={onRunDiffLens}
             >
               Gen-Lens Scan ↗
+            </button>
+          )}
+          {!isArchive && onToggleCheckpoints && (
+            <button
+              type="button"
+              className={`rev-chip-btn${checkpointsOpen ? " is-active" : ""}`}
+              aria-pressed={checkpointsOpen}
+              title="Show or hide checkpoint recovery"
+              onClick={onToggleCheckpoints}
+            >
+              Checkpoints
+              {snapshot?.checkpoints?.length
+                ? ` ${snapshot.checkpoints.length}`
+                : ""}
             </button>
           )}
           <button

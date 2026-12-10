@@ -1,5 +1,17 @@
 # Status
 
+- Completed: Delta and AI Review layout cleanup (`src/features/review/`):
+  - AI Review is scope tab `04` in the Delta header (`ReviewHeaderBar.tsx`), and PR moves to `05`. Opening AI Review highlights its tab, so the header no longer shows Working Tree as active. The busy pulse moved onto the tab, and the separate AI Review button is gone.
+  - Gen-Lens Scan is a quiet cyan button, so Commit is the only solid primary action in Working Tree.
+  - Checkpoints: the recovery strip shows only after the `Checkpoints` chip is toggled on, or when a checkpoint is selected for compare. The manual label starts empty with an "Label (optional)" placeholder and clears after a save.
+  - The per-line blame strip above the diff is removed. The `GITLENS // LINE` card in the dock shows the same commit and its inspect action. The Blame toggle still shows inline blame.
+  - The ALL / NEW / MOD / DEL filter chips hide when there are two or fewer changed files.
+  - Files re-select automatically when the working tree goes from clean to changed, so Commit no longer starts at `0 / N` selected.
+  - Explain: the story column is split into a capped overview, a focus card with Prev/Next pinned beneath it, and a separately scrolling stop list. The counter reads `5 / 51` without the `+ end` suffix, the diff toggles use the `rev-toggle-pill` style, and the Files tab scrolls on its own.
+  - The AI Review branch picker is widened to 280px.
+  - **Verified:** `pnpm typecheck`; `npx vitest run src/features/review` (15 files, 91 tests), including the new `ReviewHeaderBar.test.tsx` for the AI Review tab.
+  - **Not done:** a visual check in Dark and Light themes. Collapsible side rails and merging the hunk bar into the file bar are deferred.
+
 - Completed: Rook harness overhaul, Laplace side (see `../rook/status.md`, "Harness overhaul"):
   - **Post-build review off by default (`src/features/shell/use-rook-event-stream.ts`, `src/features/review/post-build-interrogation.ts`, `src/features/rook/RookPanel.tsx`):** Auto-interrogate and Auto-fix 1× run only when the preference is explicitly `true`. Auto-fix 1× shows only when Auto-interrogate is on. Persisted explicit choices are unchanged.
   - **Fast | Verify chip (`src/features/rook/RookPanel.tsx`, `src/services/app-service.ts`, `src-tauri/src/rook_service.rs`):** Build-mode chip that sends the `execution/profile` RPC through the existing `rook_provider_request` allow-list. It reads the current profile when a session starts. Settling then requires passing checks in Verify.
