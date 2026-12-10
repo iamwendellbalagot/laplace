@@ -46,6 +46,7 @@ export function BranchExplainDiffEditor({
   target,
   themeId,
   fontSize,
+  fontFamily,
   sideBySide,
   hideUnchanged,
 }: {
@@ -55,6 +56,7 @@ export function BranchExplainDiffEditor({
   target: TargetRange | null;
   themeId: string;
   fontSize: number;
+  fontFamily: string;
   sideBySide: boolean;
   hideUnchanged: boolean;
 }) {
@@ -73,6 +75,12 @@ export function BranchExplainDiffEditor({
     registerLaplaceMonacoThemes(monaco);
     monaco.editor.setTheme(monacoThemeName(themeId));
   }, [themeId]);
+
+  useEffect(() => {
+    const monaco = monacoRef.current;
+    if (!monaco) return;
+    void document.fonts.ready.then(() => monaco.editor.remeasureFonts());
+  }, [fontFamily]);
 
   function focusTarget() {
     const modifiedEditor = diffRef.current?.getModifiedEditor();
@@ -154,7 +162,7 @@ export function BranchExplainDiffEditor({
         hideUnchangedRegions: { enabled: hideUnchanged },
         minimap: { enabled: false },
         fontSize,
-        fontFamily: '"JetBrains Mono", monospace',
+        fontFamily,
         scrollBeyondLastLine: false,
         wordWrap: "off",
       }}

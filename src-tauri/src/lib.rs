@@ -262,6 +262,12 @@ pub struct ReviewModelPreference {
 #[serde(rename_all = "camelCase")]
 pub struct UiPreferences {
     pub theme: ThemePreference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_icon_style: Option<String>,
     pub density: DensityPreference,
     pub editor_font_size: u8,
     pub navigation_collapsed: bool,
@@ -294,6 +300,9 @@ impl Default for UiPreferences {
     fn default() -> Self {
         Self {
             theme: ThemePreference::Dark,
+            theme_id: None,
+            font_id: None,
+            file_icon_style: None,
             density: DensityPreference::Comfortable,
             editor_font_size: 12,
             navigation_collapsed: false,
@@ -574,6 +583,26 @@ fn validate_preferences(preferences: &UiPreferences) -> bool {
                 && model.provider.len() <= 128
                 && !model.id.trim().is_empty()
                 && model.id.len() <= 128
+        })
+        && preferences.theme_id.as_ref().is_none_or(|id| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+        && preferences.font_id.as_ref().is_none_or(|id| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+        && preferences.file_icon_style.as_ref().is_none_or(|style| {
+            matches!(
+                style.as_str(),
+                "mono" | "minimal" | "color" | "pixel" | "badge"
+            )
         })
 }
 
@@ -1992,6 +2021,7 @@ mod rook_start_tests {
             RookMode::Ask,
             false,
             false,
+            false,
             "rook-test-op",
         )
         .unwrap_err();
@@ -2408,6 +2438,41 @@ mod tests {
         assert!(!validate_preferences(&invalid_drawer_height));
         assert!(validate_preferences(&valid_workspace_panels));
         assert!(validate_preferences(&UiPreferences::default()));
+    }
+
+    #[test]
+    fn preferences_validate_theme_ids() {
+        let with_theme = |id: &str| UiPreferences {
+            theme_id: Some(id.to_string()),
+            ..UiPreferences::default()
+        };
+        assert!(validate_preferences(&with_theme("catppuccin-mocha")));
+        assert!(!validate_preferences(&with_theme("")));
+        assert!(!validate_preferences(&with_theme("Dracula")));
+        assert!(!validate_preferences(&with_theme(&"a".repeat(65))));
+    }
+
+    #[test]
+    fn preferences_validate_font_ids() {
+        let with_font = |id: &str| UiPreferences {
+            font_id: Some(id.to_string()),
+            ..UiPreferences::default()
+        };
+        assert!(validate_preferences(&with_font("fira-code")));
+        assert!(validate_preferences(&UiPreferences::default()));
+        assert!(!validate_preferences(&with_font("")));
+        assert!(!validate_preferences(&with_font("Fira Code")));
+        assert!(!validate_preferences(&with_font(&"a".repeat(65))));
+    }
+
+    #[test]
+    fn preferences_validate_file_icon_style() {
+        let with_style = |style: &str| UiPreferences {
+            file_icon_style: Some(style.to_string()),
+            ..UiPreferences::default()
+        };
+        assert!(validate_preferences(&with_style("pixel")));
+        assert!(!validate_preferences(&with_style("emoji")));
     }
 
     #[test]

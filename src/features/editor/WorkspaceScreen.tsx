@@ -35,6 +35,8 @@ import { GitPanel } from "../git/GitPanel";
 import { RookPanel } from "../rook/RookPanel";
 import { RunPanel } from "../runs/RunPanel";
 import { TerminalPanel } from "../terminal/TerminalPanel";
+import { resolveTheme } from "../themes/registry";
+import { resolveFont } from "../fonts/registry";
 import {
   VerifyDrawerPanel,
   summarizeVerification,
@@ -54,6 +56,7 @@ import type {
   EditorSelection,
 } from "./EditorContextInspector";
 import { FileTreeExplorer } from "./FileTreeExplorer";
+import { resolveFileIconStyle } from "./file-icons";
 import { parseUnifiedDiffHunksForFile } from "./git-gutter";
 import { InlineCommandBar } from "./InlineCommandBar";
 import {
@@ -250,7 +253,8 @@ function WorkspaceTools({
   tab,
   collapsed,
   resizing,
-  theme,
+  themeId,
+  fontFamily,
   onTabChange,
   onToggleCollapse,
   workspaceTrusted,
@@ -278,7 +282,8 @@ function WorkspaceTools({
   tab: BottomDrawerTab;
   collapsed: boolean;
   resizing: boolean;
-  theme: "dark" | "light";
+  themeId: string;
+  fontFamily: string;
   onTabChange: (next: BottomDrawerTab) => void;
   onToggleCollapse: () => void;
   workspaceTrusted: boolean;
@@ -435,7 +440,8 @@ function WorkspaceTools({
             projectPath={activeProject.path}
             browserPreview={browserPreview}
             trusted={workspaceTrusted}
-            theme={theme}
+            themeId={themeId}
+            fontFamily={fontFamily}
             onTrust={onTrustWorkspace}
             onUntrust={onUntrustWorkspace}
           />
@@ -889,6 +895,8 @@ export function WorkspaceScreen({
 
   const explorerCollapsed = Boolean(preferences.explorerCollapsed);
   const bottomDrawerCollapsed = Boolean(preferences.bottomDrawerCollapsed);
+  const themeId = resolveTheme(preferences).id;
+  const fontFamily = resolveFont(preferences.fontId).cssFamily;
   const resolvedInspectorWidth =
     preferences.inspectorWidth ?? defaultInspectorWidth();
   const resolvedExplorerWidth = preferences.explorerWidth ?? 238;
@@ -1444,8 +1452,9 @@ export function WorkspaceScreen({
               <CodeEditor
                 path={groupActiveDoc.path}
                 value={groupActiveDoc.content}
-                theme={preferences.theme}
+                themeId={themeId}
                 fontSize={preferences.editorFontSize}
+                fontFamily={fontFamily}
                 projectId={activeProject?.id}
                 service={service}
                 syncVersion={workspaceSyncVersion}
@@ -1598,6 +1607,9 @@ export function WorkspaceScreen({
                   rookTouchedPaths={rookTouchedPaths}
                   rookBuildRunning={Boolean(rookRunId && rookMode === "build")}
                   filterFocusNonce={searchFocusNonce}
+                  fileIconStyle={resolveFileIconStyle(
+                    preferences.fileIconStyle,
+                  )}
                   onOpenProjectFile={onOpenProjectFile}
                   onOpenProject={() => onOpenProject()}
                   onEntryRenamed={(from, to) => onEntryRenamed?.(from, to)}
@@ -1799,8 +1811,9 @@ export function WorkspaceScreen({
         {inlinePatch ? (
           <InlinePatchOverlay
             patch={inlinePatch}
-            theme={preferences.theme}
+            themeId={themeId}
             fontSize={preferences.editorFontSize}
+            fontFamily={fontFamily}
             saving={inlinePatchSaving}
             error={inlinePatchError}
             onAcceptAndSave={onAcceptInlinePatch}
@@ -2014,7 +2027,8 @@ export function WorkspaceScreen({
               tab={bottomDrawerTab}
               collapsed={bottomDrawerCollapsed}
               resizing={isResizingDrawer}
-              theme={preferences.theme}
+              themeId={themeId}
+              fontFamily={fontFamily}
               onTabChange={setBottomDrawerTab}
               onToggleCollapse={() =>
                 void onPreferencesChange({

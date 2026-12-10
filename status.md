@@ -1,5 +1,19 @@
 # Status
 
+- Completed: MCP servers connect, sign in, and edit from Rook (`src-tauri/src/capabilities.rs`, `src-tauri/src/rook_service.rs`, `src/features/tools/ToolsScreen.tsx`, `src/features/tools/McpBusPanel.tsx`, `src/services/contracts.ts`; Rook commit `a41c701`):
+  - Enabled servers start with the Rook session. Project servers start only when Laplace passes `--project-trusted`. `mcp/status`, `mcp/action`, and `mcp/update` also send workspace trust.
+  - Sign-in: `login` returns the browser URL, Laplace opens it through `open_rook_auth_url`, then `complete` waits for the redirect. Tokens are saved in `~/.pi/agent/mcp-auth.json`; Sign out clears them.
+  - Editing a server while a Rook session is live works, and the Tools screen reloads runtime state after each change.
+  - **Verified:** `npx tsc --noEmit`; `npx vitest run src/features/tools`; `cargo test --locked --lib mcp_action_result` and `missing_rook_executable`; `pnpm stage:rook -- --local-rook ../rook`; a stdio smoke test against the staged runtime (global and project servers, with and without trust). `app-service.test.ts` has one failure (`read_git_file_diff_pair`) that predates this change.
+  - **Not done:** a browser sign-in against Atlassian in the native app. Restart `tauri dev` to load the rebuilt runtime.
+- Completed: Whole-app font picker (`src/features/fonts/`, Settings > Appearance > Font):
+  - Bundled monospace fonts: JetBrains Mono (default), Fira Code, IBM Plex Mono, Geist Mono, Source Code Pro, Cascadia Mono, Roboto Mono, Inconsolata. SF Mono is the system option.
+  - Saved as `fontId` (`UiPreferences` in `contracts.ts`, `font_id` in `lib.rs`, validated like `theme_id`). Unknown ids fall back to JetBrains Mono.
+  - `--sans` and `--mono` are set on `.app-shell`, so the UI follows the choice. Monaco (`CodeEditor`, `ReviewDiffEditor`, `BranchExplainDiffEditor`) and xterm (`TerminalPanel`) take the same font and remeasure or refit on change.
+  - **Verified:** `npx tsc --noEmit`; `npx vitest run src/features/fonts src/services/contracts.test.ts src/features/themes/themes.test.ts src/features/review/ReviewHeaderBar.test.tsx`; `cargo test --locked --lib preferences` (6 tests).
+  - **Not done:** visual check in Dark and Light themes; the change is not committed because it shares files with staged theme work.
+- Completed: History tab opens on Log by default. `enterCommitCompare` now uses a functional `setViewMode` update, so it no longer overwrites Log with Files after the diff loads. Story and Role still switch to Files for commits opened elsewhere.
+
 - Completed: Delta header cleanup (`src/features/review/ReviewHeaderBar.tsx`, `review.css`):
   - One 30px control row: brand (`⌖ Delta`, branch, `+/-` delta), scope tabs `01`–`05`, and actions share one height. Rules are scoped under `.rev-command-bar` so the global `.button` min-height does not win.
   - Removed from the header: the `REV-01` kicker, status badge, `HEAD` sha, file count, `VERIFY` chip, and `QL` button. Verify and Quality stay in the inspector dock.
@@ -18,6 +32,79 @@
   - The AI Review branch picker is widened to 280px.
   - **Verified:** `pnpm typecheck`; `npx vitest run src/features/review` (15 files, 91 tests), including the new `ReviewHeaderBar.test.tsx` for the AI Review tab.
   - **Not done:** a visual check in Dark and Light themes. Collapsible side rails and merging the hunk bar into the file bar are deferred.
+
+- Completed: Branch Compare Explain is a reading view (AI Review, `src/features/review/`):
+  - Layout: a steady read-only diff on the left with a file bar and Side-by-side / Hide unchanged toggles. A reading column on the right has **Story** and **Files** tabs. Story shows the overview, one focused stop card with title, explanation, and optional "What changed", then Previous/Next and the full stop list. `j` / `k` step through stops from outside the editor.
+  - Stops hold the explanation's title, prose, and line range. Rook writes plain prose (`title`, `explanation`, `beforeAfter`) instead of form fields. Import-only and comment-only changes are not stops, but their files stay in Files.
+  - "Ask Rook about this ↗" hands a stop's explanation to the Rook dock as a follow-up (`buildAskAboutStopPrompt`).
+  - Speed: batches run in parallel, three at a time, each in its own rook-agent process, as X-Ray does. Blocks show as their batch returns. Requests stay under 60,000 bytes, with at most 6 requests. Each block sends at most 40 lines of current code, and explanations are capped at 1–2 short sentences. Stop cancels every in-flight request.
+  - A failed part no longer discards the others. The status line reports how many parts failed.
+  - Live progress: the status line shows reading progress while changed files load, then "N of M parts done" with an elapsed clock. A parts list shows each part's files and state: queued, starting, waiting for the model, writing (with characters received), done (with stop count), or error. `rook-single-shot.ts` reports waiting and streaming progress.
+  - Smaller prompts: each block sends its changed lines with three lines of context and collapses the rest. Follow-up parts send a file count instead of the full file list.
+  - Reliability: a batch holds at most 18 blocks, so replies stay short enough for the model to finish its JSON. A reply cut off mid-JSON keeps every complete block instead of failing the whole part. "Retry failed parts ↗" re-sends only the failed parts and keeps the rest.
+  - Cleaner stops: Python decorators attach to the `def` or `class` below them. Python `from … import` and `#` comments no longer become stops, and comments added inside real code don't either. Every block of a test file folds into one "Test changes" stop.
+  - Stops on unchanged code: `computeDiffHunks` now uses Myers' diff instead of an LCS table with a 240K-cell giant-hunk fallback. Scattered edits in long files stay separate hunks, so untouched functions between two edits no longer become stops. Edit distances over 2,000 lines still fall back to one replace-everything hunk. Removal-only hunks attach to the line before the deletion, the same as mixed hunks, so a removed line no longer labels the next function.
+  - Request cap: `MAX_BATCHES` raised from 6 to 10 (up to 180 blocks per run, three requests in parallel).
+  - **Verified:** `pnpm typecheck`; `src/features/review` (13 files, 76 tests), including a fuzz check that applying hunks rebuilds the modified file, the long-file hunk split, and removal attribution, plus cross-file stepping, the import-only filter, the Ask Rook prompt, the concurrency limit, changed-line collapsing, and the follow-up prompt.
+  - **Not done:** a visual check in Dark and Light themes, and a live run on a real branch.
+  - Story has a start and an end: "Where it starts" is the overview, and "How it ends" is a final step after the last stop (reached with Next or `j`). Each block's prompt asks for consecutive stops that pick up from the one before. A branch that needs several requests gets one extra "weaving" request after the parts finish. It reads every stop's title and explanation, then writes the start, chapters, and end across the whole branch. If that request fails, the end is left blank rather than guessed from one part.
+  - Focused diff: the diff shows only the selected stop's hunks, and the view starts at the stop's first changed line after Monaco finishes computing the diff. The rest of the file shows as matching text, so it has no highlights. "Only this stop" turns focus off to show the whole file. `targeted-diff.ts` builds the narrowed base text, and `BranchExplainDiffEditor.tsx` is a read-only editor for Explain (`ReviewDiffEditor.tsx` has staged user changes, so it stays untouched). Known limit: in side-by-side view, the left column shows the new text outside the stop.
+  - Story font: JetBrains Mono across the reading column (`--explain-prose` in `review.css`).
+  - Focus fix: a new file used to turn the whole file green, because one hunk covered every line. `targeted-diff.ts` now rebuilds the base text only between the stop's own lines, so highlights stay on the stop, and the view starts at the stop's first changed line. A replacement that crosses a stop boundary still widens to the whole replacement, so a few lines beside the stop can be highlighted in that case.
+  - **Verified:** `pnpm typecheck`; `src/features/review` (14 files, 86 tests), including the targeted-diff cases (single hunk, two hunks, removal attribution, no-change fallback), the start/end parsing, the wrap-up prompt's byte limit on a 200-file branch, and the stop-to-ending stepping in the UI.
+  - **Not done:** a visual check of the centered diff and the mono story in Dark and Light themes, and a live run on a real branch.
+
+- Completed: Context size survives session restores (see `../rook/status.md`, "Context usage after restore"):
+  - `StartRook` responses carry `contextUsage` from `session/load` (`src-tauri/src/rook_service.rs`, `src/services/contracts.ts`). `ensureRookSession` sets the CTX gauge from it (`src/App.tsx`), so a resumed session shows its size right away.
+  - Opening a saved chat sets the gauge from the `session/load` reply (`loadRookSession`, `src/App.tsx`). Starting a new chat clears it.
+  - Startup and live replies only, no `context_usage` event: Rook must not send an update before a session reply, because `rook_rpc` reads replies line by line. A project failed to open with "Rook rejected the session request." until this was fixed.
+  - `contextUsage.percent` accepts `null`, since Rook reports it when the token count is unknown (`src/state/rook-store.ts`, `src/features/shell/use-rook-event-stream.ts`).
+  - **Verified:** `pnpm typecheck`; `cargo test --lib rook_service` (5 passed); `cargo fmt`. Rook restaged.
+  - **Not done:** a live check of CTX after resuming a long session.
+
+- Completed: Rook sessions survive project switches (`src/state/rook-store.ts`, `src/features/shell/use-rook-event-stream.ts`, `src/App.tsx`):
+  - Switching windows parks the outgoing project's Rook chat state and keeps its `rook-agent` process running. Switching back restores the chat and replays any events that arrived while it was parked.
+  - A Rook session stops only when its project window closes (`finalizeCloseWindow`), including background windows closed from the switcher.
+  - Events for a parked session are buffered and replayed in order. Events for sessions no open project owns are dropped.
+  - Limitation: permission and auth prompts for a background session are not shown until its project is active again. Rook auto-denies a permission after 120 s.
+  - **Verified:** `pnpm typecheck`; vitest `src/state` (incl. new `rook-store.test.ts`), `src/features/rook`, `src/features/shell`, `post-build-interrogation.test.ts`, `code-review-runner.test.ts` (52 passed).
+  - **Not done:** native-app check of switching between two projects with active Build runs.
+
+- Completed: One-off Rook features run single-shot (see `../rook/status.md`, "Ephemeral Ask trimming"):
+  - X-Ray, Diff Lens, inline edit (`InlineCommandBar`), and the skill drafter start ephemeral asks with `singleShot: true` (`src/features/editor/xray-runner.ts`, `src/features/review/diff-lens-runner.ts`, `src/features/editor/InlineCommandBar.tsx`, `src/features/tools/skill-drafter.ts`). Each prompt carries its full context, so these sessions run with no tools and one provider request.
+  - `startRookAsk` accepts `singleShot` (`src/services/app-service.ts`). `start_rook_ask` validates it for ephemeral Ask only and forwards it as `singleShot` on `initialize` (`src-tauri/src/rook_service.rs`).
+  - Code review, security review, and PR drafting keep tools. Their tool set is narrowed in Rook.
+  - **Verified:** `pnpm typecheck`; vitest on `src/features/editor`, `src/features/review/diff-lens.test.ts`, `src/features/tools`, and `src/services/app-service.test.ts` (90 passed, 1 pre-existing `useMergeBase` failure); `cargo test --lib rook_service` (5 passed); `cargo fmt --check`. Restaged Rook.
+
+- Completed: Running Rook tool rows show live state (`src/features/rook/rook-panel-helpers.tsx`):
+  - A running tool shows `running` (docked) or `Running` (expanded), with elapsed time that ticks every second. `startedAt` is set on `tool_started` in `use-rook-event-stream.ts`.
+  - Expanded running rows show a pulsing `Running · <elapsed> — output appears when it finishes` note below the command, instead of an empty box.
+  - `.rook-tool-code` wraps long commands (`pre-wrap`), so the horizontal scrollbar no longer covers the command.
+  - **Verified:** `pnpm typecheck`; vitest `src/features/rook` and `src/features/shell` (32 passed), including the new `rook-panel-helpers.test.tsx`.
+  - **Not done:** native-app visual check; live stdout streaming (needs `../rook` changes, `agent-loop.ts` only emits output on finish).
+
+- Completed: Rook execution-profile chip relabeled (`src/features/rook/RookPanel.tsx`):
+  - The chip showed the current state ("Fast" or "Verify"), so a pressed chip read as the wrong option. It now reads "Verify checks" like "Plan first" and "Auto-approve", and the pressed style shows whether checks gate the run. The title explains both states.
+  - **Verified:** `pnpm typecheck`; vitest `src/features/rook` (18 passed). No test covers the chip itself, and it was not checked in the native app.
+
+- Completed: Selectable file-tree icon styles (`src/features/editor/file-icons.tsx`):
+  - **Styles:** `mono` (default, 14px line glyphs), `minimal` (previous ▸/▾ and · glyphs), `color` (mono glyphs tinted per type from theme tokens), `pixel` (same glyphs, heavy square strokes with crisp edges), `badge` (3-character extension pills).
+  - **Classifier:** `classifyFileIcon` handles directories, symlinks, `*.test.*`/`*.spec.*`, lock files, dotfiles and Dockerfile/Makefile/justfile, then extensions.
+  - **Where:** `FileTreeExplorer` tree rows and filter rows. Editor tabs and `FileFinderModal` are unchanged.
+  - **Persistence:** `preferences.fileIconStyle` (`src/services/contracts.ts`, `src-tauri/src/lib.rs`, validated against the five ids). Missing or unknown values fall back to `mono`.
+  - **Settings:** "File icons" dropdown under Appearance, with a live sample row in the preview.
+  - **Theme tokens:** `--magenta` and `--blue` added to `adapters/css-vars.ts` for the color style.
+  - **Verified:** `pnpm typecheck`; vitest `file-icons`, `themes`, `editor-phase2`, `contracts` (23 passed); `cargo fmt --check`; `cargo test --locked --lib preferences` (5 passed); `rust_wire_types_match_shared_typescript_fixtures` (passed).
+  - **Not done:** visual check in the native app (glyph sizing and the pixel look are unverified); editor tabs and finder icons are out of scope.
+
+- Completed: Modular theme presets for the UI, code editor, diff views, and terminal (`src/features/themes/`):
+  - **Catalog (`src/features/themes/presets/*.ts`):** 37 themes from the It's FOSS "19 VS Code themes" list, including variants (Ayu ×3, Catppuccin ×4, GitHub ×4, Noctis ×2, NightFox ×3, Winter is Coming ×3 incl. no-italics, Night Owl/Light Owl, Horizon ×2, Bluloco ×2, SynthWave '84 with glow) plus the two Laplace themes.
+  - **Adapters:** `adapters/css-vars.ts` maps each palette onto the `.app-shell` tokens; `adapters/monaco.ts` builds Monaco theme data; `adapters/terminal.ts` builds xterm colors. Derived shades use `color.ts` `mix`.
+  - **Selection:** Settings → Appearance → `Change theme` opens `ThemeDialog` (`src/features/themes/ThemeDialog.tsx`), a native `anime-modal` with a family-grouped dropdown, a live preview, and Cancel / Apply. The `Use light/dark theme` palette command still sets polarity.
+  - **Persistence:** `preferences.themeId` (`src/services/contracts.ts`, `src-tauri/src/lib.rs`, validated `[a-z0-9-]{1,64}`). `theme` stays the polarity fallback, so older preference files and the IPC fixture are unchanged.
+  - **Monaco:** theme names are now `laplace-theme-<id>`. `monacoThemeFor` and `LAPLACE_MONACO_*` are removed.
+  - **Verified:** `pnpm typecheck`; `vitest run src/features/themes src/features/editor/editor-phase2.test.ts src/services/contracts.test.ts` (17 passed, includes `ThemeDialog.test.tsx`); `cargo fmt --check`; `cargo test --locked --lib preferences` (4 passed).
+  - **Not done:** visual check in the native app. Palette hex values were written from upstream theme memory, not copied from marketplace files, so expect small color drift. No runtime theme registration API, no palette-command entry per theme.
 
 - Completed: Rook harness overhaul, Laplace side (see `../rook/status.md`, "Harness overhaul"):
   - **Post-build review off by default (`src/features/shell/use-rook-event-stream.ts`, `src/features/review/post-build-interrogation.ts`, `src/features/rook/RookPanel.tsx`):** Auto-interrogate and Auto-fix 1× run only when the preference is explicitly `true`. Auto-fix 1× shows only when Auto-interrogate is on. Persisted explicit choices are unchanged.

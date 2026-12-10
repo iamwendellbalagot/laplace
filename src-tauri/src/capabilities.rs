@@ -863,7 +863,7 @@ fn compute_project_capability_digests(root: &Path) -> (String, String, String) {
     (skills_digest, mcp_digest, providers_digest)
 }
 
-async fn check_workspace_trust(
+pub(crate) async fn check_workspace_trust(
     pool: &SqlitePool,
     trusted: &TrustedWorkspaces,
     root: &Path,
@@ -1026,6 +1026,15 @@ pub(crate) struct McpActionRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct McpActionResult {
     pub(crate) notices: Vec<McpRuntimeNotice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) authorization_url: Option<String>,
+}
+
+fn parse_mcp_action_result(value: &serde_json::Value) -> McpActionResult {
+    McpActionResult {
+        notices: serde_json::from_value(value["notices"].clone()).unwrap_or_default(),
+        authorization_url: value["authorizationUrl"].as_str().map(str::to_owned),
+    }
 }
 
 fn is_valid_mcp_server_name(name: &str) -> bool {
@@ -1046,6 +1055,9 @@ fn parse_mcp_runtime_status(value: &serde_json::Value) -> McpRuntimeStatus {
 
 #[tauri::command]
 pub(crate) async fn get_mcp_runtime_status(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DomainDatabase>,
+    trusted: tauri::State<'_, TrustedWorkspaces>,
     processes: tauri::State<'_, RookProcesses>,
     request: GitRequest,
 ) -> Result<McpRuntimeStatus, IpcError> {
@@ -1064,11 +1076,13 @@ pub(crate) async fn get_mcp_runtime_status(
             &request.operation_id,
         )
     })?;
+    let pool = open_domain_database(&app, &db).await?;
+    let project_trusted = check_workspace_trust(&pool, &trusted, &root).await;
     let status = send_rook_workspace_rpc(
         &processes,
         &root,
         "mcp/status",
-        serde_json::json!({}),
+        serde_json::json!({ "projectTrusted": project_trusted }),
         &request.operation_id,
         RPC_TIMEOUT,
     )
@@ -1081,12 +1095,18 @@ pub(crate) async fn get_mcp_runtime_status(
 
 #[tauri::command]
 pub(crate) async fn run_mcp_server_action(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DomainDatabase>,
+    trusted: tauri::State<'_, TrustedWorkspaces>,
     processes: tauri::State<'_, RookProcesses>,
     request: McpActionRequest,
 ) -> Result<McpActionResult, IpcError> {
     if request.schema_version != IPC_SCHEMA_VERSION
         || !validate_operation_id(&request.operation_id)
-        || !matches!(request.action.as_str(), "login" | "logout" | "reconnect")
+        || !matches!(
+            request.action.as_str(),
+            "login" | "logout" | "reconnect" | "complete"
+        )
         || !is_valid_mcp_server_name(&request.server_name)
     {
         return Err(terminal_error(
@@ -1102,11 +1122,17 @@ pub(crate) async fn run_mcp_server_action(
             &request.operation_id,
         )
     })?;
+    let pool = open_domain_database(&app, &db).await?;
+    let project_trusted = check_workspace_trust(&pool, &trusted, &root).await;
     let result = send_rook_workspace_rpc(
         &processes,
         &root,
         "mcp/action",
-        serde_json::json!({ "action": request.action, "name": request.server_name }),
+        serde_json::json!({
+            "action": request.action,
+            "name": request.server_name,
+            "projectTrusted": project_trusted,
+        }),
         &request.operation_id,
         MCP_ACTION_TIMEOUT,
     )
@@ -1118,9 +1144,7 @@ pub(crate) async fn run_mcp_server_action(
             &request.operation_id,
         ));
     };
-    Ok(McpActionResult {
-        notices: serde_json::from_value(value["notices"].clone()).unwrap_or_default(),
-    })
+    Ok(parse_mcp_action_result(&value))
 }
 
 fn build_disk_snapshot(root: &Path, project_trusted: bool) -> CapabilitiesSnapshot {
@@ -2202,6 +2226,25 @@ pub(crate) async fn import_external_skill(
 #[cfg(test)]
 mod capabilities_tests {
     use super::*;
+
+    #[test]
+    fn mcp_action_result_carries_the_sign_in_url_when_one_is_needed() {
+        let redirect = serde_json::json!({
+            "notices": [{ "level": "info", "message": "Finish signing in." }],
+            "authorizationUrl": "https://auth.example.com/authorize?x=1",
+        });
+        let parsed = parse_mcp_action_result(&redirect);
+        assert_eq!(
+            parsed.authorization_url.as_deref(),
+            Some("https://auth.example.com/authorize?x=1")
+        );
+        assert_eq!(parsed.notices.len(), 1);
+
+        let done = parse_mcp_action_result(&serde_json::json!({ "notices": [] }));
+        assert_eq!(done.authorization_url, None);
+        let serialized = serde_json::to_value(&done).unwrap();
+        assert!(serialized.get("authorizationUrl").is_none());
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("laplace-{tag}-{}", crypto_operation_id()));

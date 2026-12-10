@@ -3,6 +3,9 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import type { AppService } from "../../services/app-service";
 import type { TerminalEvent } from "../../services/contracts";
+import { terminalColorsFor } from "../themes/adapters/terminal";
+import { getTheme } from "../themes/registry";
+import { resolveFont } from "../fonts/registry";
 
 interface Props {
   service: AppService;
@@ -10,59 +13,10 @@ interface Props {
   projectPath?: string;
   browserPreview: boolean;
   trusted: boolean;
-  theme?: "dark" | "light";
+  themeId?: string;
+  fontFamily?: string;
   onTrust: () => Promise<void>;
   onUntrust?: () => Promise<void>;
-}
-
-function terminalColors(theme: "dark" | "light") {
-  return theme === "light"
-    ? {
-        background: "#f6f8fa",
-        foreground: "#0f172a",
-        cursor: "#15803d",
-        cursorAccent: "#f6f8fa",
-        selectionBackground: "#15803d29",
-        black: "#0f172a",
-        red: "#be123c",
-        green: "#15803d",
-        yellow: "#b45309",
-        blue: "#1d4ed8",
-        magenta: "#7e22ce",
-        cyan: "#0e7490",
-        white: "#e2e8f0",
-        brightBlack: "#5a6675",
-        brightRed: "#e11d48",
-        brightGreen: "#16a34a",
-        brightYellow: "#d97706",
-        brightBlue: "#2563eb",
-        brightMagenta: "#9333ea",
-        brightCyan: "#0891b2",
-        brightWhite: "#ffffff",
-      }
-    : {
-        background: "#0b0e12",
-        foreground: "#e6edf3",
-        cursor: "#4ade80",
-        cursorAccent: "#0b0e12",
-        selectionBackground: "#4ade8036",
-        black: "#141921",
-        red: "#f87171",
-        green: "#4ade80",
-        yellow: "#f0b44c",
-        blue: "#60a5fa",
-        magenta: "#c084fc",
-        cyan: "#56d4dd",
-        white: "#b6c2cf",
-        brightBlack: "#556170",
-        brightRed: "#fca5a5",
-        brightGreen: "#86efac",
-        brightYellow: "#fcd34d",
-        brightBlue: "#93c5fd",
-        brightMagenta: "#d8b4fe",
-        brightCyan: "#67e8f9",
-        brightWhite: "#e6edf3",
-      };
 }
 
 export function TerminalPanel({
@@ -71,14 +25,18 @@ export function TerminalPanel({
   projectPath,
   browserPreview,
   trusted,
-  theme = "dark",
+  themeId = "laplace-dark",
+  fontFamily = resolveFont().cssFamily,
   onTrust,
   onUntrust,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
-  const themeRef = useRef(theme);
-  themeRef.current = theme;
+  const themeRef = useRef(themeId);
+  themeRef.current = themeId;
+  const fontFamilyRef = useRef(fontFamily);
+  fontFamilyRef.current = fontFamily;
+  const refitRef = useRef<(() => void) | null>(null);
   const [error, setError] = useState<string>();
   const [restartNonce, setRestartNonce] = useState(0);
   const [trusting, setTrusting] = useState(false);
@@ -87,9 +45,16 @@ export function TerminalPanel({
 
   useEffect(() => {
     if (terminalRef.current) {
-      terminalRef.current.options.theme = terminalColors(theme);
+      terminalRef.current.options.theme = terminalColorsFor(getTheme(themeId));
     }
-  }, [theme]);
+  }, [themeId]);
+
+  useEffect(() => {
+    const terminal = terminalRef.current;
+    if (!terminal) return;
+    terminal.options.fontFamily = fontFamily;
+    void document.fonts.ready.then(() => refitRef.current?.());
+  }, [fontFamily]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -97,9 +62,9 @@ export function TerminalPanel({
     const id = crypto.randomUUID().replaceAll("-", "");
     const terminal = new Terminal({
       convertEol: false,
-      fontFamily: '"JetBrains Mono", monospace',
+      fontFamily: fontFamilyRef.current,
       fontSize: 12,
-      theme: terminalColors(themeRef.current),
+      theme: terminalColorsFor(getTheme(themeRef.current)),
     });
     terminalRef.current = terminal;
     const fit = new FitAddon();
@@ -119,6 +84,12 @@ export function TerminalPanel({
       }
     });
     resize.observe(host);
+    refitRef.current = () => {
+      if (host.clientWidth > 0 && host.clientHeight > 0) {
+        fit.fit();
+        sendResize();
+      }
+    };
     void service
       .listenTerminal((event: TerminalEvent) => {
         if (event.sessionId !== id || event.workspaceId !== workspaceId) return;
@@ -156,6 +127,7 @@ export function TerminalPanel({
     return () => {
       stopped = true;
       resize.disconnect();
+      refitRef.current = null;
       unlisten?.();
       terminalRef.current = null;
       void service.stopTerminal(id, workspaceId).catch(() => undefined);

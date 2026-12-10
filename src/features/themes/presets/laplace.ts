@@ -1,0 +1,48 @@
+import type { ThemeDefinition } from "../types";
+
+export const laplaceThemes: ThemeDefinition[] = [
+  {
+    id: "laplace-dark",
+    name: "Laplace Obsidian",
+    family: "Laplace",
+    polarity: "dark",
+    palette: {
+      background: "#0b0e12",
+      surface: "#141921",
+      foreground: "#e6edf3",
+      muted: "#7d8998",
+      border: "#2a3442",
+      accent: "#4ade80",
+      red: "#f87171",
+      orange: "#f0b44c",
+      yellow: "#f0b44c",
+      green: "#4ade80",
+      cyan: "#56d4dd",
+      blue: "#60a5fa",
+      magenta: "#c084fc",
+      keyword: "#56d4dd",
+    },
+  },
+  {
+    id: "laplace-light",
+    name: "Laplace Daylight",
+    family: "Laplace",
+    polarity: "light",
+    palette: {
+      background: "#f6f8fa",
+      surface: "#ffffff",
+      foreground: "#0f172a",
+      muted: "#5a6675",
+      border: "#ccd4df",
+      accent: "#15803d",
+      red: "#be123c",
+      orange: "#b45309",
+      yellow: "#b45309",
+      green: "#15803d",
+      cyan: "#0e7490",
+      blue: "#1d4ed8",
+      magenta: "#7e22ce",
+      keyword: "#0e7490",
+    },
+  },
+];

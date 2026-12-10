@@ -1,0 +1,48 @@
+import type { ThemeDefinition } from "../types";
+
+export const noctisThemes: ThemeDefinition[] = [
+  {
+    id: "noctis-azureus",
+    name: "Noctis Azureus",
+    family: "Noctis",
+    polarity: "dark",
+    palette: {
+      background: "#0c1b25",
+      surface: "#132b38",
+      foreground: "#d4e4ed",
+      muted: "#5f7d8f",
+      border: "#1c3a4a",
+      accent: "#2ea0c4",
+      red: "#e0557a",
+      orange: "#e89d5e",
+      yellow: "#e8c15a",
+      green: "#7fd47a",
+      cyan: "#64c2d8",
+      blue: "#5aa0e0",
+      magenta: "#b58ce0",
+      keyword: "#2ea0c4",
+    },
+  },
+  {
+    id: "noctis-lux",
+    name: "Noctis Lux",
+    family: "Noctis",
+    polarity: "light",
+    palette: {
+      background: "#fbf8f5",
+      surface: "#ffffff",
+      foreground: "#1f2229",
+      muted: "#7a7f8a",
+      border: "#e2dcd5",
+      accent: "#0e7aa6",
+      red: "#c2304f",
+      orange: "#b8642a",
+      yellow: "#a87a10",
+      green: "#3c8a3a",
+      cyan: "#1d8c9e",
+      blue: "#2d6fc2",
+      magenta: "#8b4fbf",
+      keyword: "#0e7aa6",
+    },
+  },
+];

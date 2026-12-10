@@ -1996,6 +1996,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.explorer-icon-glyph {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+}
+.explorer-icon-badge {
+  flex: 0 0 auto;
+  min-width: 24px;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  color: var(--text-secondary);
+  font: 600 8px/12px var(--mono);
+  letter-spacing: 0.04em;
+  text-align: center;
+}
 .explorer-row-meta {
   display: inline-flex;
   align-items: center;

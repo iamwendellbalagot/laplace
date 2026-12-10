@@ -330,6 +330,7 @@ export type RookSegmentTool = {
   output?: string;
   error?: string;
   durationMs?: number;
+  startedAt?: number;
   firstChangedLine?: number;
   fullOutputPath?: string;
   truncated?: boolean;

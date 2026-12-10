@@ -460,7 +460,10 @@ export interface AppService {
   listProjectSymbols(projectId: string): Promise<ProjectSymbolEntry[]>;
   listRookSessions(sessionId: string): Promise<RookSessionSummary[]>;
   newRookSession(sessionId: string, mode?: RookMode): Promise<string>;
-  loadRookSession(sessionId: string, rookSessionId: string): Promise<void>;
+  loadRookSession(
+    sessionId: string,
+    rookSessionId: string,
+  ): Promise<RookInitResponse["contextUsage"]>;
   getRookSessionHistory(sessionId: string): Promise<RookSessionMessage[]>;
   listRookModels(
     sessionId: string,
@@ -1569,10 +1572,11 @@ export class TauriAppService implements AppService {
   async loadRookSession(
     sessionId: string,
     rookSessionId: string,
-  ): Promise<void> {
-    await this.rookSessionRequest(sessionId, "session/load", {
+  ): Promise<RookInitResponse["contextUsage"]> {
+    const result = await this.rookSessionRequest(sessionId, "session/load", {
       sessionId: rookSessionId,
     });
+    return (result.contextUsage as RookInitResponse["contextUsage"]) ?? null;
   }
 
   async getRookSessionHistory(

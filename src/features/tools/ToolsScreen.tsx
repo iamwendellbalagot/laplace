@@ -170,7 +170,11 @@ export function ToolsScreen({
     setError(undefined);
     setRuntimeNotices(undefined);
     try {
-      const result = await service.runMcpServerAction(project.id, action, name);
+      let result = await service.runMcpServerAction(project.id, action, name);
+      if (result.authorizationUrl) {
+        await service.openRookAuthUrl(result.authorizationUrl);
+        result = await service.runMcpServerAction(project.id, "complete", name);
+      }
       setRuntimeNotices({ server: name, notices: result.notices });
     } catch (failure) {
       setError(errorText(failure, `MCP ${action} failed for "${name}".`));
@@ -302,9 +306,10 @@ export function ToolsScreen({
           );
     setConfirmDelete(null);
     if (ok && target.kind === "skill") setForge(null);
+    if (target.kind === "mcp") await loadRuntime();
   }
 
-  function updateMcp(input: McpServerUpdateInput) {
+  async function updateMcp(input: McpServerUpdateInput) {
     const verb =
       input.action === "toggle"
         ? input.enabled
@@ -313,11 +318,13 @@ export function ToolsScreen({
         : input.action === "add"
           ? "Mounted"
           : "Updated";
-    return mutate(
+    const ok = await mutate(
       () => service.updateMcpServerConfig(project.id, input),
       `${verb} MCP server "${input.name}" in ${input.scope} mcp.json.`,
       `Could not update MCP server "${input.name}".`,
     );
+    await loadRuntime();
+    return ok;
   }
 
   function importSkill(

@@ -12,6 +12,7 @@ import type {
   WorktreeRecord,
 } from "../services/contracts";
 import type { CodeReviewResult } from "../features/review/code-review";
+import type { RookEvent } from "../services/contracts";
 
 export type RookMessageAutoReview = {
   scopeKey: string;
@@ -35,6 +36,7 @@ export type RookChatTool = {
   output?: string;
   error?: string;
   durationMs?: number;
+  startedAt?: number;
   firstChangedLine?: number;
   fullOutputPath?: string;
   truncated?: boolean;
@@ -164,7 +166,7 @@ interface RookStoreState {
   contextUsage: {
     tokens?: number | null;
     contextWindow?: number;
-    percent?: number;
+    percent?: number | null;
   } | null;
   thinkingLevel: string;
   availableThinkingLevels: string[];
@@ -238,7 +240,7 @@ interface RookStoreState {
     usage: {
       tokens?: number | null;
       contextWindow?: number;
-      percent?: number;
+      percent?: number | null;
     } | null,
   ) => void;
   setThinkingLevel: (level: string) => void;
@@ -248,9 +250,95 @@ interface RookStoreState {
   requestRookRestart: () => void;
   setAutoFixNextAttempt: (attempt: number) => void;
   resetForProjectSwitch: (draft: string) => void;
+  parkProject: (projectId: string) => void;
+  restoreProject: (projectId: string | undefined, draft: string) => void;
+  dropParkedProject: (projectId: string) => string | undefined;
 }
 
-export const useRookStore = create<RookStoreState>((set) => ({
+/** Chat and session fields that belong to one project and survive a window switch while its Rook process lives. */
+const PROJECT_SCOPED_KEYS = [
+  "session",
+  "mode",
+  "sandbox",
+  "providers",
+  "providerControlsAvailable",
+  "models",
+  "currentModel",
+  "error",
+  "startupError",
+  "messages",
+  "runId",
+  "sessions",
+  "activeSessionId",
+  "sessionStorage",
+  "draft",
+  "contextChips",
+  "cancelling",
+  "promptPending",
+  "compacting",
+  "queuedPrompts",
+  "queueHeld",
+  "permissionPending",
+  "autoApprove",
+  "contextUsage",
+  "thinkingLevel",
+  "availableThinkingLevels",
+  "todos",
+  "pendingPlanTurn",
+  "buildTarget",
+  "activeWorktree",
+  "worktreeSnapshot",
+  "securityBatch",
+  "qualityBatch",
+  "autoFixNextAttempt",
+] as const satisfies readonly (keyof RookStoreState)[];
+
+type RookProjectSnapshot = Pick<
+  RookStoreState,
+  (typeof PROJECT_SCOPED_KEYS)[number]
+>;
+
+const parkedRookProjects = new Map<string, RookProjectSnapshot>();
+const parkedRookEvents = new Map<string, RookEvent[]>();
+
+export function isParkedRookSession(sessionId: string): boolean {
+  for (const snapshot of parkedRookProjects.values()) {
+    if (snapshot.session === sessionId) return true;
+  }
+  return false;
+}
+
+export function hasParkedRookEvents(sessionId: string): boolean {
+  return (parkedRookEvents.get(sessionId)?.length ?? 0) > 0;
+}
+
+/**
+ * Where an event from Rook goes: applied to the live store, buffered until its
+ * parked session is restored, or dropped because no open project owns it.
+ */
+export function routeRookEvent(
+  sessionId: string,
+  activeSession: string | undefined,
+): "handle" | "park" | "drop" {
+  if (sessionId === activeSession) {
+    return hasParkedRookEvents(sessionId) ? "park" : "handle";
+  }
+  return isParkedRookSession(sessionId) ? "park" : "drop";
+}
+
+export function parkRookEvent(event: RookEvent): void {
+  const events = parkedRookEvents.get(event.sessionId) ?? [];
+  events.push(event);
+  parkedRookEvents.set(event.sessionId, events);
+}
+
+export function takeParkedRookEvents(sessionId: string): RookEvent[] {
+  const events = parkedRookEvents.get(sessionId) ?? [];
+  parkedRookEvents.delete(sessionId);
+  return events;
+}
+
+export const useRookStore = create<RookStoreState>((set, get) => ({
   mode: "ask",
   sandbox: null,
   planFirst: false,
@@ -408,4 +496,30 @@ export const useRookStore = create<RookStoreState>((set) => ({
       qualityBatch: null,
       autoFixNextAttempt: 0,
     }),
+  parkProject: (projectId) => {
+    const state = get();
+    if (!state.session) {
+      parkedRookProjects.delete(projectId);
+      return;
+    }
+    const snapshot = Object.fromEntries(
+      PROJECT_SCOPED_KEYS.map((key) => [key, state[key]]),
+    ) as RookProjectSnapshot;
+    parkedRookProjects.set(projectId, snapshot);
+  },
+  restoreProject: (projectId, draft) => {
+    const snapshot = projectId ? parkedRookProjects.get(projectId) : undefined;
+    if (projectId) parkedRookProjects.delete(projectId);
+    if (!snapshot) {
+      get().resetForProjectSwitch(draft);
+      return;
+    }
+    set({ ...snapshot, permissionPending: false, cancelling: false });
+  },
+  dropParkedProject: (projectId) => {
+    const session = parkedRookProjects.get(projectId)?.session;
+    parkedRookProjects.delete(projectId);
+    if (session) parkedRookEvents.delete(session);
+    return session;
+  },
 }));

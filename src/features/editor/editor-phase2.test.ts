@@ -15,12 +15,8 @@ import {
   registerMonacoLifecycleHandlers,
 } from "./monaco-lifecycle";
 import { extractProposedCodeBlock, spliceLines } from "./InlineCommandBar";
-import {
-  LAPLACE_MONACO_DARK,
-  LAPLACE_MONACO_LIGHT,
-  monacoThemeFor,
-  registerLaplaceMonacoThemes,
-} from "./monaco-theme";
+import { monacoThemeName, registerLaplaceMonacoThemes } from "./monaco-theme";
+import { THEMES } from "../themes/registry";
 
 describe("git-gutter parser", () => {
   it("parses added, modified, and deleted hunks for target file", () => {
@@ -79,8 +75,8 @@ describe("InlineCommandBar code extraction & splicing", () => {
   });
 });
 
-describe("monaco terminal themes", () => {
-  it("registers dark and light terminal themes idempotently", () => {
+describe("monaco themes", () => {
+  it("registers every app theme idempotently under its own name", () => {
     const defined: Record<
       string,
       { base: string; colors: Record<string, string> }
@@ -97,16 +93,15 @@ describe("monaco terminal themes", () => {
     };
     registerLaplaceMonacoThemes(fakeMonaco);
     registerLaplaceMonacoThemes(fakeMonaco);
-    expect(monacoThemeFor("dark")).toBe(LAPLACE_MONACO_DARK);
-    expect(monacoThemeFor("light")).toBe(LAPLACE_MONACO_LIGHT);
-    expect(defined[LAPLACE_MONACO_DARK]?.base).toBe("vs-dark");
-    expect(defined[LAPLACE_MONACO_DARK]?.colors["editor.background"]).toBe(
-      "#0b0e12",
-    );
-    expect(defined[LAPLACE_MONACO_LIGHT]?.base).toBe("vs");
-    expect(defined[LAPLACE_MONACO_LIGHT]?.colors["editor.background"]).toBe(
-      "#f6f8fa",
-    );
+    expect(Object.keys(defined)).toHaveLength(THEMES.length);
+    expect(defined[monacoThemeName("laplace-dark")]?.base).toBe("vs-dark");
+    expect(
+      defined[monacoThemeName("laplace-dark")]?.colors["editor.background"],
+    ).toBe("#0b0e12");
+    expect(defined[monacoThemeName("laplace-light")]?.base).toBe("vs");
+    expect(
+      defined[monacoThemeName("laplace-light")]?.colors["editor.background"],
+    ).toBe("#f6f8fa");
   });
 });
 

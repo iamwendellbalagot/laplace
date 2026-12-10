@@ -6,6 +6,7 @@ import type {
   UiPreferences,
 } from "../../services/contracts";
 import { resolveTheme } from "../themes/registry";
+import { resolveFont } from "../fonts/registry";
 import {
   formatReviewClock,
   useReviewClockTick,
@@ -277,6 +278,7 @@ export function BranchExplainView({
 
   const theme = resolveTheme(preferences ?? { theme: "dark" });
   const fontSize = preferences?.editorFontSize ?? 13;
+  const fontFamily = resolveFont(preferences?.fontId).cssFamily;
 
   const statusLine =
     status === "collecting"
@@ -718,6 +720,7 @@ export function BranchExplainView({
                   target={targeted?.target ?? null}
                   themeId={theme.id}
                   fontSize={fontSize}
+                  fontFamily={fontFamily}
                   sideBySide={sideBySide}
                   hideUnchanged={hideUnchanged}
                 />

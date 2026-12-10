@@ -4,7 +4,7 @@ import * as monacoApi from "monaco-editor";
 import type { editor } from "monaco-editor";
 import type { GitFileBlame } from "../../services/contracts";
 import {
-  monacoThemeFor,
+  monacoThemeName,
   registerLaplaceMonacoThemes,
 } from "../editor/monaco-theme";
 import type { DiffLensResult } from "./diff-lens";
@@ -43,8 +43,9 @@ export function ReviewDiffEditor({
   path,
   original,
   modified,
-  theme,
+  themeId,
   fontSize,
+  fontFamily,
   sideBySide,
   readOnly,
   revealLine,
@@ -59,8 +60,9 @@ export function ReviewDiffEditor({
   path: string;
   original: string;
   modified: string;
-  theme: "dark" | "light";
+  themeId: string;
   fontSize: number;
+  fontFamily: string;
   sideBySide: boolean;
   readOnly: boolean;
   revealLine?: number;
@@ -99,8 +101,8 @@ export function ReviewDiffEditor({
     const monaco = monacoRef.current;
     if (!monaco) return;
     registerLaplaceMonacoThemes(monaco);
-    monaco.editor.setTheme(monacoThemeFor(theme));
-  }, [theme]);
+    monaco.editor.setTheme(monacoThemeName(themeId));
+  }, [themeId]);
 
   useEffect(() => {
     if (!revealLine || revealLine < 1) return;
@@ -204,6 +206,12 @@ export function ReviewDiffEditor({
   }, [lensResult, showLensMarkers, path, modified, mountNonce]);
 
   useEffect(() => {
+    const monaco = monacoRef.current;
+    if (!monaco) return;
+    void document.fonts.ready.then(() => monaco.editor.remeasureFonts());
+  }, [fontFamily]);
+
+  useEffect(() => {
     return () => {
       contentListenerRef.current?.dispose();
       cursorListenerRef.current?.dispose();
@@ -222,13 +230,13 @@ export function ReviewDiffEditor({
       original={original}
       modified={modified}
       language={languageFor(path)}
-      theme={monacoThemeFor(theme)}
+      theme={monacoThemeName(themeId)}
       beforeMount={registerLaplaceMonacoThemes}
       onMount={(diffEditor: editor.IStandaloneDiffEditor, monaco) => {
         diffEditorRef.current = diffEditor;
         monacoRef.current = monaco as typeof monacoApi;
         registerLaplaceMonacoThemes(monaco);
-        monaco.editor.setTheme(monacoThemeFor(theme));
+        monaco.editor.setTheme(monacoThemeName(themeId));
 
         contentListenerRef.current?.dispose();
         cursorListenerRef.current?.dispose();
@@ -266,7 +274,7 @@ export function ReviewDiffEditor({
         hideUnchangedRegions: { enabled: hideUnchanged },
         minimap: { enabled: false },
         fontSize,
-        fontFamily: '"JetBrains Mono", monospace',
+        fontFamily,
         scrollBeyondLastLine: false,
         wordWrap: "off",
       }}

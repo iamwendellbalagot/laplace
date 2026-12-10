@@ -101,6 +101,9 @@ import {
 import { ProjectPulseHome } from "./features/home/ProjectPulseHome";
 import { WorkspaceReviewScreen } from "./features/review/WorkspaceReviewScreen";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
+import { themeCssVars } from "./features/themes/adapters/css-vars";
+import { resolveTheme } from "./features/themes/registry";
+import { resolveFont } from "./features/fonts/registry";
 import { SecurityScreen } from "./features/security/SecurityScreen";
 import { checkRookModelAvailability } from "./features/editor/file-xray";
 import { QualityScreen } from "./features/quality/QualityScreen";
@@ -125,7 +128,10 @@ import {
   type PaletteCommand,
 } from "./features/shell/CommandPalette";
 import { TopbarPulse } from "./features/shell/TopbarPulse";
-import { useRookEventStream } from "./features/shell/use-rook-event-stream";
+import {
+  flushPendingRookTextDeltas,
+  useRookEventStream,
+} from "./features/shell/use-rook-event-stream";
 import {
   WindowSwitcherModal,
   type WindowSwitcherItem,
@@ -202,7 +208,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   const rookStartupPending = useRookStore((s) => s.startupPending);
   const rookRunId = useRookStore((s) => s.runId);
   const rookSessions = useRookStore((s) => s.sessions);
-  const rookSessionStorage = useRookStore((s) => s.sessionStorage);
   const rookPermissionPending = useRookStore((s) => s.permissionPending);
   const rookActiveWorktree = useRookStore((s) => s.activeWorktree);
   const securityBatch = useRookStore((s) => s.securityBatch);
@@ -563,21 +568,23 @@ export function App({ service, browserPreview = false }: AppProps) {
   function transitionRookAndMemory(
     previousProjectId: string | null | undefined,
     nextProjectId: string | undefined,
+    closingPrevious = false,
   ) {
+    flushPendingRookTextDeltas();
     if (previousProjectId) {
       rookDraftByProject.current[previousProjectId] =
         useRookStore.getState().draft;
-    }
-    const activeRookSession = useRookStore.getState().session;
-    if (activeRookSession) {
-      void service.stopRookAsk(activeRookSession).catch(() => undefined);
+      if (!closingPrevious) {
+        useRookStore.getState().parkProject(previousProjectId);
+      }
     }
     rookProjectId.current = nextProjectId;
     rookStarting.current = false;
     rookAttemptedProjectId.current = undefined;
     useRookStore
       .getState()
-      .resetForProjectSwitch(
+      .restoreProject(
+        nextProjectId,
         nextProjectId ? (rookDraftByProject.current[nextProjectId] ?? "") : "",
       );
 
@@ -750,6 +757,16 @@ export function App({ service, browserPreview = false }: AppProps) {
       .removeWindow(windowId, page);
     if (!removed) return;
 
+    const parkedRookSession = useRookStore
+      .getState()
+      .dropParkedProject(windowId);
+    const closedRookSession = wasActive
+      ? useRookStore.getState().session
+      : parkedRookSession;
+    if (closedRookSession) {
+      void service.stopRookAsk(closedRookSession).catch(() => undefined);
+    }
+
     window.requestAnimationFrame(() => {
       if (useWorkspaceStore.getState().activeProject?.id !== windowId) {
         disposeProjectMonacoModels(windowId);
@@ -766,12 +783,12 @@ export function App({ service, browserPreview = false }: AppProps) {
 
     const epoch = ++windowSwitchEpochRef.current;
     if (nextWindow) {
-      transitionRookAndMemory(windowId, nextWindow.project.id);
+      transitionRookAndMemory(windowId, nextWindow.project.id, true);
       navigateTracked(nextWindow.page === "home" ? "editor" : nextWindow.page);
       setPaneFocusNonce((n) => n + 1);
       void hydrateActiveWindowRuntime(nextWindow, epoch);
     } else {
-      transitionRookAndMemory(windowId, undefined);
+      transitionRookAndMemory(windowId, undefined, true);
       if (!browserPreview) {
         void service.stopWorkspaceWatcher().catch(() => undefined);
       }
@@ -1088,6 +1105,7 @@ export function App({ service, browserPreview = false }: AppProps) {
       store.setRunId(undefined);
       store.setError(undefined);
       store.setSessionStorage(result.hostSessionStorage === true);
+      store.setContextUsage(result.contextUsage ?? null);
       store.setSessions(result.sessions ?? []);
       if (result.capabilities.autoApprove !== undefined) {
         store.setAutoApprove(result.capabilities.autoApprove === true);
@@ -1500,6 +1518,7 @@ export function App({ service, browserPreview = false }: AppProps) {
     try {
       const id = await service.newRookSession(store.session, store.mode);
       store.setActiveSessionId(id);
+      store.setContextUsage(null);
       store.setMessages([]);
       store.setRunId(undefined);
       store.setError(undefined);
@@ -1520,7 +1539,8 @@ export function App({ service, browserPreview = false }: AppProps) {
     const store = useRookStore.getState();
     if (!store.session || id === store.activeSessionId) return;
     try {
-      await service.loadRookSession(store.session, id);
+      const contextUsage = await service.loadRookSession(store.session, id);
+      store.setContextUsage(contextUsage ?? null);
       store.setActiveSessionId(id);
       store.setMessages(await service.getRookSessionHistory(store.session));
       store.setRunId(undefined);
@@ -1663,8 +1683,6 @@ export function App({ service, browserPreview = false }: AppProps) {
   useRookEventStream({
     service,
     browserPreview,
-    rookSession,
-    rookSessionStorage,
     activeProjectPath: activeProject?.path,
     activeProjectIsGit: activeProject?.isGitRepository,
     rookProjectIdRef: rookProjectId,
@@ -2646,12 +2664,15 @@ export function App({ service, browserPreview = false }: AppProps) {
       setPreferencesError(undefined);
       return;
     }
+    const previous = preferences;
     setSavingPreferences(true);
     setPreferencesError(undefined);
+    setPreferences(next);
     try {
       const saved = await service.updatePreferences(next);
       setPreferences(saved);
     } catch (error) {
+      setPreferences(previous);
       setPreferencesError(
         error instanceof Error
           ? error.message
@@ -3408,6 +3429,8 @@ export function App({ service, browserPreview = false }: AppProps) {
       doc.key === (finderGroup?.activeTabKey ?? activeDocumentKey),
   );
 
+  const activeTheme = resolveTheme(preferences);
+  const activeFont = resolveFont(preferences.fontId);
   const isTauriRuntime =
     !browserPreview &&
     typeof window !== "undefined" &&
@@ -3416,10 +3439,15 @@ export function App({ service, browserPreview = false }: AppProps) {
   return (
     <div
       className="app-shell"
-      data-theme={preferences.theme}
+      data-theme={activeTheme.polarity}
+      data-theme-id={activeTheme.id}
+      data-theme-glow={activeTheme.effects?.glow ? "on" : undefined}
       data-density={preferences.density}
       style={
         {
+          ...themeCssVars(activeTheme),
+          "--sans": activeFont.cssFamily,
+          "--mono": activeFont.cssFamily,
           "--editor-font-size": `${preferences.editorFontSize}px`,
           "--inspector-width": `${preferences.inspectorWidth ?? defaultInspectorWidth()}px`,
           "--explorer-width": `${preferences.explorerWidth ?? 238}px`,

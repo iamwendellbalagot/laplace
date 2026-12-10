@@ -2521,6 +2521,19 @@
   color: var(--green);
   font-style: normal;
 }
+.file-icon-sample {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  margin-top: 12px;
+  color: var(--text-secondary);
+  font: 11px var(--mono);
+}
+.file-icon-sample-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .inline-error {
   padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--red) 40%, var(--border));

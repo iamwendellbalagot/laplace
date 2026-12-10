@@ -179,8 +179,15 @@ export interface AppEvent {
 export type ThemePreference = "dark" | "light";
 export type DensityPreference = "comfortable" | "compact";
 
+export type FileIconStyle = "mono" | "minimal" | "color" | "pixel" | "badge";
+
 export interface UiPreferences {
   theme: ThemePreference;
+  /** Selected theme from `src/features/themes`. `theme` stays the polarity fallback. */
+  themeId?: string;
+  /** Font id from `src/features/fonts`. Unset means the bundled default. */
+  fontId?: string;
+  fileIconStyle?: FileIconStyle;
   density: DensityPreference;
   editorFontSize: number;
   navigationCollapsed: boolean;
@@ -740,6 +747,12 @@ export interface RookInitResponse {
   hostSessionStorage?: boolean;
   mode?: RookMode;
   sandbox?: RookSandboxStatus | null;
+  /** Context size of the restored session's last request, when Rook could tell. */
+  contextUsage?: {
+    tokens?: number | null;
+    contextWindow?: number;
+    percent?: number | null;
+  } | null;
   workspaceId: string;
   rookVersion: string;
   capabilities: Record<string, unknown>;
@@ -1210,7 +1223,8 @@ export interface McpServerUpdateInput {
   url?: string;
 }
 
-export type McpRuntimeAction = "login" | "logout" | "reconnect";
+/** `complete` finishes a sign-in whose browser step `login` returned. */
+export type McpRuntimeAction = "login" | "logout" | "reconnect" | "complete";
 
 export interface McpRuntimeServer {
   name: string;
@@ -1235,6 +1249,8 @@ export interface McpRuntimeStatus {
 
 export interface McpActionResult {
   notices: McpRuntimeNotice[];
+  /** Browser step of a sign-in. Open it, then run the `complete` action. */
+  authorizationUrl?: string;
 }
 
 export interface RuntimeDiagnostics {

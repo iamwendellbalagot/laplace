@@ -2553,12 +2553,16 @@ export function RookPanel({
                     type="button"
                     aria-pressed={executionProfile === "verify"}
                     className={`rook-option-chip${executionProfile === "verify" ? " is-active" : ""}`}
-                    title="Fast settles after edits without verification gating. Verify requires passing checks before the run settles."
+                    title={
+                      executionProfile === "verify"
+                        ? "On: a build settles only after its verification checks pass. Click to turn off and settle without checks."
+                        : "Off: a build settles after edits without running verification checks. Click to require passing checks."
+                    }
                     disabled={Boolean(runId) || !session}
                     onClick={() => void toggleExecutionProfile()}
                   >
                     <span className="rook-option-dot" aria-hidden="true" />
-                    <span>{executionProfile === "verify" ? "Verify" : "Fast"}</span>
+                    <span>Verify checks</span>
                   </button>
                 )}
 

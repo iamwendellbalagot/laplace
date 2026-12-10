@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppService } from "../../services/app-service";
 import type {
+  FileIconStyle,
   GitFileStatus,
   GitStatus,
   ProjectEntry,
   ProjectSummary,
 } from "../../services/contracts";
 import { matchProjectFiles } from "./file-finder";
+import { FileEntryIcon } from "./file-icons";
 
 function formatGitBadge(file: GitFileStatus): { label: string; tone: string } {
   const code =
@@ -38,6 +40,7 @@ export function FileTreeExplorer({
   rookTouchedPaths,
   rookBuildRunning,
   filterFocusNonce,
+  fileIconStyle,
   onOpenProjectFile,
   onOpenProject,
   onEntryRenamed,
@@ -54,6 +57,7 @@ export function FileTreeExplorer({
   rookTouchedPaths: string[];
   rookBuildRunning: boolean;
   filterFocusNonce: number;
+  fileIconStyle: FileIconStyle;
   onOpenProjectFile: (relativePath: string) => void;
   onOpenProject: () => void;
   onEntryRenamed: (fromRelativePath: string, toRelativePath: string) => void;
@@ -411,7 +415,11 @@ export function FileTreeExplorer({
                       className="explorer-entry explorer-symlink"
                       title="Symbolic links are not followed in the explorer."
                     >
-                      <span aria-hidden="true">↗</span>
+                      <FileEntryIcon
+                        iconStyle={fileIconStyle}
+                        kind={entry.kind}
+                        name={entry.name}
+                      />
                       <span className="explorer-entry-name">{entry.name}</span>
                     </div>
                   ) : (
@@ -426,9 +434,12 @@ export function FileTreeExplorer({
                         }
                       }}
                     >
-                      <span aria-hidden="true">
-                        {isDir ? (isExpanded ? "▾" : "▸") : "·"}
-                      </span>
+                      <FileEntryIcon
+                        iconStyle={fileIconStyle}
+                        kind={entry.kind}
+                        name={entry.name}
+                        expanded={isExpanded}
+                      />
                       <span className="explorer-entry-name">{entry.name}</span>
                     </button>
                   )}
@@ -658,6 +669,11 @@ export function FileTreeExplorer({
                   className={`explorer-filter-row${selectedFilePath === path ? " explorer-file-active" : ""}`}
                   onClick={() => onOpenProjectFile(path)}
                 >
+                  <FileEntryIcon
+                    iconStyle={fileIconStyle}
+                    kind="file"
+                    name={name}
+                  />
                   <span className="explorer-filter-name">{name}</span>
                   <span className="explorer-filter-dir">{dir}</span>
                   <span className="explorer-row-meta">

@@ -32,6 +32,8 @@ import type {
   WorkspaceReviewSnapshot,
   WorkspaceWalkthrough,
 } from "../../services/contracts";
+import { resolveTheme } from "../themes/registry";
+import { resolveFont } from "../fonts/registry";
 import { formatComparisonMarkdown } from "../compare/comparison-helpers";
 import { computeDiffHunks, impactRoleLabel, type DiffHunk } from "./diff-hunks";
 import type { DiffLensFinding } from "./diff-lens";
@@ -443,16 +445,16 @@ export function WorkspaceReviewScreen({
         setArchiveFiles(files);
         setScopeMode("history");
         setSelectedFile(files[0]?.path);
-        if (viewMode === "walkthrough" || viewMode === "role") {
-          setViewMode("flat");
-        }
+        setViewMode((current) =>
+          current === "walkthrough" || current === "role" ? "flat" : current,
+        );
       } catch (failure) {
         setError(errorText(failure, "Commit diff could not be loaded."));
       } finally {
         setLoading(false);
       }
     },
-    [project.id, service, viewMode],
+    [project.id, service],
   );
 
   const handleInspectCommit = useCallback(
@@ -2500,8 +2502,9 @@ export function WorkspaceReviewScreen({
                       path={diffPair.path}
                       original={diffPair.original ?? ""}
                       modified={editedContent ?? diffPair.modified ?? ""}
-                      theme={preferences.theme}
+                      themeId={resolveTheme(preferences).id}
                       fontSize={preferences.editorFontSize}
+                      fontFamily={resolveFont(preferences.fontId).cssFamily}
                       sideBySide={sideBySide}
                       readOnly={isArchiveMode || diffPair.status === "deleted"}
                       revealLine={revealModifiedLine}

@@ -236,6 +236,8 @@ pub(crate) struct RookInitResponse {
     pub(crate) mode: RookMode,
     #[serde(default)]
     pub(crate) sandbox: Option<serde_json::Value>,
+    #[serde(default)]
+    pub(crate) context_usage: Option<serde_json::Value>,
     pub(crate) workspace_id: String,
     pub(crate) rook_version: String,
     pub(crate) capabilities: serde_json::Value,
@@ -728,10 +730,10 @@ pub(crate) async fn start_rook_session(
             &request.operation_id,
         ));
     }
+    let pool = open_domain_database(&app, &database).await?;
+    let project_trusted = crate::capabilities::check_workspace_trust(&pool, &trusted, &root).await;
     let mut auto_approve = false;
     if mode == RookMode::Build {
-        let mut is_trusted = trusted.contains(&root)?;
-        let pool = open_domain_database(&app, &database).await?;
         let row = sqlx::query(
             "SELECT project_id, rook_auto_approve FROM trusted_workspaces WHERE project_id = ?",
         )
@@ -746,14 +748,10 @@ pub(crate) async fn start_rook_session(
             )
         })?;
         if let Some(r) = row {
-            if let Ok(mut guard) = trusted.0.lock() {
-                guard.insert(root.to_string_lossy().into_owned());
-            }
             use sqlx::Row;
             auto_approve = r.try_get::<i64, _>("rook_auto_approve").unwrap_or(0) == 1;
-            is_trusted = true;
         }
-        if !is_trusted {
+        if !project_trusted {
             return Err(terminal_error(
                 "workspace_not_trusted",
                 "Trust this project before starting Rook Build.",
@@ -841,6 +839,7 @@ pub(crate) async fn start_rook_session(
         mode,
         auto_approve,
         request.isolated_review,
+        project_trusted,
         &request.operation_id,
     )?;
     let pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<serde_json::Value>>>> =
@@ -956,6 +955,7 @@ pub(crate) async fn start_rook_session(
     let host_session_storage =
         !request.ephemeral && result["capabilities"]["hostSessionStorage"] == true;
     let mut session_summaries = serde_json::json!([]);
+    let mut context_usage: Option<serde_json::Value> = None;
     let (active_session_id, history_messages) = if host_session_storage {
         let pool = open_domain_database(&app, &database).await?;
         let prior_session_id: Option<String> = sqlx::query_scalar(
@@ -1007,6 +1007,7 @@ pub(crate) async fn start_rook_session(
                     &request.operation_id,
                 ));
             }
+            context_usage = Some(loaded["contextUsage"].clone()).filter(|value| !value.is_null());
             saved.to_owned()
         } else {
             let created = rook_rpc(
@@ -1192,6 +1193,7 @@ pub(crate) async fn start_rook_session(
         session_id: request.session_id.clone(),
         active_session_id: active_session_id.clone(),
         sessions: session_summaries,
+        context_usage,
         messages: history_messages,
         host_session_storage,
         mode,
@@ -1307,6 +1309,7 @@ pub(crate) fn parse_rook_build_initialize_response<'a>(
 
 pub(crate) type SpawnedRook = (std::process::Child, Arc<Mutex<Vec<u8>>>);
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_rook(
     root: &Path,
     session_dir: &Path,
@@ -1314,6 +1317,7 @@ pub(crate) fn spawn_rook(
     mode: RookMode,
     auto_approve: bool,
     isolated_review: bool,
+    project_trusted: bool,
     operation_id: &str,
 ) -> Result<SpawnedRook, IpcError> {
     let mut command = Command::new(&runtime.node_bin);
@@ -1327,6 +1331,9 @@ pub(crate) fn spawn_rook(
     }
     if isolated_review {
         command.arg("--isolated-review");
+    }
+    if project_trusted {
+        command.arg("--project-trusted");
     }
     let mut child = command
         .env("LAPLACE_ROOK_SESSION_DIR", session_dir)

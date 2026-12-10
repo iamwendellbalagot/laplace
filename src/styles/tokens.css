@@ -84,6 +84,7 @@ input:focus-visible,
   overflow: hidden;
   color: var(--text);
   background: var(--canvas);
+  font-family: var(--sans);
   font-size: 13px;
 }
 

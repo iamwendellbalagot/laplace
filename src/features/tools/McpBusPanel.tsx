@@ -18,6 +18,7 @@ const RUNTIME_ACTION_LABELS: Record<McpRuntimeAction, string> = {
   login: "Sign in ↗",
   logout: "Sign out",
   reconnect: "Reconnect",
+  complete: "Finish sign-in",
 };
 
 interface McpForm {

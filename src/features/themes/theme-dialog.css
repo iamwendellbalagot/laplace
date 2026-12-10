@@ -1,0 +1,46 @@
+.theme-row-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.theme-dialog {
+  width: min(460px, calc(100vw - 32px));
+}
+.theme-dialog-select {
+  display: grid;
+  gap: 6px;
+}
+.theme-dialog-select select {
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--canvas);
+  color: var(--text);
+  font: 500 12px var(--mono);
+}
+.theme-dialog-select select:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+.theme-dialog-preview {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid;
+  border-radius: 2px;
+  font: 11.5px/1.6 var(--mono);
+}
+.theme-dialog-chips {
+  display: flex;
+  gap: 4px;
+}
+.theme-dialog-chips i {
+  width: 14px;
+  height: 14px;
+  border-radius: 1px;
+}
+.app-shell[data-theme-glow="on"] .settings-header h1,
+.app-shell[data-theme-glow="on"] .home-hero-wordmark {
+  text-shadow: 0 0 10px color-mix(in srgb, var(--brass) 70%, transparent);
+}

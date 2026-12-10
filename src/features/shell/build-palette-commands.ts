@@ -279,11 +279,14 @@ export function buildPaletteCommands({
       label: `Use ${preferences.theme === "dark" ? "light" : "dark"} theme`,
       description: "Change the application color treatment",
       category: "action",
-      run: () =>
+      run: () => {
+        const theme = preferences.theme === "dark" ? "light" : "dark";
         void savePreferences({
           ...preferences,
-          theme: preferences.theme === "dark" ? "light" : "dark",
-        }),
+          theme,
+          themeId: `laplace-${theme}`,
+        });
+      },
     },
     ...(activeProject && activeDocumentKey && !browserPreview
       ? [

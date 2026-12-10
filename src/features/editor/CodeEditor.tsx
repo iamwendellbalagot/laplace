@@ -9,7 +9,7 @@ import type { EditorDiagnostic } from "../../services/contracts";
 import type { GutterLineMarker } from "./git-gutter";
 import { dispatchEditorCommand } from "./editor-commands";
 import { registerMakefileLanguage } from "./makefile-language";
-import { monacoThemeFor, registerLaplaceMonacoThemes } from "./monaco-theme";
+import { monacoThemeName, registerLaplaceMonacoThemes } from "./monaco-theme";
 import {
   normalizeProjectRelativePath,
   registerMonacoLifecycleHandlers,
@@ -150,8 +150,9 @@ export interface XRayLineHighlight {
 export function CodeEditor({
   path,
   value,
-  theme,
+  themeId,
   fontSize,
+  fontFamily,
   projectId,
   service,
   syncVersion = 0,
@@ -171,8 +172,9 @@ export function CodeEditor({
 }: {
   path: string;
   value: string;
-  theme: "dark" | "light";
+  themeId: string;
   fontSize: number;
+  fontFamily: string;
   projectId?: string;
   service?: AppService;
   syncVersion?: number;
@@ -204,8 +206,9 @@ export function CodeEditor({
   const focusCbRef = useRef(onFocus);
   const onMountRef = useRef(onMount);
   const valueRef = useRef(value);
-  const themeRef = useRef(theme);
+  const themeRef = useRef(themeId);
   const fontSizeRef = useRef(fontSize);
+  const fontFamilyRef = useRef(fontFamily);
   const relativeLineNumbersRef = useRef(relativeLineNumbers);
   const revealTargetRef = useRef(revealTarget);
   const focusNonceRef = useRef(focusNonce);
@@ -225,8 +228,9 @@ export function CodeEditor({
   focusCbRef.current = onFocus;
   onMountRef.current = onMount;
   valueRef.current = value;
-  themeRef.current = theme;
+  themeRef.current = themeId;
   fontSizeRef.current = fontSize;
+  fontFamilyRef.current = fontFamily;
   relativeLineNumbersRef.current = relativeLineNumbers;
   revealTargetRef.current = revealTarget;
   focusNonceRef.current = focusNonce;
@@ -365,7 +369,7 @@ export function CodeEditor({
     if (!container) return;
 
     registerLaplaceMonacoThemes(monacoApi);
-    monacoApi.editor.setTheme(monacoThemeFor(themeRef.current));
+    monacoApi.editor.setTheme(monacoThemeName(themeRef.current));
 
     const initialUri = projectModelUri(projectId, path);
     const initialModel = getOrCreateModel(
@@ -383,7 +387,7 @@ export function CodeEditor({
       "semanticHighlighting.enabled": false,
       maxTokenizationLineLength: 4000,
       fontSize: fontSizeRef.current,
-      fontFamily: '"JetBrains Mono", monospace',
+      fontFamily: fontFamilyRef.current,
       scrollBeyondLastLine: false,
       tabSize: 2,
       wordWrap: "off",
@@ -543,9 +547,13 @@ export function CodeEditor({
   useEffect(() => {
     editorRef.current?.updateOptions({
       fontSize,
+      fontFamily,
       lineNumbers: relativeLineNumbers ? "relative" : "on",
     });
-  }, [fontSize, relativeLineNumbers]);
+    const monaco = monacoRef.current;
+    if (monaco)
+      void document.fonts.ready.then(() => monaco.editor.remeasureFonts());
+  }, [fontSize, fontFamily, relativeLineNumbers]);
 
   useEffect(() => {
     applyGutterDecorations(gutterMarkers);
@@ -605,8 +613,8 @@ export function CodeEditor({
     const monaco = monacoRef.current;
     if (!monaco) return;
     registerLaplaceMonacoThemes(monaco);
-    monaco.editor.setTheme(monacoThemeFor(theme));
-  }, [theme]);
+    monaco.editor.setTheme(monacoThemeName(themeId));
+  }, [themeId]);
 
   return (
     <>
@@ -632,8 +640,9 @@ export const MemoCodeEditor = memo(
   (previous, next) =>
     previous.path === next.path &&
     previous.value === next.value &&
-    previous.theme === next.theme &&
+    previous.themeId === next.themeId &&
     previous.fontSize === next.fontSize &&
+    previous.fontFamily === next.fontFamily &&
     previous.projectId === next.projectId &&
     previous.service === next.service &&
     previous.syncVersion === next.syncVersion &&

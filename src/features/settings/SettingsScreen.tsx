@@ -1,10 +1,31 @@
 import { useState, type ReactNode } from "react";
 import { resolveShortcutBindings, shortcutLabel } from "../../app/shortcuts";
 import type { AppService } from "../../services/app-service";
-import type { RookDevSettings, UiPreferences } from "../../services/contracts";
+import type {
+  ProjectEntryKind,
+  RookDevSettings,
+  UiPreferences,
+} from "../../services/contracts";
 import { defaultInspectorWidth } from "../../state/app-store";
+import {
+  FILE_ICON_STYLES,
+  FileEntryIcon,
+  resolveFileIconStyle,
+} from "../editor/file-icons";
+import { FONTS, resolveFont } from "../fonts/registry";
+import { ThemeDialog } from "../themes/ThemeDialog";
+import { getTheme, resolveTheme } from "../themes/registry";
 import { RuntimeDiagnosticsPanel } from "./RuntimeDiagnosticsPanel";
 import { ShortcutsPanel } from "./ShortcutsPanel";
+
+const FILE_ICON_SAMPLE: Array<[string, ProjectEntryKind]> = [
+  ["src", "directory"],
+  ["App.tsx", "file"],
+  ["App.test.tsx", "file"],
+  ["settings.json", "file"],
+  ["Cargo.lock", "file"],
+  ["README.md", "file"],
+];
 
 function PreferenceRow({
   title,
@@ -49,6 +70,10 @@ export function SettingsScreen({
 }) {
   const [activeSection, setActiveSection] = useState("appearance");
   const shortcutBindings = resolveShortcutBindings(preferences.keybindings);
+  const activeTheme = resolveTheme(preferences);
+  const activeFont = resolveFont(preferences.fontId);
+  const fileIconStyle = resolveFileIconStyle(preferences.fileIconStyle);
+  const [themeDialogOpen, setThemeDialogOpen] = useState(false);
   const navSections = [
     { id: "appearance", label: "Appearance" },
     { id: "editor", label: "Editor" },
@@ -98,32 +123,60 @@ export function SettingsScreen({
               editor and review surfaces.
             </p>
             <PreferenceRow
-              title="Color treatment"
-              description="Choose the obsidian terminal palette or its daylight counterpart."
+              title="Theme"
+              description="Colors for the interface, code editor, diff views, and terminal."
             >
-              <div
-                className="segmented-control"
-                role="radiogroup"
-                aria-label="Color treatment"
-              >
-                {(["dark", "light"] as const).map((theme) => (
-                  <button
-                    key={theme}
-                    type="button"
-                    role="radio"
-                    aria-checked={preferences.theme === theme}
-                    className={
-                      preferences.theme === theme ? "segment-active" : ""
-                    }
-                    disabled={savingPreferences}
-                    onClick={() =>
-                      void onPreferencesChange({ ...preferences, theme })
-                    }
-                  >
-                    {theme === "dark" ? "Dark" : "Light"}
-                  </button>
-                ))}
+              <div className="theme-row-control">
+                <span className="mono-value">{activeTheme.name}</span>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={savingPreferences}
+                  onClick={() => setThemeDialogOpen(true)}
+                >
+                  Change theme
+                </button>
               </div>
+            </PreferenceRow>
+            <ThemeDialog
+              open={themeDialogOpen}
+              value={activeTheme.id}
+              saving={savingPreferences}
+              onCancel={() => setThemeDialogOpen(false)}
+              onApply={(themeId) => {
+                setThemeDialogOpen(false);
+                void onPreferencesChange({
+                  ...preferences,
+                  themeId,
+                  theme: getTheme(themeId).polarity,
+                });
+              }}
+            />
+            <PreferenceRow
+              title="File icons"
+              description="Icons shown beside files and folders in the explorer."
+            >
+              <label className="select-label">
+                <span className="visually-hidden">File icons</span>
+                <select
+                  value={fileIconStyle}
+                  disabled={savingPreferences}
+                  onChange={(event) =>
+                    void onPreferencesChange({
+                      ...preferences,
+                      fileIconStyle: resolveFileIconStyle(
+                        event.currentTarget.value,
+                      ),
+                    })
+                  }
+                >
+                  {FILE_ICON_STYLES.map((style) => (
+                    <option key={style.id} value={style.id}>
+                      {style.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </PreferenceRow>
             <PreferenceRow
               title="Interface density"
@@ -154,6 +207,43 @@ export function SettingsScreen({
               </div>
             </PreferenceRow>
             <PreferenceRow
+              title="Font"
+              description="Typeface for the whole app, the code editor, diffs, and terminal."
+            >
+              <label className="select-label">
+                <span className="visually-hidden">Font</span>
+                <select
+                  value={activeFont.id}
+                  disabled={savingPreferences}
+                  onChange={(event) =>
+                    void onPreferencesChange({
+                      ...preferences,
+                      fontId: resolveFont(event.currentTarget.value).id,
+                    })
+                  }
+                >
+                  <optgroup label="Bundled">
+                    {FONTS.filter((font) => font.source === "bundled").map(
+                      (font) => (
+                        <option key={font.id} value={font.id}>
+                          {font.name}
+                        </option>
+                      ),
+                    )}
+                  </optgroup>
+                  <optgroup label="System">
+                    {FONTS.filter((font) => font.source === "system").map(
+                      (font) => (
+                        <option key={font.id} value={font.id}>
+                          {font.name}
+                        </option>
+                      ),
+                    )}
+                  </optgroup>
+                </select>
+              </label>
+            </PreferenceRow>
+            <PreferenceRow
               title="Editor font size"
               description="Applied to source and engineering details."
             >
@@ -181,7 +271,7 @@ export function SettingsScreen({
               <div className="preference-preview-head">
                 <span className="eyebrow">Preview</span>
                 <span className="preference-preview-meta mono">
-                  {preferences.theme.toUpperCase()} ·{" "}
+                  {activeTheme.name.toUpperCase()} ·{" "}
                   {preferences.density.toUpperCase()} ·{" "}
                   {preferences.editorFontSize}px
                 </span>
@@ -189,9 +279,22 @@ export function SettingsScreen({
               <h3>Live editor sample</h3>
               <code>
                 <span>const</span> ui = &#123; theme:{" "}
-                <em>&quot;{preferences.theme}&quot;</em>, font:{" "}
+                <em>&quot;{activeTheme.id}&quot;</em>, font:{" "}
                 {preferences.editorFontSize} &#125;;
               </code>
+              <div className="file-icon-sample" aria-label="File icon sample">
+                {FILE_ICON_SAMPLE.map(([name, kind]) => (
+                  <span key={name} className="file-icon-sample-item">
+                    <FileEntryIcon
+                      iconStyle={fileIconStyle}
+                      kind={kind}
+                      name={name}
+                      expanded={kind === "directory"}
+                    />
+                    <span>{name}</span>
+                  </span>
+                ))}
+              </div>
             </div>
           </section>
 

@@ -16,8 +16,9 @@ export interface PendingInlinePatch {
 
 export function InlinePatchOverlay({
   patch,
-  theme,
+  themeId,
   fontSize,
+  fontFamily,
   saving,
   error,
   onAcceptAndSave,
@@ -25,8 +26,9 @@ export function InlinePatchOverlay({
   onPromoteToChange,
 }: {
   patch: PendingInlinePatch;
-  theme: "dark" | "light";
+  themeId: string;
   fontSize: number;
+  fontFamily: string;
   saving: boolean;
   error?: string;
   onAcceptAndSave: (nextContent: string) => Promise<void>;
@@ -97,8 +99,9 @@ export function InlinePatchOverlay({
             path={patch.path}
             original={patch.baseContent}
             modified={draft}
-            theme={theme}
+            themeId={themeId}
             fontSize={fontSize}
+            fontFamily={fontFamily}
             sideBySide={sideBySide}
             readOnly={false}
             onChange={setDraft}

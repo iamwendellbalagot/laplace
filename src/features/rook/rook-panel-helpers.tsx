@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { RookChatTool } from "../../state/rook-store";
 import type {
   RookSandboxStatus,
@@ -33,27 +33,27 @@ export function RookToolRow({
 }) {
   const [open, setOpen] = useState(false);
   const docked = variant === "docked";
+  const running = tool.status === "running";
+  const now = useNow(running);
+  const elapsedMs = running
+    ? tool.startedAt === undefined
+      ? undefined
+      : Math.max(0, now - tool.startedAt)
+    : tool.durationMs;
   const jumpPath = extractToolJumpPath(
     tool.name,
     tool.summary ?? "",
     projectPath,
   );
-  const icon =
-    tool.status === "running"
-      ? "◌"
-      : tool.status === "ok"
-        ? "✓"
-        : docked
-          ? "✗"
-          : "!";
+  const icon = running ? "◌" : tool.status === "ok" ? "✓" : docked ? "✗" : "!";
   const statusLabel = docked
-    ? tool.status === "running"
-      ? "…"
+    ? running
+      ? "running"
       : tool.status === "ok"
         ? "ok"
         : "err"
-    : tool.status === "running"
-      ? "Checking"
+    : running
+      ? "Running"
       : tool.status === "ok"
         ? "Done"
         : "Failed";
@@ -82,8 +82,10 @@ export function RookToolRow({
           {tool.removedLines !== undefined && (
             <span className="rook-tool-removed">−{tool.removedLines}</span>
           )}
-          {tool.durationMs !== undefined && (
-            <span>{formatToolDuration(tool.durationMs)}</span>
+          {elapsedMs !== undefined && (
+            <span className={running ? "rook-tool-elapsed" : undefined}>
+              {formatToolDuration(elapsedMs)}
+            </span>
           )}
           <span>{statusLabel}</span>
           <span aria-hidden="true">{open ? "▾" : "▸"}</span>
@@ -93,6 +95,7 @@ export function RookToolRow({
         <RookToolDetail
           tool={tool}
           jumpPath={jumpPath}
+          elapsedMs={elapsedMs}
           onOpenFileRef={onOpenFileRef}
         />
       )}
@@ -100,13 +103,26 @@ export function RookToolRow({
   );
 }
 
+function useNow(active: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
 function RookToolDetail({
   tool,
   jumpPath,
+  elapsedMs,
   onOpenFileRef,
 }: {
   tool: RookChatTool;
   jumpPath?: string | null;
+  elapsedMs?: number;
   onOpenFileRef?: (relPath: string, line?: number) => void;
 }) {
   const [copiedLog, setCopiedLog] = useState(false);
@@ -152,6 +168,15 @@ function RookToolDetail({
       )}
       {tool.output && <pre className="rook-tool-output">{tool.output}</pre>}
       {tool.error && <p className="rook-tool-error-text">{tool.error}</p>}
+      {tool.status === "running" && !tool.output && !tool.error && (
+        <p className="rook-tool-running-note">
+          Running
+          {elapsedMs !== undefined
+            ? ` · ${formatToolDuration(elapsedMs)}`
+            : ""}{" "}
+          — output appears when it finishes
+        </p>
+      )}
       {(tool.truncated || tool.fullOutputPath) && (
         <div className="rook-tool-actions-row">
           <span className="rook-tool-note">
@@ -175,12 +200,8 @@ function RookToolDetail({
           )}
         </div>
       )}
-      {!hasContent && (
-        <p className="rook-tool-note">
-          {tool.status === "running"
-            ? "Waiting for the tool result…"
-            : "No details recorded."}
-        </p>
+      {!hasContent && tool.status !== "running" && (
+        <p className="rook-tool-note">No details recorded.</p>
       )}
     </div>
   );
