@@ -35,9 +35,9 @@ function languageFor(path: string): string {
 
 /**
  * Read-only diff for the walkthrough. When `target` is set, `original` is the
- * targeted base text, so the highlights cover only that stop. The view scrolls
- * to the change after Monaco finishes computing the diff, because hidden
- * regions and deleted-line zones move the layout.
+ * targeted base text, so the highlights cover only that stop. The view starts
+ * at the stop's first changed line, and it scrolls again after Monaco finishes
+ * computing the diff.
  */
 export function BranchExplainDiffEditor({
   path,
@@ -99,11 +99,20 @@ export function BranchExplainDiffEditor({
         },
       },
     ]);
-    modifiedEditor.revealLineInCenter(Math.min(current.centerLine, lastLine));
+    modifiedEditor.revealLineNearTop(startLine);
+  }
+
+  /**
+   * Scrolls once now and once after the next frame, because the diff's view
+   * zones and hidden regions can still shift the layout when the diff updates.
+   */
+  function scheduleFocus() {
+    focusTarget();
+    requestAnimationFrame(focusTarget);
   }
 
   useEffect(() => {
-    focusTarget();
+    scheduleFocus();
   }, [path, original, modified, target]);
 
   useEffect(() => {
@@ -133,9 +142,9 @@ export function BranchExplainDiffEditor({
           .createDecorationsCollection();
         updateListenerRef.current?.dispose();
         updateListenerRef.current = diffEditor.onDidUpdateDiff(() =>
-          focusTarget(),
+          scheduleFocus(),
         );
-        focusTarget();
+        scheduleFocus();
       }}
       options={{
         automaticLayout: true,

@@ -5,14 +5,14 @@ const original = "a\nb\nc\nd\ne\n";
 const modified = "a\nB\nc\nd\nE\n";
 
 describe("buildTargetedDiff", () => {
-  it("reverts only the hunk inside the stop and centers on it", () => {
+  it("reverts only the hunk inside the stop and targets its line", () => {
     const result = buildTargetedDiff(original, modified, {
       startLine: 2,
       endLine: 2,
     });
 
     expect(result?.original).toBe("a\nb\nc\nd\nE\n");
-    expect(result?.target).toEqual({ startLine: 2, endLine: 2, centerLine: 2 });
+    expect(result?.target).toEqual({ startLine: 2, endLine: 2 });
   });
 
   it("targets the other hunk when the stop covers it", () => {
@@ -22,17 +22,17 @@ describe("buildTargetedDiff", () => {
     });
 
     expect(result?.original).toBe("a\nB\nc\nd\ne\n");
-    expect(result?.target).toEqual({ startLine: 5, endLine: 5, centerLine: 5 });
+    expect(result?.target).toEqual({ startLine: 5, endLine: 5 });
   });
 
-  it("spans every hunk the stop covers and centers between them", () => {
+  it("spans every hunk the stop covers from its first changed line", () => {
     const result = buildTargetedDiff(original, modified, {
       startLine: 1,
       endLine: 5,
     });
 
     expect(result?.original).toBe("a\nb\nc\nd\ne\n");
-    expect(result?.target).toEqual({ startLine: 2, endLine: 5, centerLine: 3 });
+    expect(result?.target).toEqual({ startLine: 2, endLine: 5 });
   });
 
   it("attributes a removal-only hunk to the line before the deletion", () => {
@@ -64,11 +64,7 @@ describe("buildTargetedDiff", () => {
       ...modifiedLines.slice(23),
     ].join("\n");
     expect(result?.original).toBe(`${expected}\n`);
-    expect(result?.target).toEqual({
-      startLine: 14,
-      endLine: 23,
-      centerLine: 18,
-    });
+    expect(result?.target).toEqual({ startLine: 14, endLine: 23 });
   });
 
   it("includes a removal at the top of the file in the first stop", () => {
@@ -78,7 +74,7 @@ describe("buildTargetedDiff", () => {
     });
 
     expect(result?.original).toBe("x\na\nb\n");
-    expect(result?.target).toEqual({ startLine: 1, endLine: 1, centerLine: 1 });
+    expect(result?.target).toEqual({ startLine: 1, endLine: 1 });
   });
 
   it("returns null when the stop has no changes", () => {

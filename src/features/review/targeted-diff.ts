@@ -4,8 +4,6 @@ export interface TargetRange {
   /** 1-based modified-file lines this stop changes, inclusive. */
   startLine: number;
   endLine: number;
-  /** Modified-file line at the middle of the change, where the view scrolls. */
-  centerLine: number;
 }
 
 export interface TargetedDiff {
@@ -123,10 +121,6 @@ export function buildTargetedDiff(
   const text = lines.join("\n");
   return {
     original: modified.endsWith("\n") ? `${text}\n` : text,
-    target: {
-      startLine: targetStart,
-      endLine: targetEnd,
-      centerLine: Math.floor((targetStart + targetEnd) / 2),
-    },
+    target: { startLine: targetStart, endLine: targetEnd },
   };
 }
