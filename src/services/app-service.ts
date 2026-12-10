@@ -99,6 +99,7 @@ import {
   type QualityProgressEvent,
   type QualityRun,
   type PullRequestContext,
+  type RookPromptImage,
 } from "./contracts";
 
 /** Rook settlement strictness: `fast` skips verification gating, `verify` requires passing checks. */
@@ -496,6 +497,7 @@ export interface AppService {
     text: string,
     context?: string,
     disposition?: "normal" | "steer" | "follow_up",
+    images?: RookPromptImage[],
   ): Promise<void>;
   compactRookSession?(
     sessionId: string,
@@ -1609,6 +1611,7 @@ export class TauriAppService implements AppService {
     text: string,
     context?: string,
     disposition?: "normal" | "steer" | "follow_up",
+    images?: RookPromptImage[],
   ): Promise<void> {
     const request = {
       schemaVersion: IPC_SCHEMA_VERSION,
@@ -1617,6 +1620,14 @@ export class TauriAppService implements AppService {
       text,
       ...(context ? { context } : {}),
       ...(disposition ? { disposition } : {}),
+      ...(images?.length
+        ? {
+            images: images.map((image) => ({
+              mimeType: image.mimeType,
+              data: image.data,
+            })),
+          }
+        : {}),
     };
     try {
       await invoke("prompt_rook_ask", { request });

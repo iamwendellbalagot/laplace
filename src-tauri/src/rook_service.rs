@@ -271,6 +271,34 @@ pub(crate) struct RookPromptRequest {
     pub(crate) context: Option<String>,
     #[serde(default)]
     pub(crate) disposition: Option<String>,
+    #[serde(default)]
+    pub(crate) images: Vec<RookPromptImage>,
+}
+
+/// A base64 image attached to a new Rook prompt. Only the MIME type and data cross to Rook.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RookPromptImage {
+    pub(crate) mime_type: String,
+    pub(crate) data: String,
+}
+
+const MAX_PROMPT_IMAGES: usize = 4;
+/// Base64 length of a 5 MiB image; matches Rook's per-image limit.
+const MAX_PROMPT_IMAGE_BASE64_CHARS: usize = 6_990_508;
+const PROMPT_IMAGE_MIME_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+fn prompt_images_are_valid(images: &[RookPromptImage]) -> bool {
+    images.len() <= MAX_PROMPT_IMAGES
+        && images.iter().all(|image| {
+            PROMPT_IMAGE_MIME_TYPES.contains(&image.mime_type.as_str())
+                && !image.data.is_empty()
+                && image.data.len() <= MAX_PROMPT_IMAGE_BASE64_CHARS
+                && image
+                    .data
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+        })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1461,6 +1489,26 @@ pub(crate) async fn prompt_rook_ask(
             &request.operation_id,
         ));
     }
+    if !request.images.is_empty() {
+        if !prompt_images_are_valid(&request.images) {
+            return Err(terminal_error(
+                "invalid_rook_prompt_image",
+                "Attached images must be PNG, JPEG, GIF, or WebP files up to 5 MiB each.",
+                &request.operation_id,
+            ));
+        }
+        if request
+            .disposition
+            .as_deref()
+            .is_some_and(|disposition| disposition != "normal")
+        {
+            return Err(terminal_error(
+                "invalid_rook_prompt_image",
+                "Images can only be sent with a new prompt, not as a steer or follow-up.",
+                &request.operation_id,
+            ));
+        }
+    }
     let process = {
         let processes = processes.0.lock().map_err(|_| {
             terminal_error(
@@ -1497,8 +1545,11 @@ pub(crate) async fn prompt_rook_ask(
                 &request.operation_id,
             )
         })?;
-        let mut prompt =
-            rook_prompt_message(&request.text, request.context.as_deref().unwrap_or(""));
+        let mut prompt = rook_prompt_message(
+            &request.text,
+            request.context.as_deref().unwrap_or(""),
+            &request.images,
+        );
         let is_steer_or_follow_up = request
             .disposition
             .as_deref()
@@ -1636,8 +1687,16 @@ pub(crate) fn build_rook_initialize_message(
     })
 }
 
-pub(crate) fn rook_prompt_message(text: &str, context: &str) -> serde_json::Value {
-    serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"text":text,"context":context}})
+pub(crate) fn rook_prompt_message(
+    text: &str,
+    context: &str,
+    images: &[RookPromptImage],
+) -> serde_json::Value {
+    let mut message = serde_json::json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"text":text,"context":context}});
+    if !images.is_empty() {
+        message["params"]["images"] = serde_json::json!(images);
+    }
+    message
 }
 
 #[tauri::command]
@@ -2219,6 +2278,49 @@ pub(crate) async fn open_rook_auth_url(
                 &request.operation_id,
             )
         })
+}
+
+#[cfg(test)]
+mod rook_prompt_image_tests {
+    use super::*;
+
+    fn image(mime_type: &str, data: &str) -> RookPromptImage {
+        RookPromptImage {
+            mime_type: mime_type.to_owned(),
+            data: data.to_owned(),
+        }
+    }
+
+    #[test]
+    fn prompt_message_carries_images_only_when_attached() {
+        let plain = rook_prompt_message("hi", "", &[]);
+        assert!(plain["params"].get("images").is_none());
+
+        let with_image = rook_prompt_message("hi", "", &[image("image/png", "iVBORw0K")]);
+        assert_eq!(
+            with_image["params"]["images"],
+            serde_json::json!([{ "mimeType": "image/png", "data": "iVBORw0K" }])
+        );
+    }
+
+    #[test]
+    fn prompt_images_reject_unsupported_types_and_malformed_data() {
+        assert!(prompt_images_are_valid(&[image("image/png", "iVBORw0K==")]));
+        assert!(!prompt_images_are_valid(&[image(
+            "image/svg+xml",
+            "PHN2Zz4="
+        )]));
+        assert!(!prompt_images_are_valid(&[image("image/png", "")]));
+        assert!(!prompt_images_are_valid(&[image(
+            "image/png",
+            "not base64!"
+        )]));
+        assert!(!prompt_images_are_valid(
+            &(0..5)
+                .map(|_| image("image/png", "iVBORw0K"))
+                .collect::<Vec<_>>()
+        ));
+    }
 }
 
 #[cfg(test)]

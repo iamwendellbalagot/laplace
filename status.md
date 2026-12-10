@@ -1,5 +1,11 @@
 # Status
 
+- Completed: Images in Rook Dock (`src/features/rook/RookPanel.tsx`, `src/features/rook/rook-image-attachments.ts`, `src/features/rook/CustomProviderDialog.tsx`; requires Rook with image prompts, staged by `pnpm stage:rook -- --local-rook ../rook`):
+  - Cause: custom models default to text-only in `models.json`, so pi-ai dropped every image, including `read` output. Each custom model now has an IMG toggle that writes `input: ["text","image"]`. Enable it for vision-capable models. If the composer still reports that the model can't read images, reselect the model; I did not verify that an open session refreshes the flag on its own.
+  - Dock only: paste (Cmd+V of a screenshot or image file), the `+ IMG` attach button, and thumbnail chips above the composer. Images go with a new prompt and are queued with text when Rook is busy. Steer is text-only. The Rook Focus View and the Rook TUI are unchanged.
+  - Limits: PNG, JPEG, GIF, or WebP, up to 4 per prompt and 5 MiB each. The composer blocks sending to a model that cannot read images.
+  - **Verified:** `npx tsc --noEmit`; `npx vitest run src/features/rook src/state/rook-store.test.ts`, plus `promptRookAsk` tests in `src/services/app-service.test.ts`. `cargo test --locked --lib custom_providers`, `rook_prompt_image`. Smoke over stdio: a text-only RONE model refuses an image prompt before any network call.
+  - **Not done:** a real paste or upload in the native app; restart `tauri dev` to load the rebuilt runtime. `app-service.test.ts` still has the `read_git_file_diff_pair` failure that predates this work.
 - Completed: MCP servers connect, sign in, and edit from Rook (`src-tauri/src/capabilities.rs`, `src-tauri/src/rook_service.rs`, `src/features/tools/ToolsScreen.tsx`, `src/features/tools/McpBusPanel.tsx`, `src/services/contracts.ts`; Rook commit `a41c701`):
   - Enabled servers start with the Rook session. Project servers start only when Laplace passes `--project-trusted`. `mcp/status`, `mcp/action`, and `mcp/update` also send workspace trust.
   - Sign-in: `login` returns the browser URL, Laplace opens it through `open_rook_auth_url`, then `complete` waits for the redirect. Tokens are saved in `~/.pi/agent/mcp-auth.json`; Sign out clears them.

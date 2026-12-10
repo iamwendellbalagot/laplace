@@ -3,6 +3,7 @@ import type {
   RookContextChip,
   RookMode,
   RookModel,
+  RookPromptImage,
   RookProvider,
   RookSandboxStatus,
   RookSessionSummary,
@@ -84,6 +85,8 @@ export type RookChatMessage = {
   stats?: RookResponseStats;
   receipt?: RookTaskReceiptSummary;
   autoReview?: RookMessageAutoReview;
+  /** Images attached to a user prompt in Rook Dock, shown as thumbnails. */
+  images?: RookPromptImage[];
 };
 
 export type PendingPlanTurn = {
@@ -97,6 +100,7 @@ export type QueuedRookPrompt = {
   payloadText: string;
   context: string;
   isPlanOnly: boolean;
+  images?: RookPromptImage[];
 };
 
 export type RookCompactionState = "manual" | "auto" | "retrying";

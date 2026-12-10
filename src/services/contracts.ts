@@ -798,6 +798,15 @@ export interface RookModel {
   endpoint?: string | null;
   configured?: boolean;
   missingEnvironmentVariables?: string[];
+  /** Input kinds the model accepts. Images are sent only when "image" is listed. */
+  input?: ("text" | "image")[];
+}
+
+/** An image attached to a Rook Dock prompt. `data` is base64 without a data-URL prefix. */
+export interface RookPromptImage {
+  name: string;
+  mimeType: string;
+  data: string;
 }
 
 export type CustomProviderApi =
@@ -813,6 +822,8 @@ export interface CustomProviderModel {
   name?: string;
   contextWindow?: number;
   maxTokens?: number;
+  /** Input kinds from models.json; omitted means text only. */
+  input?: ("text" | "image")[];
 }
 
 export interface CustomProviderConfig {

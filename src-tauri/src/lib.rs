@@ -2033,7 +2033,7 @@ mod rook_start_tests {
 
     #[test]
     fn prompt_message_uses_empty_string_context() {
-        let message = rook_prompt_message("Explain this project", "");
+        let message = rook_prompt_message("Explain this project", "", &[]);
         assert_eq!(message["params"]["text"], "Explain this project");
         assert_eq!(message["params"]["context"], "");
     }

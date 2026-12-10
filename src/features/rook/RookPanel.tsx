@@ -8,6 +8,7 @@ import type {
   RookAuthPrompt,
   RookMode,
   RookModel,
+  RookPromptImage,
   RookProvider,
   UiPreferences,
 } from "../../services/contracts";
@@ -60,6 +61,14 @@ import {
   type RookCommand,
 } from "./rook-panel-helpers";
 import { RookSetupDialog } from "./RookSetupDialog";
+import {
+  clipboardImageFiles,
+  promptImageSrc,
+  readPromptImage,
+  ROOK_IMAGE_MAX_COUNT,
+  ROOK_IMAGE_MIME_TYPES,
+  validateImageFile,
+} from "./rook-image-attachments";
 import { WorktreeCompareModal } from "./WorktreeCompareModal";
 
 function defectPickKey(messageIndex: number, defect: CodeReviewDefect): string {
@@ -137,6 +146,7 @@ export function RookPanel({
   );
   const models = useRookStore((s) => s.models);
   const currentModel = useRookStore((s) => s.currentModel);
+  const modelReadsImages = currentModel?.input?.includes("image") ?? false;
   const rookPending = useRookStore((s) => s.startupPending);
   const rookStartupError = useRookStore((s) => s.startupError);
   const conversationError = useRookStore((s) => s.error);
@@ -252,6 +262,8 @@ export function RookPanel({
   const searchInput = useRef<HTMLInputElement>(null);
   const deckRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [attachedImages, setAttachedImages] = useState<RookPromptImage[]>([]);
   const conversationRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollRef = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
@@ -494,6 +506,33 @@ export function RookPanel({
     setShowJumpToLatest(!nearBottom);
   }
 
+  async function attachImageFiles(files: File[]) {
+    let count = attachedImages.length;
+    const accepted: RookPromptImage[] = [];
+    for (const file of files) {
+      const problem = validateImageFile(file);
+      if (problem) {
+        setError(problem);
+        continue;
+      }
+      if (count >= ROOK_IMAGE_MAX_COUNT) {
+        setError(`Attach up to ${ROOK_IMAGE_MAX_COUNT} images per prompt.`);
+        break;
+      }
+      try {
+        accepted.push(await readPromptImage(file));
+        count++;
+      } catch {
+        setError(`${file.name || "That image"} could not be read.`);
+      }
+    }
+    if (accepted.length > 0) {
+      setAttachedImages((items) =>
+        [...items, ...accepted].slice(0, ROOK_IMAGE_MAX_COUNT),
+      );
+    }
+  }
+
   function dispatchRookPrompt(
     userDisplayText: string,
     payloadText: string,
@@ -501,6 +540,9 @@ export function RookPanel({
     options?: {
       isPlanOnly?: boolean;
       restoreDraftOnFail?: boolean;
+      /** Prompt text to restore on failure; defaults to the display text. */
+      draftText?: string;
+      images?: RookPromptImage[];
       onFail?: () => void;
     },
   ) {
@@ -509,7 +551,14 @@ export function RookPanel({
     setPromptPending(true);
     shouldAutoScrollRef.current = true;
     setShowJumpToLatest(false);
-    setMessages((items) => [...items, { role: "user", text: userDisplayText }]);
+    setMessages((items) => [
+      ...items,
+      {
+        role: "user",
+        text: userDisplayText,
+        ...(options?.images?.length ? { images: options.images } : {}),
+      },
+    ]);
     if (options?.isPlanOnly) {
       setPendingPlanTurn({
         prompt: userDisplayText,
@@ -548,6 +597,8 @@ export function RookPanel({
         session,
         payloadText,
         serializedContext || undefined,
+        undefined,
+        options?.images,
       );
     };
     void send().catch((failure) => {
@@ -557,7 +608,8 @@ export function RookPanel({
         items.at(-1)?.role === "user" ? items.slice(0, -1) : items,
       );
       if (options?.restoreDraftOnFail) {
-        setPrompt(userDisplayText);
+        setPrompt(options.draftText ?? userDisplayText);
+        if (options.images?.length) setAttachedImages(options.images);
       }
       options?.onFail?.();
       setError(errorMessage(failure, "Your message could not be sent."));
@@ -686,6 +738,7 @@ export function RookPanel({
     setQueuedPrompts((items) => items.slice(1));
     dispatchRookPrompt(next.text, next.payloadText, next.context, {
       isPlanOnly: next.isPlanOnly,
+      images: next.images,
       onFail: () => {
         setQueuedPrompts((items) => [next, ...items]);
         setQueueHeld(true);
@@ -712,9 +765,17 @@ export function RookPanel({
   }
 
   function submitPrompt(steer = false) {
-    const text = prompt.trim();
-    if (!text) return;
+    const typed = prompt.trim();
+    const images = attachedImages;
+    if (!typed && images.length === 0) return;
+    const text =
+      typed ||
+      `Describe the attached ${images.length > 1 ? "images" : "image"}.`;
     const command = parseRookCommand(text);
+    if (command && images.length > 0) {
+      setError("Remove attached images before running a command.");
+      return;
+    }
     if (command) {
       if (command.name === "undo-usage") {
         setError("Usage: /undo [confirm]");
@@ -799,6 +860,18 @@ export function RookPanel({
       setError("Choose an available model before sending.");
       return;
     }
+    if (images.length > 0 && !modelReadsImages) {
+      setError(
+        `${currentModel?.name ?? "This model"} can't read images. Choose a model with image input, or enable Image input for it under Custom providers.`,
+      );
+      return;
+    }
+    if (images.length > 0 && steer && runId) {
+      setError(
+        "Send images after the current run settles; steering takes text only.",
+      );
+      return;
+    }
     const serializedContext = serializeRookContextChips(rookContextChips);
     if (steer && runId && session) {
       setPrompt("");
@@ -842,19 +915,24 @@ export function RookPanel({
           payloadText,
           context: serializedContext,
           isPlanOnly,
+          ...(images.length > 0 ? { images } : {}),
         },
       ]);
       setPrompt("");
+      setAttachedImages([]);
       clearContextChips();
       setError(undefined);
       return;
     }
     setQueueHeld(false);
     setPrompt("");
+    setAttachedImages([]);
     clearContextChips();
     dispatchRookPrompt(text, payloadText, serializedContext, {
       isPlanOnly,
       restoreDraftOnFail: true,
+      draftText: typed,
+      ...(images.length > 0 ? { images } : {}),
     });
   }
 
@@ -1521,6 +1599,18 @@ export function RookPanel({
                       )}
                     </div>
                   )}
+
+                  {message.images?.length ? (
+                    <div className="rook-message-images">
+                      {message.images.map((image, imageIndex) => (
+                        <img
+                          key={`${imageIndex}-${image.name}`}
+                          src={promptImageSrc(image)}
+                          alt={image.name}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
 
                   {(() => {
                     const timeline = segmentsForMessage(message);
@@ -2348,6 +2438,40 @@ export function RookPanel({
               </div>
             )}
 
+            {variant === "docked" && attachedImages.length > 0 && (
+              <div
+                className="rook-image-attachments"
+                aria-label="Attached images"
+              >
+                {attachedImages.map((image, imageIndex) => (
+                  <span
+                    key={`${imageIndex}-${image.name}`}
+                    className="rook-context-chip rook-image-chip"
+                  >
+                    <img src={promptImageSrc(image)} alt="" />
+                    <span>{image.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${image.name}`}
+                      onClick={() =>
+                        setAttachedImages((items) =>
+                          items.filter((_, index) => index !== imageIndex),
+                        )
+                      }
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {!modelReadsImages && (
+                  <p className="rook-image-hint" role="status">
+                    {currentModel?.name ?? "This model"} can&apos;t read images.
+                    Enable Image input for it under Custom providers.
+                  </p>
+                )}
+              </div>
+            )}
+
             {rookCancelling && (
               <div className="rook-steering-status" role="status">
                 <span>Cancelling current run…</span>
@@ -2517,6 +2641,16 @@ export function RookPanel({
                     submitPrompt();
                   }
                 }}
+                onPaste={
+                  variant === "docked"
+                    ? (event) => {
+                        const files = clipboardImageFiles(event.clipboardData);
+                        if (files.length === 0) return;
+                        event.preventDefault();
+                        void attachImageFiles(files);
+                      }
+                    : undefined
+                }
                 maxLength={64000}
                 placeholder={
                   rookBusy
@@ -3211,6 +3345,34 @@ export function RookPanel({
               </div>
 
               <div className="rook-composer-actions">
+                {variant === "docked" && (
+                  <>
+                    <button
+                      type="button"
+                      className="rook-attach-button"
+                      aria-label="Attach image"
+                      title="Attach image (PNG, JPEG, GIF, WebP up to 5 MiB)"
+                      disabled={attachedImages.length >= ROOK_IMAGE_MAX_COUNT}
+                      onClick={() => imageInputRef.current?.click()}
+                    >
+                      + IMG
+                    </button>
+                    <input
+                      ref={imageInputRef}
+                      type="file"
+                      accept={ROOK_IMAGE_MIME_TYPES.join(",")}
+                      multiple
+                      hidden
+                      onChange={(event) => {
+                        const files = Array.from(
+                          event.currentTarget.files ?? [],
+                        );
+                        event.currentTarget.value = "";
+                        void attachImageFiles(files);
+                      }}
+                    />
+                  </>
+                )}
                 {session && runId ? (
                   <div className="rook-composer-run-actions">
                     {prompt.trim() && (
@@ -3271,7 +3433,7 @@ export function RookPanel({
                       !session ||
                       (!currentModel && providerControlsAvailable) ||
                       !selectedModelAvailable ||
-                      !prompt.trim()
+                      (!prompt.trim() && attachedImages.length === 0)
                     }
                   >
                     <svg

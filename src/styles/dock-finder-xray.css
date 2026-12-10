@@ -1118,6 +1118,60 @@
   padding: 5px 9px;
   font: 11px/1.45 var(--mono);
 }
+.rook-image-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rook-image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.rook-image-chip img,
+.rook-message-images img {
+  object-fit: cover;
+  border: 1px solid var(--border-soft);
+  border-radius: 2px;
+}
+.rook-image-chip img {
+  width: 22px;
+  height: 22px;
+}
+.rook-message-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0;
+}
+.rook-message-images img {
+  width: 96px;
+  height: 96px;
+  max-width: 100%;
+  object-fit: contain;
+  background: var(--shell);
+}
+.rook-image-hint {
+  margin: 0;
+  flex-basis: 100%;
+  font: 11px/1.45 var(--mono);
+  color: var(--amber);
+}
+.rook-panel-docked .rook-attach-button {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--dim);
+  font: 11px var(--mono);
+  cursor: pointer;
+}
+.rook-panel-docked .rook-attach-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .rook-composer-options {
   display: flex;
   flex-wrap: wrap;

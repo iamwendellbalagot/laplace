@@ -26,6 +26,7 @@ interface ModelDraft {
   name: string;
   contextWindow: string;
   maxTokens: string;
+  imageInput: boolean;
 }
 
 interface ProviderDraft {
@@ -49,6 +50,7 @@ function emptyModel(): ModelDraft {
     name: "",
     contextWindow: "",
     maxTokens: "",
+    imageInput: false,
   };
 }
 
@@ -86,6 +88,7 @@ function draftFromProvider(provider: CustomProviderConfig): ProviderDraft {
           name: model.name ?? "",
           contextWindow: model.contextWindow?.toString() ?? "",
           maxTokens: model.maxTokens?.toString() ?? "",
+          imageInput: model.input?.includes("image") ?? false,
         }))
       : [emptyModel()],
   };
@@ -115,6 +118,7 @@ function toInput(draft: ProviderDraft): CustomProviderInput {
         name: model.name.trim() || undefined,
         contextWindow: parseCount(model.contextWindow),
         maxTokens: parseCount(model.maxTokens),
+        input: model.imageInput ? ["text", "image"] : ["text"],
       })),
   };
 }
@@ -495,6 +499,7 @@ export function CustomProviderDialog({
               <span>NAME</span>
               <span>CTX</span>
               <span>MAX TOK</span>
+              <span>IMG</span>
               <span />
             </div>
             {current.models.map((model) => (
@@ -539,6 +544,17 @@ export function CustomProviderDialog({
                   onChange={(event) =>
                     patchModel(model.key, {
                       maxTokens: event.currentTarget.value,
+                    })
+                  }
+                />
+                <input
+                  type="checkbox"
+                  aria-label="Model reads images"
+                  title="Model accepts image input (images from Rook Dock and read tool)"
+                  checked={model.imageInput}
+                  onChange={(event) =>
+                    patchModel(model.key, {
+                      imageInput: event.currentTarget.checked,
                     })
                   }
                 />

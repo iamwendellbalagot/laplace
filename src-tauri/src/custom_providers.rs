@@ -23,6 +23,9 @@ pub struct CustomProviderModel {
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
+    /// Input kinds from models.json ("text", "image"). Absent means text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -332,6 +335,15 @@ fn model_from_json(value: &serde_json::Value) -> Option<CustomProviderModel> {
             .get("contextWindow")
             .and_then(serde_json::Value::as_u64),
         max_tokens: value.get("maxTokens").and_then(serde_json::Value::as_u64),
+        input: value
+            .get("input")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            }),
     })
 }
 
@@ -444,6 +456,14 @@ fn validate_provider(provider: &CustomProviderConfig) -> Result<(), String> {
         if model.context_window == Some(0) || model.max_tokens == Some(0) {
             return Err("Context window and max tokens must be positive numbers.".to_owned());
         }
+        if let Some(input) = &model.input {
+            if input.is_empty()
+                || !input.iter().all(|kind| kind == "text" || kind == "image")
+                || !input.iter().any(|kind| kind == "text")
+            {
+                return Err("Model input must include text and may add image.".to_owned());
+            }
+        }
     }
     Ok(())
 }
@@ -511,6 +531,9 @@ fn upsert_provider_doc(
                 "maxTokens".to_owned(),
                 serde_json::json!(model.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS)),
             );
+            if let Some(input) = &model.input {
+                item.insert("input".to_owned(), serde_json::json!(input));
+            }
             serde_json::Value::Object(item)
         })
         .collect();
@@ -543,6 +566,7 @@ mod custom_providers_tests {
                 name: None,
                 context_window: None,
                 max_tokens: Some(8_192),
+                input: None,
             }],
         }
     }
@@ -573,6 +597,26 @@ mod custom_providers_tests {
             "https://other.example.com"
         );
         assert_eq!(doc["$schema"], MODELS_SCHEMA);
+    }
+
+    #[test]
+    fn model_image_input_round_trips_and_rejects_unknown_kinds() {
+        let mut provider = sample_provider("stored", None);
+        provider.models[0].input = Some(vec!["text".to_owned(), "image".to_owned()]);
+        let mut doc = serde_json::json!({ "providers": {} });
+        upsert_provider_doc(&mut doc, &provider).unwrap();
+
+        let stored = &doc["providers"]["RONE_Models"]["models"][0];
+        assert_eq!(stored["input"], serde_json::json!(["text", "image"]));
+        let reloaded = model_from_json(stored).unwrap();
+        assert_eq!(reloaded.input, provider.models[0].input);
+
+        let mut text_only = sample_provider("stored", None);
+        text_only.models[0].input = Some(vec!["text".to_owned()]);
+        assert!(validate_provider(&text_only).is_ok());
+
+        provider.models[0].input = Some(vec!["audio".to_owned()]);
+        assert!(validate_provider(&provider).is_err());
     }
 
     #[test]

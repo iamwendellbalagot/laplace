@@ -365,6 +365,28 @@ describe("TauriAppService", () => {
     });
   });
 
+  it("sends attached images with the Rook prompt, without their display names", async () => {
+    mocks.invoke.mockResolvedValue(undefined);
+
+    await new TauriAppService().promptRookAsk(
+      "session1",
+      "What is wrong here?",
+      undefined,
+      undefined,
+      [{ name: "shot.png", mimeType: "image/png", data: "iVBORw0K" }],
+    );
+
+    expect(mocks.invoke).toHaveBeenCalledWith("prompt_rook_ask", {
+      request: {
+        schemaVersion: 1,
+        operationId: expect.any(String),
+        sessionId: "session1",
+        text: "What is wrong here?",
+        images: [{ mimeType: "image/png", data: "iVBORw0K" }],
+      },
+    });
+  });
+
   it("surfaces structured Rook prompt rejections as AppServiceError", async () => {
     mocks.invoke.mockRejectedValueOnce({
       schemaVersion: 1,
