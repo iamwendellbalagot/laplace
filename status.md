@@ -1,5 +1,6 @@
 # Status
 
+- Completed: Rook auto-approve runs `npx` packages already installed in the workspace or the `cd` target without prompting (Rook `../rook/src/policy/tool-policy.ts`, restaged with `pnpm stage:rook -- --local-rook ../rook`). Uninstalled `npx` targets and `npx -y`/`--package` still prompt.
 - Completed: Rook Dock auto-approve applies to worktree builds, and local npx/tsc checks run without prompts (`src-tauri/src/rook_service.rs`, `src-tauri/src/lib.rs`; Rook fix in `../rook/src/policy/tool-policy.ts`, restaged with `pnpm stage:rook -- --local-rook ../rook`):
   - Live auto-approve toggles now reach Build sessions running in a worktree. The forwarder compared the session's worktree path with the project root, so a worktree session never received the change until restart. `RookProcess` now records `project_root`.
   - Under auto-approve, `npx --no-install tsc`, `npx -q vitest`, and `NODE_ENV=test npx vitest run` no longer prompt. `npx tsx`/`npx vite` still prompt, because `npx` may download them.
