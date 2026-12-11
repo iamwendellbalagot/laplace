@@ -92,7 +92,10 @@ pub(crate) struct RookProcess {
     pub(crate) pending: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<serde_json::Value>>>>,
     pub(crate) next_request: Arc<AtomicU64>,
     pub(crate) pending_auth_logins: HashSet<String>,
+    /// Directory the session runs in: the project root, or its worktree in worktree mode.
     pub(crate) workspace_path: PathBuf,
+    /// Canonical project root, shared by a project's direct and worktree sessions.
+    pub(crate) project_root: PathBuf,
     pub(crate) session_storage: bool,
     pub(crate) ephemeral_session_dir: Option<PathBuf>,
     pub(crate) isolated_review_dir: Option<PathBuf>,
@@ -103,6 +106,13 @@ pub(crate) struct RookProcess {
     pub(crate) prompt_requests: Arc<Mutex<HashMap<u64, bool>>>,
     #[allow(dead_code)]
     pub(crate) stderr_buffer: Arc<Mutex<Vec<u8>>>,
+}
+
+impl RookProcess {
+    /// Build sessions in a project's root and in its worktrees both belong to the project.
+    pub(crate) fn is_build_for_project(&self, project_root: &Path) -> bool {
+        self.mode == RookMode::Build && self.project_root == project_root
+    }
 }
 
 impl Drop for RookProcesses {
@@ -1265,6 +1275,7 @@ pub(crate) async fn start_rook_session(
                 next_request,
                 pending_auth_logins: HashSet::new(),
                 workspace_path: effective_root.clone(),
+                project_root: root.clone(),
                 session_storage: host_session_storage,
                 ephemeral_session_dir,
                 isolated_review_dir,
@@ -1855,13 +1866,13 @@ pub(crate) async fn respond_rook_permission(
 
 pub(crate) fn forward_set_auto_approve_if_active(
     processes: &RookProcesses,
-    workspace_path: &Path,
+    project_root: &Path,
     enabled: bool,
 ) {
     if let Ok(processes_guard) = processes.0.lock() {
         for process_arc in processes_guard.values() {
             if let Ok(process) = process_arc.lock() {
-                if process.mode == RookMode::Build && process.workspace_path == workspace_path {
+                if process.is_build_for_project(project_root) {
                     if let Ok(mut stdin_guard) = process.stdin.lock() {
                         let id = process.next_request.fetch_add(1, Ordering::Relaxed);
                         let msg = serde_json::json!({

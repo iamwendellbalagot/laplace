@@ -2178,6 +2178,7 @@ mod rook_start_tests {
                 next_request: Arc::new(AtomicU64::new(10)),
                 pending_auth_logins: HashSet::new(),
                 workspace_path: workspace.clone(),
+                project_root: workspace.clone(),
                 session_storage: false,
                 ephemeral_session_dir: None,
                 isolated_review_dir: None,
@@ -2193,6 +2194,41 @@ mod rook_start_tests {
         active_run.store(false, Ordering::SeqCst);
         assert!(!processes.has_active_build(&workspace));
         processes.stop("build-1", "op-stop").unwrap();
+    }
+
+    #[test]
+    fn auto_approve_forwarding_matches_worktree_build_sessions_by_project_root() {
+        let project = PathBuf::from("/tmp/laplace-auto-project");
+        let worktree = PathBuf::from("/tmp/laplace-auto-project-wt");
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let process = RookProcess {
+            child,
+            stdin: Arc::new(Mutex::new(stdin)),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_request: Arc::new(AtomicU64::new(10)),
+            pending_auth_logins: HashSet::new(),
+            workspace_path: worktree.clone(),
+            project_root: project.clone(),
+            session_storage: false,
+            ephemeral_session_dir: None,
+            isolated_review_dir: None,
+            isolated_review: false,
+            mode: RookMode::Build,
+            active_run: Arc::new(AtomicBool::new(false)),
+            prompt_requests: Arc::new(Mutex::new(HashMap::new())),
+            stderr_buffer: Arc::new(Mutex::new(Vec::new())),
+        };
+        assert!(process.is_build_for_project(&project));
+        assert!(!process.is_build_for_project(&worktree));
+        let mut process = process;
+        process.child.kill().unwrap();
     }
 }
 

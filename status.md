@@ -1,5 +1,9 @@
 # Status
 
+- Completed: Rook Dock auto-approve applies to worktree builds, and local npx/tsc checks run without prompts (`src-tauri/src/rook_service.rs`, `src-tauri/src/lib.rs`; Rook fix in `../rook/src/policy/tool-policy.ts`, restaged with `pnpm stage:rook -- --local-rook ../rook`):
+  - Live auto-approve toggles now reach Build sessions running in a worktree. The forwarder compared the session's worktree path with the project root, so a worktree session never received the change until restart. `RookProcess` now records `project_root`.
+  - Under auto-approve, `npx --no-install tsc`, `npx -q vitest`, and `NODE_ENV=test npx vitest run` no longer prompt. `npx tsx`/`npx vite` still prompt, because `npx` may download them.
+  - **Verified:** `cargo test --locked --lib auto_approve_forwarding` and `active_build_guard`; Rook `npm run typecheck` and `tests/policy` (32 pass). Not verified in the native app; restart `tauri dev` to load the restaged runtime.
 - Completed: Images in Rook Dock (`src/features/rook/RookPanel.tsx`, `src/features/rook/rook-image-attachments.ts`, `src/features/rook/CustomProviderDialog.tsx`; requires Rook with image prompts, staged by `pnpm stage:rook -- --local-rook ../rook`):
   - Cause: custom models default to text-only in `models.json`, so pi-ai dropped every image, including `read` output. Each custom model now has an IMG toggle that writes `input: ["text","image"]`. Enable it for vision-capable models. If the composer still reports that the model can't read images, reselect the model; I did not verify that an open session refreshes the flag on its own.
   - Dock only: paste (Cmd+V of a screenshot or image file), the `+ IMG` attach button, and thumbnail chips above the composer. Images go with a new prompt and are queued with text when Rook is busy. Steer is text-only. The Rook Focus View and the Rook TUI are unchanged.
